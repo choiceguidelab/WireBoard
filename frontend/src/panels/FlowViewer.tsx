@@ -437,11 +437,14 @@ function FollowStreamView({ uploadId, sessionId, session }: {
   const [loading, setLoading] = useState(false)
 
   useEffect(() => {
+    // ASCII/HEX 를 빠르게 바꾸면 늦게 온 이전 응답이 현재 모드 화면을 덮어쓴다 → 지난 요청 결과는 버린다
+    let stale = false
     setLoading(true); setError(null); setData(null)
     getStream(uploadId, sessionId, encoding)
-      .then(setData)
-      .catch(e => setError(e instanceof Error ? e.message : String(e)))
-      .finally(() => setLoading(false))
+      .then(d => { if (!stale) setData(d) })
+      .catch(e => { if (!stale) setError(e instanceof Error ? e.message : String(e)) })
+      .finally(() => { if (!stale) setLoading(false) })
+    return () => { stale = true }
   }, [uploadId, sessionId, encoding])
 
   if (loading) return <div className="flow-loading"><div className="spinner sm" />Loading...</div>
