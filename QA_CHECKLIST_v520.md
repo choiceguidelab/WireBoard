@@ -94,4 +94,4 @@
 | 크기 | 38.0 MB |
 | 버전 | 5.2.0 |
 | 빌드 시각 | 2026-06-05 21:44:27 |
-| GitHub Release | https://github.com/yonguncho/WireBoard/releases/tag/v5.2.0 |
+| GitHub Release | https://github.com/choiceguidelab/WireBoard/releases/tag/v5.2.0 |
