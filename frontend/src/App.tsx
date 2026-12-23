@@ -542,7 +542,7 @@ export default function App() {
         <div className="header-brand">
           <IconWave />
           <span className="header-logo">WireBoard</span>
-          <span className="header-ver">v7.13.4</span>
+          <span className="header-ver">v7.13.5</span>
         </div>
         {meta && (
           <div className="header-file-info">
