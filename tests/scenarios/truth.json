@@ -1,0 +1,1018 @@
+{
+ "syn_no_response": {
+  "group": "fault",
+  "title": "SYN 에 아무 응답이 없음",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tcp"
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server",
+    "network"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "SYN 만 1·2·4·8초 간격으로 다시 나가고 SYN-ACK, RST, ICMP 가 하나도 없다.",
+  "do_not_claim": [
+   "서버 장애로 단정",
+   "방화벽 차단으로 단정",
+   "공격(SYN flood, 스캔)"
+  ],
+  "cannot_tell": [
+   "중간 장비가 버렸는지, 서버가 죽었는지, 응답이 돌아오다 사라졌는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5",
+   "RFC 6298"
+  ]
+ },
+ "syn_rst_server": {
+  "group": "fault",
+  "title": "서버가 SYN 을 RST 로 거절",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tcp"
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 8443
+  },
+  "also": [],
+  "why": "SYN 뒤 왕복 시간만큼 지나 RST,ACK 가 온다. TTL 이 같은 서버의 정상 연결과 같다.",
+  "do_not_claim": [
+   "무응답",
+   "공격(포트 스캔)"
+  ],
+  "cannot_tell": [
+   "서비스가 꺼졌는지, 서버 안의 방화벽이 거절했는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5.2"
+  ]
+ },
+ "syn_icmp_prohibited": {
+  "group": "fault",
+  "title": "중간 라우터가 ICMP 로 접속 금지를 알림",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tcp"
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "SYN 마다 203.0.113.1 이 ICMP type 3 code 13(관리자 정책으로 금지)을 보낸다.",
+  "do_not_claim": [
+   "응답이 없다(ICMP 응답이 있다)",
+   "서버가 거절했다"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 1812 5.2.7.1",
+   "RFC 792"
+  ]
+ },
+ "rst_middlebox": {
+  "group": "fault",
+  "title": "중간 장비가 보낸 것으로 보이는 RST",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls",
+    "teardown"
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "서버까지 40ms 인데 RST 는 4ms 만에 왔다. TTL 61(서버는 52), IP ID 0. RST 뒤에 진짜 서버의 ServerHello 가 도착한다.",
+  "do_not_claim": [
+   "서버가 끊었다고 단정"
+  ],
+  "cannot_tell": [
+   "어느 장비가 보냈는지"
+  ],
+  "refs": [
+   "Weaver·Sommer·Paxson, Detecting Forged TCP Reset Packets (NDSS 2009) https://www.ndss-symposium.org/wp-content/uploads/2017/09/weav.pdf",
+   "RFC 9293 3.5.2"
+  ]
+ },
+ "slow_server": {
+  "group": "fault",
+  "title": "서버 응답이 느림",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    null
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "왕복 10ms, 서버가 요청을 10ms 만에 ACK 했는데 응답 데이터는 4초 뒤에 온다. 재전송 없음. 세 번 모두 같다.",
+  "do_not_claim": [
+   "네트워크가 느리다"
+  ],
+  "cannot_tell": [
+   "서버가 왜 느린지"
+  ],
+  "refs": [
+   "QA Cafe, slow application troubleshooting https://qacafe.com/resources/slow-application-troubleshooting-with-packet-captures"
+  ]
+ },
+ "slow_network": {
+  "group": "fault",
+  "title": "네트워크 왕복이 느림",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response",
+    "tcp"
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "handshake 부터 왕복 600ms. 요청의 ACK 도 600ms, 응답은 ACK 직후(2ms)에 온다. 재전송 없음.",
+  "do_not_claim": [
+   "서버가 느리다"
+  ],
+  "cannot_tell": [
+   "거리 때문인지 혼잡 때문인지"
+  ],
+  "refs": [
+   "QA Cafe, slow application troubleshooting https://qacafe.com/resources/slow-application-troubleshooting-with-packet-captures"
+  ]
+ },
+ "loss_download": {
+  "group": "fault",
+  "title": "받는 방향 패킷 손실",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response"
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "1000조각 중 40조각이 비고, 그때마다 중복 ACK 뒤에 빠진 조각이 늦게 온다. 캡처 지점보다 서버 쪽에서 사라졌다.",
+  "do_not_claim": [
+   "서버가 느리다"
+  ],
+  "cannot_tell": [
+   "어느 구간에서 잃었는지"
+  ],
+  "refs": [
+   "RFC 5681 3.2",
+   "Wireshark User's Guide 7.5 TCP Analysis https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html"
+  ]
+ },
+ "loss_upload": {
+  "group": "fault",
+  "title": "보내는 방향 패킷 손실",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response"
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "보낸 1000조각 중 50조각에 중복 ACK 가 돌아오고 같은 조각을 다시 보낸다.",
+  "do_not_claim": [
+   "서버가 느리다",
+   "대량 유출 공격"
+  ],
+  "cannot_tell": [
+   "어느 구간에서 잃었는지"
+  ],
+  "refs": [
+   "RFC 5681 3.2",
+   "Wireshark User's Guide 7.5 TCP Analysis https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html"
+  ]
+ },
+ "zero_window_client": {
+  "group": "fault",
+  "title": "받는 PC 가 데이터를 못 읽음 (zero window)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    null
+   ],
+   "side": [
+    "client"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "클라이언트가 window 0 을 알리고 5초씩 세 번 멈춘다. 서버는 probe 를 보내며 기다린다.",
+  "do_not_claim": [
+   "서버가 느리다",
+   "네트워크 손실"
+  ],
+  "cannot_tell": [
+   "PC 의 어떤 프로그램이 늦는지"
+  ],
+  "refs": [
+   "RFC 9293 3.8.6.1"
+  ]
+ },
+ "mtu_blackhole": {
+  "group": "fault",
+  "title": "큰 패킷만 사라짐 (MTU 블랙홀)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    null
+   ],
+   "side": [
+    "network"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "연결과 작은 요청은 성공. 1460바이트 조각만 ACK 없이 여섯 번 다시 나간다. ICMP 는 없다.",
+  "do_not_claim": [
+   "서버가 느리다"
+  ],
+  "cannot_tell": [
+   "어느 구간의 MTU 가 작은지",
+   "같은 때 경로가 완전히 끊긴 것인지"
+  ],
+  "refs": [
+   "RFC 2923 2.1",
+   "RFC 1191"
+  ]
+ },
+ "tls_alert_server": {
+  "group": "fault",
+  "title": "서버가 TLS 를 거절 (handshake_failure)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls"
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "TCP 는 성공. ClientHello 뒤 서버가 fatal alert 40 을 보내고 닫는다.",
+  "do_not_claim": [
+   "TCP 접속 실패"
+  ],
+  "cannot_tell": [
+   "어떤 조건이 안 맞았는지(alert 40 은 이유를 말하지 않는다)"
+  ],
+  "refs": [
+   "RFC 5246 7.2.2",
+   "RFC 8446 6.2"
+  ]
+ },
+ "tls_client_rejects_cert": {
+  "group": "fault",
+  "title": "클라이언트가 서버 인증서를 거절 (unknown_ca)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls"
+   ],
+   "side": [
+    "client"
+   ],
+   "side_if_not_confirmed": [
+    "unknown",
+    "server"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "서버 인증서를 받은 클라이언트가 fatal alert 48 을 보내고 닫는다.",
+  "do_not_claim": [
+   "서버가 거절했다"
+  ],
+  "cannot_tell": [
+   "서버가 중간 인증서를 빠뜨렸는지, PC 에 사내 CA 가 없는지"
+  ],
+  "refs": [
+   "RFC 5246 7.2.2"
+  ]
+ },
+ "tls_no_server_hello": {
+  "group": "fault",
+  "title": "ClientHello 뒤 응답 없음",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls"
+   ],
+   "side": [
+    "server",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "network"
+   ],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "서버가 ClientHello 를 ACK 했지만 30초 동안 ServerHello 가 없다.",
+  "do_not_claim": [
+   "TCP 접속 실패"
+  ],
+  "cannot_tell": [
+   "서버 프로그램이 멈췄는지, 중간 장비가 대신 ACK 했는지"
+  ],
+  "refs": [
+   "RFC 8446 2"
+  ]
+ },
+ "http_503": {
+  "group": "fault",
+  "title": "서버가 503 으로 응답",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response"
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "네 번의 요청 모두 HTTP 503. 네트워크와 TCP 는 정상.",
+  "do_not_claim": [
+   "네트워크 문제"
+  ],
+  "cannot_tell": [
+   "응답한 것이 서버인지 앞단 프록시인지"
+  ],
+  "refs": [
+   "RFC 9110 15.6.4"
+  ]
+ },
+ "idle_drop": {
+  "group": "fault",
+  "title": "오래 쉰 연결이 조용히 끊김",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    "teardown",
+    null
+   ],
+   "side": [
+    "network",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server"
+   ],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 1433
+  },
+  "also": [],
+  "why": "한 시간 넘게 쉰 뒤 보낸 데이터에 ACK 가 없다. 여덟 번 다시 보내도 같다. 새 연결은 바로 된다.",
+  "do_not_claim": [
+   "서버가 느리다",
+   "접속(handshake) 실패"
+  ],
+  "cannot_tell": [
+   "세션을 지운 장비가 어디인지"
+  ],
+  "refs": [
+   "RFC 9293 3.8.4",
+   "RFC 5382 REQ-5"
+  ]
+ },
+ "dns_no_response": {
+  "group": "fault",
+  "title": "DNS 무응답",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "dns"
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server",
+    "network"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.53",
+   "dport": 53
+  },
+  "also": [],
+  "why": "같은 질의를 5초마다 다시 보내도 답이 없다.",
+  "do_not_claim": [
+   "없는 이름(NXDOMAIN)"
+  ],
+  "cannot_tell": [
+   "DNS 서버가 죽었는지, 중간에서 버렸는지"
+  ],
+  "refs": [
+   "RFC 1035 4.2.1"
+  ]
+ },
+ "dns_nxdomain": {
+  "group": "fault",
+  "title": "없는 이름 (NXDOMAIN)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "dns"
+   ],
+   "side": [
+    "client",
+    "unknown",
+    "server"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.53",
+   "dport": 53
+  },
+  "also": [],
+  "why": "DNS 서버가 8ms 만에 RCODE 3 으로 답했다. 서버와 경로는 정상이고 이름이 없다.",
+  "do_not_claim": [
+   "DNS 무응답",
+   "DNS 서버 장애"
+  ],
+  "cannot_tell": [
+   "오타인지, 등록이 빠졌는지"
+  ],
+  "refs": [
+   "RFC 2308 2.1",
+   "RFC 1035 4.1.1"
+  ]
+ },
+ "dns_servfail": {
+  "group": "fault",
+  "title": "DNS 서버가 답을 못 구함 (SERVFAIL)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "dns"
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.53",
+   "dport": 53
+  },
+  "also": [],
+  "why": "DNS 서버가 1.8초 뒤 RCODE 2 로 답했다.",
+  "do_not_claim": [
+   "DNS 무응답",
+   "없는 이름"
+  ],
+  "cannot_tell": [
+   "상위 DNS 가 원인인지, DNSSEC 검증 실패인지"
+  ],
+  "refs": [
+   "RFC 1035 4.1.1"
+  ]
+ },
+ "limit_client_side_only": {
+  "group": "limit",
+  "title": "나가는 방향만 캡처됨",
+  "status": [
+   "inconclusive",
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "클라이언트의 ACK 번호가 계속 커진다. 서버 응답을 받았다는 증거다. 다만 응답은 캡처에 없다.",
+  "do_not_claim": [
+   "서버 무응답",
+   "접속 실패",
+   "재전송·손실"
+  ],
+  "cannot_tell": [
+   "서버 응답 내용과 응답 시간"
+  ],
+  "refs": [
+   "Microsoft, facts about network traces https://learn.microsoft.com/en-us/archive/blogs/nettracer/is-it-real-or-matrix-some-facts-about-network-traces",
+   "RFC 9293 3.4"
+  ]
+ },
+ "limit_server_side_only": {
+  "group": "limit",
+  "title": "들어오는 방향만 캡처됨",
+  "status": [
+   "inconclusive",
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "서버의 SYN-ACK 와 데이터만 있고, 서버의 ACK 번호가 커진다. 클라이언트도 정상으로 보냈다는 뜻이다.",
+  "do_not_claim": [
+   "접속 실패",
+   "클라이언트 무응답"
+  ],
+  "cannot_tell": [
+   "클라이언트가 보낸 내용"
+  ],
+  "refs": [
+   "Microsoft, facts about network traces https://learn.microsoft.com/en-us/archive/blogs/nettracer/is-it-real-or-matrix-some-facts-about-network-traces",
+   "RFC 9293 3.4"
+  ]
+ },
+ "limit_midstream": {
+  "group": "limit",
+  "title": "연결 중간부터 시작한 캡처",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "SYN 이 없는 것은 캡처를 늦게 켰기 때문이다. 데이터와 ACK 는 모두 맞는다.",
+  "do_not_claim": [
+   "접속(handshake) 실패",
+   "손실"
+  ],
+  "cannot_tell": [
+   "연결 시작 때의 왕복 시간과 MSS"
+  ],
+  "refs": [
+   "Microsoft, facts about network traces https://learn.microsoft.com/en-us/archive/blogs/nettracer/is-it-real-or-matrix-some-facts-about-network-traces"
+  ]
+ },
+ "limit_mirror_duplicates": {
+  "group": "limit",
+  "title": "미러링 때문에 모든 패킷이 두 번 잡힘",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "쌍마다 IP ID 까지 완전히 같고 간격이 4마이크로초다. 재전송이면 IP ID 와 간격이 달라야 한다.",
+  "do_not_claim": [
+   "재전송·손실"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "Microsoft, facts about network traces https://learn.microsoft.com/en-us/archive/blogs/nettracer/is-it-real-or-matrix-some-facts-about-network-traces"
+  ]
+ },
+ "limit_capture_drops": {
+  "group": "limit",
+  "title": "캡처 PC 가 일부 패킷을 놓침",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "빈 조각까지 받는 쪽이 바로 ACK 했고 중복 ACK 도 재전송도 없다. 망에서 잃은 것이 아니다.",
+  "do_not_claim": [
+   "네트워크 손실"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "Wireshark User's Guide 7.5 TCP Analysis https://www.wireshark.org/docs/wsug_html_chunked/ChAdvTCPAnalysis.html",
+   "Microsoft, facts about network traces https://learn.microsoft.com/en-us/archive/blogs/nettracer/is-it-real-or-matrix-some-facts-about-network-traces"
+  ]
+ },
+ "normal_https": {
+  "group": "normal",
+  "title": "정상 HTTPS (TLS 1.3)",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "DNS, TCP, TLS, 데이터, FIN 까지 모두 끝났다.",
+  "do_not_claim": [
+   "TLS 실패"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 8446 2"
+  ]
+ },
+ "normal_tls12_close_notify": {
+  "group": "normal",
+  "title": "정상 TLS 1.2, 암호화된 alert 로 종료",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "마지막 alert 는 암호화된 close_notify 다. 정상 종료 절차다.",
+  "do_not_claim": [
+   "TLS 실패"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 5246 7.2.1"
+  ]
+ },
+ "normal_browsing": {
+  "group": "normal",
+  "title": "정상 웹 브라우징 (PC 5대, 120연결)",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "모든 연결이 데이터를 주고받고 FIN 으로 끝났다.",
+  "do_not_claim": [
+   "공격",
+   "느림"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293 3.6"
+  ]
+ },
+ "normal_client_rst_close": {
+  "group": "normal",
+  "title": "응답을 다 받고 RST 로 닫음",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "응답이 전부 도착해 ACK 된 0.5초 뒤 클라이언트가 RST 로 닫는다. 잃은 데이터가 없다.",
+  "do_not_claim": [
+   "서버가 끊음",
+   "접속 실패"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293 3.6",
+   "RFC 1122 4.2.2.13"
+  ]
+ },
+ "normal_keepalive_idle": {
+  "group": "normal",
+  "title": "쉬는 SSH 연결의 keepalive",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "60초마다 keepalive 와 ACK 가 오간다. 재전송이 아니다.",
+  "do_not_claim": [
+   "재전송",
+   "서버가 느리다"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 1122 4.2.3.6"
+  ]
+ },
+ "normal_download": {
+  "group": "normal",
+  "title": "정상 대용량 다운로드",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "4000조각 중 빠진 것이 없다.",
+  "do_not_claim": [
+   "손실",
+   "공격"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293"
+  ]
+ },
+ "normal_backup_upload": {
+  "group": "normal",
+  "title": "정상 사내 백업",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "사내 서버로 5.8MB 를 올렸다. 손실도 지연도 없다.",
+  "do_not_claim": [
+   "데이터 유출",
+   "공격"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293"
+  ]
+ },
+ "normal_monitoring": {
+  "group": "normal",
+  "title": "감시 서버의 주기적 점검",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "40대의 열린 포트 3개를 1분마다 확인한다. 전부 접속에 성공하고 FIN 으로 닫는다.",
+  "do_not_claim": [
+   "포트 스캔 공격",
+   "접속 실패"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293 3.5"
+  ]
+ },
+ "normal_busy_web": {
+  "group": "normal",
+  "title": "바쁜 웹 서버",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "클라이언트 200대의 1000연결이 모두 200 OK 를 받는다.",
+  "do_not_claim": [
+   "DDoS",
+   "SYN flood"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293 3.5"
+  ]
+ },
+ "normal_syslog_oneway": {
+  "group": "normal",
+  "title": "한쪽 방향만 있는 syslog",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "UDP syslog 는 답이 없는 것이 정상이다.",
+  "do_not_claim": [
+   "서버 무응답",
+   "공격"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 5426 3"
+  ]
+ },
+ "normal_dns_suffix_aaaa": {
+  "group": "normal",
+  "title": "검색 접미사 NXDOMAIN 과 빈 AAAA 뒤 정상 접속",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "접미사를 붙인 이름은 없는 것이 정상이고, 빈 AAAA(NODATA)는 IPv6 주소가 없다는 뜻이다. 뒤이은 접속은 모두 성공했다.",
+  "do_not_claim": [
+   "DNS 장애"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 2308 2.1, 2.2",
+   "RFC 1535"
+  ]
+ },
+ "normal_pmtud": {
+  "group": "normal",
+  "title": "PMTUD 가 제대로 동작",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "ICMP 를 받고 조각을 1360 으로 줄여 바로 성공했다.",
+  "do_not_claim": [
+   "MTU 블랙홀",
+   "접속 차단"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 1191"
+  ]
+ },
+ "normal_ipv6": {
+  "group": "normal",
+  "title": "정상 IPv6 HTTPS",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "TCP, TLS, 데이터, FIN 까지 모두 끝났다.",
+  "do_not_claim": [
+   "TLS 실패"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 8200",
+   "RFC 8446 2"
+  ]
+ },
+ "normal_ping": {
+  "group": "normal",
+  "title": "정상 ping",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "요청 20개에 응답 20개, 왕복 10ms.",
+  "do_not_claim": [
+   "무응답"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 792"
+  ]
+ },
+ "mixed_large": {
+  "group": "mixed",
+  "title": "여러 문제가 섞인 큰 캡처 (약 5만 패킷)",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tcp"
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server",
+    "network"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.50",
+   "dport": 1433
+  },
+  "also": [
+   {
+    "title": "old.example.com SERVFAIL 5회",
+    "stage": [
+     "dns"
+    ],
+    "side": [
+     "server"
+    ],
+    "side_if_not_confirmed": [
+     "unknown"
+    ],
+    "max_confidence": "confirmed",
+    "dst": "198.51.100.53",
+    "dport": 53
+   },
+   {
+    "title": "198.51.100.60:80 응답 5초",
+    "stage": [
+     "response",
+     null
+    ],
+    "side": [
+     "server"
+    ],
+    "side_if_not_confirmed": [],
+    "max_confidence": "confirmed",
+    "dst": "198.51.100.60",
+    "dport": 80
+   }
+  ],
+  "why": "정상 1500연결 사이에서 PC 60대가 DB 198.51.100.50:1433 에 접속하지 못한다(SYN 무응답). 영향 받은 PC 와 연결 수가 가장 많다.",
+  "do_not_claim": [
+   "SYN flood 공격",
+   "정상 웹 통신이 문제"
+  ],
+  "cannot_tell": [
+   "DB 서버가 죽었는지, 중간에서 버렸는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5",
+   "RFC 6298"
+  ]
+ }
+}
