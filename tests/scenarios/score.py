@@ -108,6 +108,8 @@ class Client:
 
     def get(self, path: str) -> dict:
         r = self.http.get(path.format(upload_id=self.up["upload_id"]), headers=self.head)
+        if r.status_code == 404 or "json" not in r.headers.get("content-type", ""):
+            raise SystemExit(f"{path} 가 진단 결과를 주지 않습니다(HTTP {r.status_code}). --path 를 확인하세요.")
         r.raise_for_status()
         return r.json()
 
