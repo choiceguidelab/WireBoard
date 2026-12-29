@@ -108,6 +108,7 @@ POST /api/upload  →  POST /api/analyze  →  GET /api/panels/{id}
 | `GET` | `/api/annotations/{upload_id}` | 어노테이션 목록 조회 |
 | `POST` | `/api/annotations` | 어노테이션 저장 |
 | `GET` | `/api/summary/{upload_id}` | 자연어 요약 + 위험 등급 + 방어 권고 |
+| `GET` | `/api/diagnosis/{upload_id}` | 실패한 단계·쪽·증거를 담은 결론 목록 ([설명](docs/diagnosis-api.md)) |
 | `GET` | `/api/geoip/{upload_id}` | 공격자/외부 IP GeoIP 조회 결과 |
 | `GET` | `/api/yara/{upload_id}` | YARA 서명 매칭 결과 |
 | `GET` | `/api/export/{upload_id}` | JSON 내보내기 |

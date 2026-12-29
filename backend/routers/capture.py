@@ -310,7 +310,8 @@ async def capture_stop(
 
     parse_warnings: list[str] = []
     try:
-        sessions, pkt_map = PcapParser().parse(raw, parse_warnings=parse_warnings)
+        parser = PcapParser()
+        sessions, pkt_map = parser.parse(raw, parse_warnings=parse_warnings)
     except Exception as exc:
         raise HTTPException(status_code=500, detail={"code": "parse_error", "message": f"캡처 파싱 실패: {exc}"})
 
@@ -327,6 +328,7 @@ async def capture_stop(
         packet_map=pkt_map,
         icmp_events=[],
         capture_token=capture_token,
+        capture_stats=dict(parser.capture_stats),
         pcap_bytes=raw,  # 캡처본 다운로드 가능
     ))
     logger.info("라이브 캡처 완료: id=%s packets=%d sessions=%d upload_id=%s",

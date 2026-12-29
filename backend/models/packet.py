@@ -19,3 +19,5 @@ class PacketRecord:
     ttl: int = 0       # IP TTL
     ip_id: int = 0     # IP identification
     df: bool = False   # IP Don't-Fragment 플래그
+    # 헤더에 적힌 실제 페이로드 길이. snaplen 으로 잘린 패킷은 payload_len 보다 크다. -1 = 모름
+    wire_payload_len: int = -1
