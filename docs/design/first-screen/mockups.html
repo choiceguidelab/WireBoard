@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="ko" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WireBoard 첫 화면 시안 (이슈 #2)</title>
+<style>
+:root{
+  --bg:#080f1e;--surface:#0e1628;--card:#131f35;--line:#263a5a;--hover:#192540;
+  --t1:#e3eaf7;--t2:#a3b4d1;--t3:#8496b6;
+  --blue:#6aa5ff;--btn:#2563eb;
+  --bad:#ff8080;--bad-bg:#3a1a26;--warn:#f7b84b;--warn-bg:#35280f;--ok:#4cc981;--ok-bg:#12301f;--unk:#a3b4d1;--unk-bg:#1f2c45;
+  --font:'Segoe UI','Malgun Gothic','Noto Sans CJK KR',system-ui,sans-serif;--mono:'Cascadia Code',Consolas,'Noto Sans Mono CJK KR',monospace}
+[data-theme=light]{
+  --bg:#f0f4f8;--surface:#e8edf4;--card:#fff;--line:#c3cedd;--hover:#e6edf7;
+  --t1:#1a202c;--t2:#435069;--t3:#58667f;--blue:#1d57c9;--btn:#2563eb;
+  --bad:#b91c1c;--bad-bg:#fde8e8;--warn:#8a5200;--warn-bg:#fdf0d5;--ok:#16693a;--ok-bg:#def5e6;--unk:#435069;--unk-bg:#e3e9f2}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--t1);font:14px/1.55 var(--font);word-break:keep-all;overflow-wrap:anywhere}
+button,input{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.m{font-family:var(--mono);font-size:.93em}
+h1{font-size:23px;line-height:1.4;font-weight:650;text-wrap:pretty}
+h2{font-size:14px;font-weight:650;margin-bottom:8px}
+/* 시안 전환 막대: 제품 화면이 아님 */
+#sw{display:flex;gap:18px;flex-wrap:wrap;align-items:center;padding:8px 20px;background:#f4e9c8;color:#3b3006;font-size:13px}
+#sw div{display:flex;gap:4px;align-items:center;flex-wrap:wrap}
+#sw button{border:1px solid #b9a565;background:transparent;border-radius:5px;padding:3px 9px;color:#3b3006}
+#sw button[aria-pressed=true]{background:#3b3006;color:#fff}
+.shot #sw{display:none}
+/* 공통 머리 */
+header{display:flex;align-items:center;gap:14px;padding:10px 24px;background:var(--surface);border-bottom:1px solid var(--line);flex-wrap:wrap}
+header b{color:var(--blue);font-size:16px}
+header .meta{color:var(--t2);font-size:13px}
+header nav{margin-left:auto;display:flex;gap:6px}
+.b{border:1px solid var(--line);background:transparent;border-radius:6px;padding:5px 12px;color:var(--t1);font-size:13px;white-space:nowrap}
+.b:hover{background:var(--hover)}
+.b.p{background:var(--btn);border-color:var(--btn);color:#fff}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px}
+.limit{padding:8px 24px;background:var(--warn-bg);color:var(--t1);font-size:13px}
+.tag{display:inline-flex;align-items:center;gap:5px;border-radius:5px;padding:1px 8px;font-size:12.5px;font-weight:600;white-space:nowrap}
+.bad{color:var(--bad);background:var(--bad-bg)}.slow{color:var(--warn);background:var(--warn-bg)}
+.ok{color:var(--ok);background:var(--ok-bg)}.unk,.skip{color:var(--unk);background:var(--unk-bg)}
+.t2{color:var(--t2)}.t3{color:var(--t3);font-size:13px}
+.cmd{display:flex;gap:8px;align-items:flex-start;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:8px 8px 8px 12px;margin-top:6px}
+.cmd pre{flex:1;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.cmd .b{padding:2px 9px;background:var(--card)}
+.ev{width:100%;border-collapse:collapse;font-size:13px}
+.ev td{padding:0;border-top:1px solid var(--line)}
+.ev button{display:grid;grid-template-columns:62px 104px 1fr auto;gap:8px;width:100%;text-align:left;background:none;border:0;padding:6px 4px}
+.ev button:hover{background:var(--hover)}
+.ev .go{color:var(--blue);white-space:nowrap}
+.facts{display:flex;gap:8px 26px;flex-wrap:wrap;margin-top:12px;font-size:13.5px}
+.facts dt{color:var(--t3);font-size:12.5px}.facts dd{font-weight:600}
+ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
+/* A */
+.A{max-width:980px;margin:0 auto;padding:22px 24px;display:grid;gap:14px}
+.chain{display:flex;gap:0;margin-top:4px}
+.chain li{flex:1;list-style:none;text-align:center;position:relative;font-size:13px}
+.chain li+li::before{content:"";position:absolute;top:13px;right:calc(50% + 20px);left:calc(-50% + 20px);height:2px;background:var(--line)}
+.chain i{display:grid;place-items:center;width:28px;height:28px;border-radius:50%;margin:0 auto 5px;font-style:normal;font-weight:700}
+.chain small{display:block;color:var(--t2);font-size:12.5px}
+.others button{display:flex;gap:12px;align-items:center;width:100%;background:none;border:0;border-top:1px solid var(--line);padding:9px 4px;text-align:left}
+.others button:hover{background:var(--hover)}
+.others button span:nth-child(2){flex:1}
+/* B */
+.B{padding:18px 24px;display:grid;gap:14px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tabs button[aria-pressed=true]{background:var(--hover);border-color:var(--blue)}
+.Bg{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.85fr) minmax(300px,.8fr);gap:14px;align-items:start}
+.lad svg{width:100%;height:auto;display:block}
+.lad text{font-family:var(--font);fill:var(--t2);font-size:12.5px}
+.lad text{paint-order:stroke;stroke:var(--card);stroke-width:5px}
+.lad text.k{fill:var(--t1);font-weight:600}.lad text.mm{font-family:var(--mono);font-size:12px}
+/* C */
+.C{padding:14px 24px 20px;display:grid;gap:12px}
+.ask{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.ask label{font-weight:600}
+.ask input{flex:0 1 400px;background:var(--card);border:1px solid var(--t3);border-radius:7px;padding:7px 12px}
+.ask input::placeholder{color:var(--t3)}
+.Cg{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:14px;align-items:start}
+.mx{padding:0;overflow:hidden}
+.mx table{width:100%;border-collapse:collapse;font-size:13px}
+.mx th{font-weight:600;color:var(--t2);text-align:left;font-size:12.5px;padding:9px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
+.mx th:first-child,.mx td:first-child{padding-left:14px}
+.mx td{padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+.mx tr:last-child td{border-bottom:0}
+.mx tbody tr{cursor:pointer}.mx tbody tr:hover{background:var(--hover)}
+.mx tr[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 2px var(--blue)}
+.mx .who{background:none;border:0;text-align:left;display:block;width:100%}
+.mx .who small{display:block;color:var(--t2);font-size:12.5px}
+.ans>*+*{margin-top:13px}
+.ans h1{font-size:20px}
+.ans .q{border-top:1px solid var(--line);padding-top:12px}
+.acts{display:flex;gap:8px;flex-wrap:wrap}
+/* 패킷 서랍 */
+#dr{position:fixed;inset:0 0 0 auto;width:min(620px,96vw);background:var(--surface);border-left:1px solid var(--line);padding:18px 20px;overflow:auto;box-shadow:-20px 0 50px #0008}
+#dr[hidden]{display:none}
+#dr .row{display:grid;grid-template-columns:62px 80px 60px 1fr;gap:8px;padding:7px 8px;border-top:1px solid var(--line);font-size:13px}
+#dr .row.on{background:var(--bad-bg);outline:1px solid var(--bad)}
+#toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--t1);color:var(--bg);padding:8px 16px;border-radius:7px;font-weight:600}
+#toast[hidden]{display:none}
+@media(max-width:1100px){.Bg,.Cg{grid-template-columns:minmax(0,1fr)}.mx{overflow-x:auto}}
+</style>
+</head>
+<body>
+<div id="sw" aria-label="시안 전환(제품 화면이 아님)"></div>
+<div id="app"></div>
+<aside id="dr" hidden aria-label="패킷 보기"></aside>
+<div id="toast" role="status" hidden></div>
+<script>
+/* 모든 값은 tools/make_captures.py 로 만든 합성 캡처에서 가져왔다. 주소는 문서용 대역이다. */
+const ST=['DNS','TCP 연결','TLS','서버 응답','종료'];
+const HS=['연결','요청 보냄','서버 응답','내려받기'];
+const CONF={c:'확인됨',l:'가능성 높음',i:'판단 불가'};
+const ok=x=>['ok',x||'됨'],bad=x=>['bad',x],slow=x=>['slow',x],skip=()=>['skip','시작 안 함'],unk=x=>['unk',x||'안 보임'];
+const WEB={src:'192.0.2.34',dst:'203.0.113.80:443',steps:[[51,'+0 ms',1,'SYN','ok'],[52,'+12 ms',0,'SYN+ACK','ok'],[54,'+13 ms',1,'TLS 시작 78 B','ok'],[56,'+55 ms',0,'서버 응답 49 B','ok'],[58,'+65 ms',1,'정상 종료 (FIN)','ok']]};
+const pol=(d,p)=>`diagnose debug flow filter addr ${d}\ndiagnose debug flow filter port ${p}\ndiagnose debug flow trace start 20\ndiagnose debug enable`;
+
+function synF(o){return{sev:'bad',row:'접속 실패',
+ title:`${o.who} erp.example.com(198.51.100.20:443)에 접속하지 못했습니다`,
+ sub:`접속 요청(SYN)을 보냈지만 응답이 한 번도 보이지 않습니다. ${o.scope}`,
+ src:o.src,srcs:o.srcs,dst:'198.51.100.20',port:443,name:'erp.example.com',
+ stages:[ok('4 ms'),bad('무응답'),skip(),skip(),skip()],failed:1,
+ side:'이 캡처로는 알 수 없음',conf:'c',confWhy:'“무응답”은 확인됨. 어디서 버려졌는지는 별개',
+ affected:o.aff,when:o.when,
+ ev:o.ev,
+ cannot:['요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지'],
+ next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다 (FortiGate, 끝나면 diagnose debug disable)',pol('198.51.100.20',443)],['서버에 요청이 도착하는지 봅니다 (서버에서)','tcpdump -ni any host 192.0.2.10 and tcp port 443']],
+ ask:'위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.',
+ lad:{src:'192.0.2.10',dst:'198.51.100.20:443',steps:o.lad,end:'응답 0개'},cmp:o.cmp||WEB,cmpNote:'같은 캡처의 정상 연결. 받은 패킷도 보이므로 캡처 자체는 양쪽 방향을 잡고 있습니다.'}}
+const Q1=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 연결 1건 중 1건이 실패했습니다.',aff:'1건 중 1건 실패 · PC 1대',when:'18:00:03 ~ 18:00:18',
+ ev:[[62,'18:00:03.004','DNS 응답: erp.example.com = 198.51.100.20'],[63,'18:00:03.010','첫 접속 요청(SYN)'],[76,'18:00:04.010','1초 뒤 다시 요청. 응답 없음'],[175,'18:00:18.010','15초 뒤 5번째 요청. 응답 없음']],
+ lad:[[63,'+0초',1,'SYN','bad'],[76,'+1초',1,'SYN 다시','bad'],[113,'+3초',1,'SYN 다시','bad'],[174,'+7초',1,'SYN 다시','bad'],[175,'+15초',1,'SYN 다시','bad']]});
+const M1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 연결 6건이 모두 실패했습니다.',aff:'6건 중 6건 실패 · PC 3대',when:'18:00:03 ~ 18:00:19',
+ ev:[[67,'18:00:02.994','DNS 응답: erp.example.com = 198.51.100.20'],[68,'18:00:03.000','첫 접속 요청(SYN)'],[84,'18:00:04.000','1초 뒤 다시 요청. 응답 없음'],[352,'18:00:18.000','15초 뒤 5번째 요청. 응답 없음']],
+ lad:[[68,'+0초',1,'SYN','bad'],[84,'+1초',1,'SYN 다시','bad'],[140,'+3초',1,'SYN 다시','bad'],[228,'+7초',1,'SYN 다시','bad'],[352,'+15초',1,'SYN 다시','bad']],
+ cmp:{src:'192.0.2.36',dst:'203.0.113.80:443',steps:[[88,'+0 ms',1,'SYN','ok'],[89,'+12 ms',0,'SYN+ACK','ok'],[91,'+13 ms',1,'TLS 시작 78 B','ok'],[93,'+55 ms',0,'서버 응답 49 B','ok'],[95,'+65 ms',1,'정상 종료 (FIN)','ok']]}});
+const B1=synF({who:'PC 5대가',src:'192.0.2.10 외 4대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12','192.0.2.13','192.0.2.14'],scope:'이 목적지로 간 연결 40건이 모두 실패했습니다.',aff:'40건 중 40건 실패 · PC 5대',when:'18:01:40 ~ 18:05:49',
+ ev:[[19997,'18:01:40.000','첫 접속 요청(SYN)'],[20198,'18:01:41.000','1초 뒤 다시 요청. 응답 없음'],[23007,'18:01:55.000','15초 뒤 5번째 요청. 응답 없음']],
+ lad:[[19997,'+0초',1,'SYN','bad'],[20198,'+1초',1,'SYN 다시','bad'],[20599,'+3초',1,'SYN 다시','bad'],[21401,'+7초',1,'SYN 다시','bad'],[23007,'+15초',1,'SYN 다시','bad']]});
+B1.stages[0]=unk();B1.title=B1.title.replace('erp.example.com(198.51.100.20:443)','198.51.100.20:443');B1.name='';
+B1.cmp={...WEB,src:'192.0.2.20',dst:'203.0.113.80:443',steps:WEB.steps.map((s,i)=>[[1,2,4,6,8][i],...s.slice(1)])};
+const M2={sev:'slow',row:'서버 응답 느림',title:'203.0.113.90:80 서버가 첫 응답까지 3.2초 걸렸습니다',
+ sub:'요청을 받았다는 확인(ACK)은 12 ms 만에 왔습니다. 네트워크 왕복은 빠르고, 응답을 만드는 데 오래 걸렸습니다.',
+ src:'192.0.2.15',srcs:['192.0.2.15'],dst:'203.0.113.90',port:80,name:'api.example.com',stages:[unk(),ok('12 ms'),['skip','안 씀'],slow('3.2초'),ok()],failed:3,
+ side:'서버 쪽',conf:'l',confWhy:'왕복 12 ms, 재전송 없음, 응답만 3.2초',affected:'3건 중 3건 느림 · PC 1대',when:'18:00:02 ~ 18:00:13',
+ ev:[[40,'18:00:02.013','요청: POST /v1/orders'],[41,'18:00:02.025','서버가 요청을 받았다고 확인 (12 ms)'],[122,'18:00:05.225','첫 응답 도착 (3.2초 뒤)']],
+ cannot:['서버 안에서 왜 늦었는지 (DB, 프로그램, 부하)'],
+ next:[['서버 담당에게 이 시각의 POST /v1/orders 처리 기록을 요청합니다. 서버에서 응답 시각을 직접 볼 수도 있습니다','tcpdump -ttt -ni any host 192.0.2.15 and tcp port 80']],
+ ask:'위 시각 POST /v1/orders 의 처리 시간과 DB 대기 시간을 확인해 주세요.',
+ lad:{src:'192.0.2.15',dst:'203.0.113.90:80',steps:[[37,'+0 ms',1,'SYN','ok'],[38,'+12 ms',0,'SYN+ACK','ok'],[40,'+13 ms',1,'요청 POST /v1/orders','ok'],[41,'+25 ms',0,'받았다는 확인 (ACK)','ok'],[122,'+3225 ms',0,'응답 200','slow']],gap:[4,'3.2초 동안 응답 없음']},cmp:M1.cmp,cmpNote:'다른 서버의 정상 연결. 첫 응답까지 42 ms 입니다.'};
+const M3={sev:'bad',row:'TLS 거절',title:'pay.example.net 서버가 TLS 연결을 거절했습니다',
+ sub:'TCP 연결은 됐지만 서버가 handshake_failure(40) 를 보내고 끊었습니다. TLS 버전이나 암호 방식이 서로 맞지 않을 때 자주 나옵니다.',
+ src:'192.0.2.18',srcs:['192.0.2.18'],dst:'198.51.100.44',port:443,name:'pay.example.net',stages:[unk(),ok('12 ms'),bad('서버가 거절'),skip(),['skip','서버가 끊음']],failed:2,
+ side:'서버 쪽이 끊음',conf:'c',confWhy:'서버 주소에서 온 alert 패킷이 있음',affected:'1건 중 1건 실패 · PC 1대',when:'18:00:05',
+ ev:[[117,'18:00:05.013','PC가 TLS 시작: pay.example.net'],[118,'18:00:05.026','서버가 alert: handshake_failure(40)'],[119,'18:00:05.027','서버가 연결 종료 (FIN)']],
+ cannot:['서버가 거절한 정확한 이유','중간 장비가 서버 대신 보냈는지'],
+ next:[['같은 PC에서 TLS 버전을 바꿔 가며 접속해 봅니다','openssl s_client -connect 198.51.100.44:443 -servername pay.example.net -tls1_2']],
+ ask:'위 시각의 TLS 거절 기록과, 서버가 허용하는 TLS 버전·암호 방식을 알려 주세요.',
+ lad:{src:'192.0.2.18',dst:'198.51.100.44:443',steps:[[114,'+0 ms',1,'SYN','ok'],[115,'+12 ms',0,'SYN+ACK','ok'],[117,'+13 ms',1,'TLS 시작','ok'],[118,'+26 ms',0,'거절: handshake_failure','bad'],[119,'+27 ms',0,'서버가 종료 (FIN)','bad']]},cmp:M1.cmp,cmpNote:'다른 서버의 정상 TLS 연결. 같은 자리에서 서버가 응답했습니다.'};
+const P1={sev:'unk',row:'판단 불가',title:'이 캡처로는 판단할 수 없습니다',
+ sub:'PC에서 나간 패킷 96개만 있고 돌아온 패킷이 없습니다. 연결을 시작하는 부분도 캡처 전에 지나갔습니다.',
+ src:'192.0.2.40 외 3대',srcs:['192.0.2.40','192.0.2.41','192.0.2.42','192.0.2.43'],dst:'203.0.113.120',port:443,name:'',stages:[unk(),unk('시작 못 잡음'),unk(),unk('받은 것 0개'),unk()],failed:-1,
+ side:'알 수 없음',conf:'i',confWhy:'한쪽 방향만 캡처됨',affected:'연결 12건 모두 · PC 4대',when:'18:00:00 ~ 18:00:05',
+ ev:[[1,'18:00:00.000','첫 패킷이 이미 데이터 전송 중'],[96,'18:00:05.850','마지막 패킷. 여기까지 받은 패킷 0개']],
+ cannot:['실제로 응답이 없었는지, 캡처가 못 잡은 것인지','왕복 시간, 연결 성공 여부'],
+ next:[['양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다 (FortiGate)',"diagnose sniffer packet any 'host 203.0.113.120 and port 443' 6 0 l"]],
+ ask:'양방향이 보이는 지점에서, 접속을 시작하기 전부터 다시 캡처해 주세요.',
+ lad:{src:'192.0.2.40',dst:'203.0.113.120:443',steps:[[1,'+0 ms',1,'데이터 300 B','unk'],[2,'+50 ms',1,'데이터 300 B','unk'],[3,'+100 ms',1,'데이터 300 B','unk'],[4,'+150 ms',1,'데이터 300 B','unk']],end:'받은 패킷 0개',start:'연결 시작 부분 없음'},cmp:null,cmpNote:'비교할 정상 연결이 이 캡처에 없습니다.'};
+const H1={sev:'slow',row:'서버 응답 느림',title:'shop.example.com/api/item/6 응답에 4.2초 걸렸습니다',sub:'이 요청의 전체 시간 4.23초 중 4.2초가 서버 응답을 기다린 시간입니다. 나머지 23건은 모두 0.2초 안에 끝났습니다.',
+ src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/6',stages:[unk('다시 씀'),ok('1 ms'),slow('4.2초'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'l',confWhy:'같은 서버의 다른 요청은 빠름',affected:'24건 중 1건',when:'18:00:00.720',
+ ev:[[7,'18:00:00.720','GET /api/item/6 · 기다린 시간 4,200 ms'],[6,'18:00:00.600','바로 앞 요청 /api/item/5 · 70 ms (정상)']],cannot:['서버가 늦은 이유','패킷 손실이 있었는지 (HAR에는 패킷이 없음)'],
+ next:[['같은 요청을 다시 보내 항상 느린지 봅니다',"curl -s -o /dev/null -w '%{time_starttransfer}\\n' https://shop.example.com/api/item/6"]],ask:'위 시각 /api/item/6 의 처리 시간을 확인해 주세요.',
+ lad:{src:'브라우저',dst:'shop.example.com',steps:[[7,'+0 ms',1,'GET /api/item/6','ok'],[7,'+4203 ms',0,'200 응답','slow']],gap:[1,'4.2초 동안 응답 없음']},cmp:{src:'브라우저',dst:'shop.example.com',steps:[[6,'+0 ms',1,'GET /api/item/5','ok'],[6,'+73 ms',0,'200 응답','ok']]},cmpNote:'바로 앞 요청은 70 ms 만에 응답이 왔습니다.'};
+const H2={sev:'bad',row:'서버 오류 503',title:'shop.example.com/api/item/11 요청에 서버가 503 오류를 돌려줬습니다',sub:'응답은 88 ms 만에 왔습니다. 시간이 초과된 것은 아닙니다.',
+ src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/11',stages:[unk('다시 씀'),ok('1 ms'),bad('503'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'c',confWhy:'503 응답이 기록됨',affected:'24건 중 1건',when:'18:00:01.320',
+ ev:[[12,'18:00:01.320','GET /api/item/11 · 503']],cannot:['서버와 앞단 장비(프록시) 중 누가 503을 만들었는지'],next:[['응답 머리글에서 누가 보냈는지 봅니다','curl -sI https://shop.example.com/api/item/11']],ask:'위 시각 503 을 만든 장비와 이유를 확인해 주세요.',
+ lad:{src:'브라우저',dst:'shop.example.com',steps:[[12,'+0 ms',1,'GET /api/item/11','ok'],[12,'+91 ms',0,'503 응답','bad']]},cmp:H1.cmp,cmpNote:'정상 요청은 200 을 받았습니다.'};
+const R=(a,b)=>Array.from({length:b-a+1},(_,i)=>'192.0.2.'+(a+i));
+const N=(src,dst,name,n,stages)=>({normal:1,src,dst,name,n,stages,srcs:src=='PC 200대'?R(20,219):src=='PC 10대'?['192.0.2.10',...R(30,38)]:src=='PC 9대'?R(30,38):[],dsts:dst=='목적지 40곳'?Array.from({length:40},(_,i)=>'203.0.113.'+(80+i)):[]});
+const web=(n,ms)=>[ok('4 ms'),ok('12 ms'),ok(),ok(ms||'42 ms'),ok()];
+const S={
+ problem:{label:'문제 있음',file:'q1_connect.pcap',span:'18:00:00 ~ 18:00:18 (KST)',size:'연결 30건',f:[Q1],n:[N('PC 9대','203.0.113.80','www.example.com','14건 정상',web()),N('PC 10대','192.0.2.53:53','DNS 서버','15건 정상',[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']])]},
+ none:{label:'문제를 찾지 못함',file:'normal.pcap',span:'18:00:00 ~ 18:00:20 (KST)',size:'연결 60건',f:[],n:[N('PC 9대','203.0.113.80','www.example.com','30건 정상',web()),N('PC 9대','192.0.2.53:53','DNS 서버','30건 정상',[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']])]},
+ inconclusive:{label:'판단 불가',file:'partial.pcap',span:'18:00:00 ~ 18:00:05 (KST)',size:'연결 12건',f:[P1],n:[]},
+ multi:{label:'여러 문제',file:'multi.pcap',span:'18:00:00 ~ 18:00:19 (KST)',size:'연결 59건',f:[M1,M2,M3],n:[N('PC 9대','203.0.113.80','www.example.com','24건 정상',web()),N('PC 10대','192.0.2.53:53','DNS 서버','25건 정상',[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']])]},
+ big:{label:'대용량',file:'big.pcap',span:'18:00:00 ~ 18:10:00 (KST)',size:'연결 12,040건 · 패킷 120,200개',f:[B1],n:[N('PC 200대','목적지 40곳','203.0.113.80 외 39곳','12,000건 정상',[unk(),ok('12 ms'),ok(),ok('42 ms'),ok()])]},
+ har:{label:'HAR',file:'slow.har',span:'18:00:00 ~ 18:00:05 (KST)',size:'요청 24건',har:1,limit:'HAR는 브라우저가 적은 기록입니다. 패킷이 없어 재전송, 연결 거부, 경로 문제는 볼 수 없습니다.',f:[H2,H1],n:[N('브라우저','shop.example.com','나머지 요청','22건 정상',[ok(),ok('1 ms'),ok('0.2초 안'),ok('10 ms')])]}};
+const NONE={title:'이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다',sub:'네트워크가 정상이라는 뜻은 아닙니다. 18:00:00부터 20초 동안 이 지점을 지난 통신만 봤습니다.',
+ checked:['DNS 30건 모두 응답, 가장 느린 것 4 ms','TCP 연결 30건 모두 성공, 재전송 0건','TLS 15건 모두 성공','첫 응답이 가장 늦은 것 42 ms','중간에 끊긴 연결 0건'],
+ next:[['신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다. 없다면 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <신고한 PC 주소>' 6 0 l"]],cannot:['캡처 전후에 있었던 문제','이 지점을 지나지 않은 통신']};
+
+const V={A:'진단서',B:'패킷 그림 비교',C:'신고 대조표'};
+let v='C',s='problem',sel=0,q='',raw='';
+const e=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const IC={ok:'✓',bad:'✕',slow:'!',unk:'?',skip:'–'};
+const tag=([k,x])=>`<span class="tag ${k}"><span aria-hidden="true">${IC[k]}</span>${e(x)}</span>`;
+const cmd=c=>`<div class="cmd"><pre>${e(c)}</pre><button class="b" data-copy="${e(c)}">복사</button></div>`;
+const evT=f=>`<table class="ev">${f.ev.map(([n,t,x])=>`<tr><td><button data-pkt="${n}"><span class="m t2">#${n}</span><span class="m t2">${t}</span><span>${e(x)}</span><span class="go">${S[s].har?'요청':'패킷'} 보기</span></button></td></tr>`).join('')}</table>`;
+const list=a=>`<ul class="pl">${a.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`;
+const facts=(f,c)=>`<dl class="facts"><div><dt>어느 쪽</dt><dd>${f.side}</dd></div>${c?`<div><dt>확실한 정도</dt><dd>${CONF[f.conf]}</dd></div>`:''}<div><dt>범위</dt><dd>${f.affected}</dd></div><div><dt>시각 (KST)</dt><dd class="m">${f.when}</dd></div></dl>`;
+const nx=(a,n)=>a.slice(0,n||9).map(([t,c],i)=>`<div style="margin-top:${i?10:0}px">${e(t)}${cmd(c)}</div>`).join('');
+const hand=f=>`[결론] ${f.title}\n[근거] ${f.sub}\n[대상] ${f.srcs.join(', ')} → ${f.name&&!S[s].har?f.name+' ':''}${f.dst}${f.port?':'+f.port:''}${S[s].har?f.name:''}\n[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] ${S[s].file}\n${f.ev.map(x=>`  #${x[0]} ${x[1]} ${x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n[요청] ${f.ask}`;
+
+function head(){const d=S[s];return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button></nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
+const names=()=>S[s].har?HS:ST;
+
+function A(){const d=S[s],f=d.f[sel];
+ if(!f)return `<main class="A"><section class="card" data-m="결론"><h1>${NONE.title}</h1><p class="t2" style="margin-top:6px">${NONE.sub}</p></section><section class="card"><h2>확인한 것</h2>${list(NONE.checked)}</section><section class="card" data-m="모르는것"><h2>이 캡처로 알 수 없는 것</h2>${list(NONE.cannot)}</section><section class="card" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</section></main>`;
+ return `<main class="A"><section class="card" data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:6px">${e(f.sub)}</p></section>
+ <section class="card" data-m="단계"><h2>어디까지 됐나</h2><ol class="chain">${f.stages.map((x,i)=>`<li><i class="${x[0]}">${IC[x[0]]}</i>${names()[i]}<small>${e(x[1])}</small></li>`).join('')}</ol></section>
+ <section class="card"><h2>얼마나 확실한가</h2><p><b>${CONF[f.conf]}</b> <span class="t2">${e(f.confWhy)}</span></p>${facts(f)}</section>
+ <section class="card" data-m="증거"><h2>증거 ${d.har?'요청':'패킷'}</h2>${evT(f)}</section>
+ <section class="card" data-m="모르는것"><h2>이 캡처로 알 수 없는 것</h2>${list(f.cannot)}</section>
+ <section class="card" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next)}</section>
+ <section class="card" data-m="전달"><h2>넘겨줄 내용</h2><div class="cmd"><pre>${e(hand(f))}</pre><button class="b" data-copy="${e(hand(f))}">복사</button></div></section>
+ ${d.f.length>1?`<section class="card others" data-m="다른문제"><h2>다른 문제 ${d.f.length-1}건</h2>${d.f.map((g,i)=>i==sel?'':`<button data-sel="${i}">${tag([g.sev,g.row])}<span>${e(g.title)}</span><span class="t2">${g.affected}</span></button>`).join('')}</section>`:''}</main>`}
+
+function ladder(l,big){const W=big?640:440,x1=big?130:104,x2=W-(big?130:104),rh=46;let y=66,o='';
+ const col={ok:'var(--ok)',bad:'var(--bad)',slow:'var(--warn)',unk:'var(--unk)'};
+ if(l.start){o+=`<rect x="${x1}" y="${y-16}" width="${x2-x1}" height="26" fill="var(--unk-bg)"/><text class="k" x="${W/2}" y="${y+2}" text-anchor="middle">${l.start}</text>`;y+=44}
+ l.steps.forEach(([n,t,fw,x,k],i)=>{
+  if(l.gap&&l.gap[0]==i){o+=`<rect x="${x1}" y="${y-22}" width="${x2-x1}" height="58" fill="var(--warn-bg)"/><text class="k" x="${W/2}" y="${y+12}" text-anchor="middle">${l.gap[1]}</text>`;y+=70}
+  const lost=k=='bad'&&fw, a=fw?x1:x2, b=lost?x1+(x2-x1)*.72:(fw?x2:x1),dir=fw?1:-1,c=col[k];
+  o+=`<text class="mm" x="${x1-12}" y="${y+4}" text-anchor="end">${t}</text><text class="${k=='ok'?'':'k'}" x="${(x1+x2)/2-(lost?(x2-x1)*.12:0)}" y="${y-7}" text-anchor="middle">${e(x)}</text><line x1="${a}" x2="${b-(lost?0:8*dir)}" y1="${y}" y2="${y}" stroke="${c}" stroke-width="2" ${k=='bad'?'stroke-dasharray="6 4"':''}/>`;
+  o+=lost?`<text x="${b+12}" y="${y+5}" style="fill:${c};font-weight:700;font-size:15px">?</text>`:`<path d="M${b} ${y}l${-9*dir} -5v10z" fill="${c}"/>`;
+  o+=`<text class="mm" x="${x2+12}" y="${y+4}">#${n}</text>`;y+=rh});
+ if(l.end){o+=`<text class="k" x="${x2}" y="${y+2}" text-anchor="middle" style="fill:var(--bad)">${l.end}</text>`;y+=28}
+ return `<svg viewBox="0 0 ${W} ${y}" role="img" aria-label="${e(l.src)}와 ${e(l.dst)} 사이 패킷 순서"><text class="k mm" x="${x1}" y="18" text-anchor="middle">${l.src}</text><text class="k mm" x="${x2}" y="18" text-anchor="middle">${l.dst}</text><line x1="${x1}" x2="${x1}" y1="28" y2="${y-14}" stroke="var(--line)" stroke-width="2"/><line x1="${x2}" x2="${x2}" y1="28" y2="${y-14}" stroke="var(--line)" stroke-width="2"/>${o}</svg>`}
+function B(){const d=S[s],f=d.f[sel];
+ if(!f)return `<main class="B"><section data-m="결론"><h1>${NONE.title}</h1><p class="t2">${NONE.sub}</p></section><div class="Bg"><section class="card lad"><h2>가장 느렸던 연결 (첫 응답 42 ms)</h2>${ladder(WEB,1)}</section><section class="card"><h2>확인한 것</h2>${list(NONE.checked)}</section><section class="card" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}<div class="t2" style="margin-top:12px" data-m="모르는것"><b>알 수 없는 것</b>${list(NONE.cannot)}</div></section></div></main>`;
+ return `<main class="B">${d.f.length>1?`<div class="tabs" data-m="다른문제">${d.f.map((g,i)=>`<button class="b" data-sel="${i}" aria-pressed="${i==sel}">${tag([g.sev,g.row])} ${g.dst}</button>`).join('')}</div>`:''}
+ <section data-m="결론"><h1>${e(f.title)}</h1><p class="t2">${e(f.sub)}</p></section>
+ <div class="Bg"><section class="card lad" data-m="단계"><h2>${f.sev=='unk'?'판단하지 못한 연결':d.har?'문제가 난 요청':'문제가 난 연결'}</h2>${ladder(f.lad,1)}<div data-m="증거"></div></section>
+ <section class="card lad"><h2>정상 ${d.har?'요청':'연결'}과 비교</h2>${f.cmp?ladder(f.cmp):''}<p class="t2" style="margin-top:8px">${f.cmpNote}</p></section>
+ <section class="card"><h2>얼마나 확실한가</h2><p><b>${CONF[f.conf]}.</b> <span class="t2">${e(f.confWhy)}</span></p>${facts(f)}<div style="margin-top:14px" data-m="모르는것"><h2>알 수 없는 것</h2>${list(f.cannot)}</div><div style="margin-top:14px" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div><div style="margin-top:12px" data-m="전달"><button class="b p" data-copy="${e(hand(f))}">넘겨줄 내용 복사</button></div></section></div></main>`}
+
+function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&String(x).toLowerCase().includes(q));
+ const vis=rows.map((r,i)=>[r,i]).filter(([r])=>hit(r));
+ let cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];
+ const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${tag(x)}</td>`).join('')}</tr>`;
+ let ans;
+ if(!f)ans=`<h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p><div class="q"><h2>다음에 할 일</h2>증상이 있을 때 이 주소만 골라 다시 캡처합니다${cmd("diagnose sniffer packet any 'host "+raw.replace(/[^\w.:-]/g,'')+"' 6 0 l")}</div>`;
+ else if(f.normal&&d.f.length)ans=`<h1>이 통신에서는 문제를 찾지 못했습니다</h1><p class="t2">${f.src} → ${f.dst} ${e(f.name)} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.</p>`;
+ else if(f.normal)ans=`<div data-m="결론"><h1>${NONE.title}</h1><p class="t2" style="margin-top:4px">${NONE.sub}</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div><div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div><div class="q" data-m="모르는것"><h2>이 캡처로 알 수 없는 것</h2>${list(NONE.cannot)}</div>`;
+ else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p>${facts(f,1)}</div>
+ <div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${f.cannot.map(e).join('. ')}</div>
+ <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}${f.next[1]?`<details style="margin-top:8px"><summary class="t2">${e(f.next[1][0])}</summary>${cmd(f.next[1][1])}</details>`:''}</div>
+ <div class="acts" data-m="전달"><button class="b p" data-copy="${e(hand(f))}">넘겨줄 내용 복사</button><button class="b" data-pkt="${f.ev[0][0]}">${d.har?'요청':'패킷'} 흐름 열기</button></div>
+ <div class="q" data-m="증거"><h2>증거 ${d.har?'요청':'패킷'} <span class="t3">누르면 그 위치가 열립니다</span></h2>${evT(f)}</div>
+`;
+ const cnt=d.f.filter(x=>x.sev!='unk').length;
+ return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(vis.length?`${vis.length}줄이 맞습니다`:'맞는 통신 없음'):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
+ <div class="Cg"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${vis.map(row).join('')||`<tr><td colspan="6">맞는 통신이 없습니다.</td></tr>`}</tbody></table>${d.f.length>1?'<i data-m="다른문제"></i>':''}</section><section class="card ans">${ans}</section></div></main>`}
+
+function draw(){const sw=document.getElementById('sw');
+ sw.innerHTML=`<b>시안 비교용 막대 (제품 화면 아님)</b><div>시안 ${Object.keys(V).map(k=>`<button data-v="${k}" aria-pressed="${k==v}">${k}. ${V[k]}</button>`).join('')}</div><div>상태 ${Object.keys(S).map(k=>`<button data-s="${k}" aria-pressed="${k==s}">${S[k].label}</button>`).join('')}</div><div><button data-th>밝게/어둡게</button></div>`;
+ document.getElementById('app').innerHTML=head()+({A,B,C}[v])();
+ const h='#'+v+'/'+s;if(location.hash!=h)history.replaceState(null,'',h)}
+function drawer(n){const f=S[s].f[sel],D=document.getElementById('dr');if(!f)return;const L=f.lad.steps;
+ D.innerHTML=`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${f.lad.src} → ${f.lad.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${(L.some(x=>x[0]==n)?L:[f.ev.find(x=>x[0]==n)].map(x=>[x[0],x[1].slice(0,8),null,x[2]]).concat(L)).map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`;D.hidden=false;D.querySelector('[data-close]').focus()}
+let tm;function toast(x){const t=document.getElementById('toast');t.textContent=x;t.hidden=false;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,1600)}
+async function copy(x){try{await navigator.clipboard.writeText(x)}catch(_){const a=document.createElement('textarea');a.value=x;document.body.append(a);a.select();document.execCommand('copy');a.remove()}toast('복사했습니다')}
+document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-copy],[data-pkt],[data-close],[data-sel]');if(!t)return;const d=t.dataset;
+ if(d.v)v=d.v,sel=0,q=raw='';else if(d.s)s=d.s,sel=0,q=raw='';else if('th'in d){const r=document.documentElement;r.dataset.theme=r.dataset.theme=='dark'?'light':'dark';return}
+ else if('copy'in d)return copy(d.copy);else if(d.pkt)return drawer(+d.pkt);else if('close'in d)return document.getElementById('dr').hidden=true;else if(d.sel){sel=+d.sel}
+ document.getElementById('dr').hidden=true;draw();if(d.sel){const b=document.querySelector(`tr[data-sel="${sel}"] .who`);b&&b.focus({preventScroll:true})}});
+document.addEventListener('input',ev=>{if(ev.target.id!='ask')return;raw=ev.target.value.trim();q=raw.toLowerCase();sel=0;const p=ev.target.selectionStart;draw();const i=document.getElementById('ask');i.focus();i.setSelectionRange(p,p)});
+document.addEventListener('keydown',ev=>{if(ev.key=='Escape')document.getElementById('dr').hidden=true});
+function route(){const[a,b]=location.hash.slice(1).split('/');if(V[a])v=a;if(S[b])s=b;sel=0;draw()}
+if(location.search.includes('shot'))document.body.classList.add('shot');
+if(location.search.includes('light'))document.documentElement.dataset.theme='light';
+addEventListener('hashchange',route);route();
+</script>
+</body>
+</html>
