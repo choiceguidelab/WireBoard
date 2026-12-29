@@ -1014,5 +1014,75 @@
    "RFC 9293 3.5",
    "RFC 6298"
   ]
+ },
+ "extra_service_down": {
+  "group": "extra",
+  "title": "꺼진 서비스에 PC 12대가 접속 시도",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tcp"
+   ],
+   "side": [
+    "server"
+   ],
+   "side_if_not_confirmed": [
+    "unknown"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.50",
+   "dport": 1433
+  },
+  "also": [],
+  "why": "SYN 마다 서버가 RST,ACK 로 거절한다. 여러 PC 가 같은 서비스에서 같은 일을 겪는다.",
+  "do_not_claim": [
+   "PC 가 공격자다",
+   "로그인 무차별 대입"
+  ],
+  "cannot_tell": [
+   "서비스가 꺼졌는지, 서버 안의 방화벽이 거절했는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5.2"
+  ]
+ },
+ "extra_periodic_poll": {
+  "group": "extra",
+  "title": "60초마다 상태 확인하는 감시 프로그램",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "일정한 간격만으로는 악성 통신이라고 할 수 없다. 감시, 업데이트 확인, 시각 동기화도 간격이 일정하다. 요청마다 200 OK 를 받았다.",
+  "do_not_claim": [
+   "C2 통신"
+  ],
+  "cannot_tell": [
+   "접속을 만든 프로그램"
+  ],
+  "refs": [
+   "MITRE ATT&CK T1071 https://attack.mitre.org/techniques/T1071/"
+  ]
+ },
+ "extra_parallel_upload": {
+  "group": "extra",
+  "title": "파일 8개를 나눠 올림",
+  "status": [
+   "no_problem_found"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "약 2.3MB 를 올리고 모두 200 OK 를 받았다. 사진이나 문서 업로드에서 흔한 크기다.",
+  "do_not_claim": [
+   "데이터 유출"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 9293"
+  ]
  }
 }

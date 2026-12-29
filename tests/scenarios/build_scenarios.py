@@ -2,7 +2,7 @@
 
     python tests/scenarios/build_scenarios.py OUT_DIR [id ...]
 
-- 같은 코드는 항상 같은 파일을 만든다(난수·현재 시각을 쓰지 않는다).
+- 같은 코드는 항상 같은 파일을 만든다(난수는 고정 씨앗, 현재 시각은 쓰지 않는다).
 - 주소는 문서용 대역만 쓴다. 정답은 truth.json 에 따로 적는다.
 - 별도로 적지 않은 시나리오는 "클라이언트 PC 에서 뜬 캡처"다. 그래서 서버 패킷은
   왕복 시간(rtt)만큼 늦게 보이고, 서버가 보낸 뒤 사라진 패킷은 보이지 않는다.
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import ipaddress
+import random
 import struct
 import sys
 from pathlib import Path
@@ -277,6 +278,18 @@ def lookup(cap, t, i, name, ip=S, c=C, rcode=0, typ=1, dt=0.008):
 # ── 시나리오 ─────────────────────────────────────────────────────────
 
 SCENARIOS = {}
+
+
+def arrivals(n, mean):
+    """사람이 쓰는 통신의 시작 시각 n개. 간격은 지수분포라 일정하지 않다.
+
+    간격을 똑같이 만들면 정상 통신이 비콘(기계적 반복)처럼 보인다.
+    """
+    rnd, t, out = random.Random(n), 0.0, []
+    for _ in range(n):
+        out.append(t)
+        t += min(rnd.expovariate(1 / mean), mean * 5)
+    return out
 
 
 def scenario(f):
@@ -549,16 +562,16 @@ def limit_capture_drops(cap):
 
 @scenario
 def normal_https(cap):
-    for a in range(5):
-        t = lookup(cap, a, 100 + a, "www.example.com")
+    for a, at in enumerate(arrivals(8, 4)):
+        t = lookup(cap, at, 100 + a, "www.example.com")
         tls_web(cap, t + 0.001, 50000 + a)
 
 
 @scenario
 def normal_tls12_close_notify(cap):
-    for a in range(5):
+    for a, at in enumerate(arrivals(8, 4)):
         k = Conn(cap, cp=50000 + a)
-        t = tls12_finish(k, tls12_cert_flight(k, k.open(a) + 0.0005) + 0.002)
+        t = tls12_finish(k, tls12_cert_flight(k, k.open(at) + 0.0005) + 0.002)
         t = k.req(t + 0.001, rec(23, b"\x77" * 300), rec(23, b"\x66" * 1200))
         k.cs(t + 0.05, rec(21, b"\xaa" * 26))  # 암호화된 close_notify
         k.close(t + 0.0501)
@@ -567,18 +580,18 @@ def normal_tls12_close_notify(cap):
 @scenario
 def normal_browsing(cap):
     """PC 5대가 사이트 여러 곳을 본다."""
-    for a in range(120):
+    for a, at in enumerate(arrivals(120, 0.5)):
         c, s = f"192.0.2.{10 + a % 5}", f"203.0.113.{20 + a % 12}"
-        t = lookup(cap, a * 0.21, 100 + a, f"site{a % 12}.example.com", s, c=c)
+        t = lookup(cap, at, 100 + a, f"site{a % 12}.example.com", s, c=c)
         tls_web(cap, t + 0.001, 50000 + a, c, s, n=5 + a % 20, rtt=0.008 + 0.002 * (a % 9))
 
 
 @scenario
 def normal_client_rst_close(cap):
     """응답을 다 받은 뒤 클라이언트가 FIN 대신 RST 로 닫는다(흔한 동작)."""
-    for a in range(12):
+    for a, at in enumerate(arrivals(12, 2)):
         k = Conn(cap, cp=50000 + a, sp=80)
-        t = k.open(a * 0.5)
+        t = k.open(at)
         t = k.req(t + 0.001, http_req(), http_resp())
         k.cs(t + 0.5, flags=RST | ACK, win=0)
 
@@ -641,8 +654,9 @@ def normal_monitoring(cap):
 @scenario
 def normal_busy_web(cap):
     """접속이 많은 웹 서버. 클라이언트 200대가 모두 정상 응답을 받는다."""
-    for a in range(1000):
-        web(cap, a * 0.01, 50000 + a, c=f"203.0.113.{20 + a % 200}", s="198.51.100.80")
+    who = random.Random(1)
+    for a, at in enumerate(arrivals(1000, 0.02)):
+        web(cap, at, 50000 + a, c=f"203.0.113.{20 + who.randrange(200)}", s="198.51.100.80")
 
 
 @scenario
@@ -656,10 +670,10 @@ def normal_syslog_oneway(cap):
 @scenario
 def normal_dns_suffix_aaaa(cap):
     """검색 접미사를 붙인 첫 질의는 NXDOMAIN, AAAA 는 빈 답, 그다음 정상 접속."""
-    for a in range(5):
-        lookup(cap, a, 100 + a, "www.example.com.corp.example.com", None, rcode=3)
-        lookup(cap, a + 0.01, 200 + a, "www.example.com", None, typ=28)
-        t = lookup(cap, a + 0.02, 300 + a, "www.example.com")
+    for a, at in enumerate(arrivals(8, 4)):
+        lookup(cap, at, 100 + a, "www.example.com.corp.example.com", None, rcode=3)
+        lookup(cap, at + 0.01, 200 + a, "www.example.com", None, typ=28)
+        t = lookup(cap, at + 0.02, 300 + a, "www.example.com")
         tls_web(cap, t + 0.001, 50000 + a)
 
 
@@ -683,9 +697,9 @@ def normal_pmtud(cap):
 
 @scenario
 def normal_ipv6(cap):
-    for a in range(5):
+    for a, at in enumerate(arrivals(8, 4)):
         k = Conn(cap, "2001:db8:1::10", 50000 + a, "2001:db8:2::20", 443)
-        t = tls13_open(k, k.open(a) + 0.0005)
+        t = tls13_open(k, k.open(at) + 0.0005)
         t = k.req(t + 0.001, rec(23, b"\x77" * 300), rec(23, b"\x66" * 1200) * 4)
         k.close(t + 0.05)
 
@@ -703,9 +717,11 @@ def normal_ping(cap):
 @scenario
 def mixed_large(cap):
     """정상 통신이 대부분. 가장 큰 문제는 DB(1433) 접속 무응답 60대, 작은 문제가 둘 더 있다."""
-    for a in range(1500):
-        c, s = f"192.0.2.{10 + a % 90}", f"203.0.113.{20 + a % 40}"
-        t = lookup(cap, a * 0.1, a, f"site{a % 40}.example.com", s, c=c)
+    who = random.Random(2)
+    for a, at in enumerate(arrivals(1500, 0.1)):
+        site = who.randrange(40)
+        c, s = f"192.0.2.{10 + who.randrange(90)}", f"203.0.113.{20 + site}"
+        t = lookup(cap, at, a, f"site{site}.example.com", s, c=c)
         tls_web(cap, t + 0.001, 20000 + a, c, s, n=20)
     for a in range(60):
         k = Conn(cap, f"192.0.2.{10 + a}", 45000 + a, "198.51.100.50", 1433)
@@ -718,6 +734,41 @@ def mixed_large(cap):
     for _ in range(3):
         t = k.req(t + 0.5, http_req("/report"), http_resp(1200), think=5.0)
     k.close(t + 0.1)
+
+
+# ── 제품을 한 번 돌려 본 뒤 추가한 것 (채점 합계에 넣지 않고 따로 센다) ──
+
+@scenario
+def extra_service_down(cap):
+    """꺼진 서비스에 PC 12대가 접속을 시도하고 모두 거절당함. SYN 은 0.5초 뒤 두 번 더 보낸다."""
+    for a, at in enumerate(arrivals(12, 0.3)):
+        k = Conn(cap, f"192.0.2.{20 + a}", 50000 + a, "198.51.100.50", 1433)
+        for r in range(3):
+            k.cs(at + r * 0.5, flags=SYN, ack=0, win=64240, opts=SYNOPT, seq=k.cn)
+            k.sc(at + r * 0.5 + 0.010, flags=RST | ACK, seq=0, ack=k.cn + 1, win=0)
+
+
+@scenario
+def extra_periodic_poll(cap):
+    """감시 프로그램이 60초마다 상태 주소를 확인. 기계라서 간격이 일정하다."""
+    for a in range(10):
+        web(cap, a * 60 + 0.013 * (a % 3), 50000 + a)
+
+
+@scenario
+def extra_parallel_upload(cap):
+    """파일 8개(각 약 290KB)를 연결 8개로 나눠 올리고 200 OK 를 받음."""
+    for a, at in enumerate(arrivals(8, 1)):
+        k = Conn(cap, cp=50000 + a, sp=80)
+        t = k.open(at) + 0.001
+        for _ in range(10):
+            for j in range(20):
+                k.cs(t + j * 0.00001, b"u" * MSS)
+            t += k.rtt
+            k.sc(t)
+            t += 0.0001
+        k.sc(t + 0.005, http_resp(20))
+        k.close(t + 0.05)
 
 
 def build(out: Path, only=()):
