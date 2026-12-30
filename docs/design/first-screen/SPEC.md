@@ -1,6 +1,6 @@
 # 시안 C 구현 명세
 
-상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료는 `docs/diagnosis-api.md`(PR #21, `ef5dc55`에서 확인)의 응답을 쓴다.
+상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료와 필드 이름은 `docs/diagnosis-api.md`(PR #36, `d875594`에서 확인)를 따른다. PR #36은 고치는 중이라 이름이 바뀌면 그 문서가 맞다.
 
 | 결정 | 내용 | 결정한 사람 |
 | --- | --- | --- |
@@ -29,11 +29,11 @@
 
 1280×720에서 스크롤하지 않고 아래 1~7이 보여야 한다. 두 언어 모두 시안에서 확인했다.
 
-1. 결론 (일부만 분석했으면 그 표시까지)
+1. 결론 (일부만 읽었으면 그 표시까지)
 2. 어느 쪽, 확실한 정도, 범위, 시각
 3. 이 캡처로 알 수 없는 것
 4. 표에서 고른 줄과 다른 문제 줄
-5. 첫 번째 다음 할 일의 명령 전체, 안내 문구, 끄는 명령
+5. 첫 번째 다음 할 일의 명령 전체, 안내 문구, 끄는 명령 (나머지 할 일은 한 줄씩)
 6. 넘겨줄 내용의 복사 단추
 7. 신고 칸
 
@@ -41,7 +41,7 @@
 
 | 창 크기 | 바뀌는 것 |
 | --- | --- |
-| 높이 800px 이하 | 전달문을 첫 명령 바로 아래로 올리고 미리보기는 세 줄 높이(안에서 스크롤). 두 번째 명령은 그 아래 |
+| 높이 800px 이하 | 전달문을 첫 명령 바로 아래로 올리고 미리보기는 세 줄 높이(안에서 스크롤). 나머지 할 일은 그 아래 |
 | 너비 1101~1340px | 왼쪽과 오른쪽을 같은 너비로. debug flow 묶음이 두 칸으로 유지되게 한다 |
 | 너비 1100px 이하 | 한 줄로 쌓는다. 표 → 답 → 시간 띠 → 패킷 그림 |
 
@@ -169,12 +169,20 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 ## 신고 칸
 
-- 주소, 이름, `주소:포트`로 찾는다. 이름 찾기가 서버에 없으면 이름표를 "신고받은 주소"로 줄이고 예시도 주소만 쓴다. 묶인 줄 안의 모든 출발지와 목적지도 대상이다.
+- 주소, 이름, `주소:포트`로 찾는다. 묶인 줄 안의 모든 출발지와 목적지도 대상이다.
 - 완전한 IP를 넣으면 정확히 같은 주소만 찾는다. `192.0.2.1`이 `192.0.2.10`과 맞으면 안 된다.
-- 결과는 셋 중 하나다.
-  1. 문제가 있음: 그 줄을 고르고 답을 보여 준다.
-  2. 통신은 있으나 문제 없음: "이 통신에서는 문제를 찾지 못했습니다"와 캡처 시각을 보여 준다.
-  3. 없음: "이 캡처에 없습니다. 다른 결과를 이 신고의 원인으로 보지 마세요"와 다시 캡처할 명령을 보여 준다. 표는 전체를 그대로 두고, 이 캡처에 있는 PC 주소를 눌러 찾을 수 있게 한다.
+- `GET /api/diagnosis/{upload_id}?q=`의 `search`를 쓴다. 화면에서 따로 찾지 않는다. 제목은 `search.title_msg`, 다음 할 일은 `search.next_steps`다.
+
+| `search.result` | 화면 |
+| --- | --- |
+| `finding` | `search.findings`의 첫 순번에 해당하는 줄을 고르고 그 답을 보여 준다. 표에는 찾은 줄만 남긴다 |
+| `no_problem` | "이 통신에서는 문제를 찾지 못했습니다"와 캡처 시각. **`partial`이 `true`면 이 문구를 쓰지 않고** 아래의 판단 불가로 보여 준다 |
+| `inconclusive` | 회색 `?`. `search.title_msg`를 결론 자리에 쓴다. "없음"이나 "문제 없음"으로 보이면 안 된다 |
+| `not_in_capture` | "이 캡처에 없습니다. 다른 결과를 이 신고의 원인으로 보지 마세요" |
+
+- `inconclusive`와 `not_in_capture`에서는 표를 전체 그대로 두고 어느 줄도 고르지 않는다. 이 캡처에 있는 PC 주소를 눌러 찾을 수 있게 한다.
+- `inconclusive`의 이유는 셋이다: 근거가 모자람(`search.unjudged`), 캡처를 다 읽지 못함(`search.incomplete`), 이름이 안 보이는 통신이 있음(`search.unnamed`). 이름으로 못 찾았으면 "주소로 찾아보세요"가 함께 나온다.
+- 일부만 읽은 캡처에서 `no_problem`일 때의 문구: "이 통신은 읽은 부분만으로 판단할 수 없습니다" / "The part that was read is not enough to judge this traffic".
 
 ## 오른쪽 답의 문구
 
@@ -182,7 +190,7 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 - "확실한 정도"는 **관찰한 사실**에만 붙인다. 원인이나 책임은 "어느 쪽"에 따로 쓴다. SYN 무응답은 "확인됨"이면서 "어느 쪽: 알 수 없음"이다.
 - "정상입니다"라고 쓰지 않는다. "이 캡처에서는 찾지 못했습니다"라고 쓰고, 확인한 항목과 개수를 보여 준다.
 - 약어는 처음에 풀이를 붙인다: 접속 요청(SYN).
-- 일부만 분석했을 때의 문구와 처리는 [상태별 문구](#상태별-문구)를 따른다.
+- 일부만 읽었을 때의 문구와 처리는 [상태별 문구](#상태별-문구)를 따른다.
 
 ## 다음에 할 일의 명령
 
@@ -190,13 +198,31 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 - **순서:** FortiGate 명령, 서버의 tcpdump, 그 밖의 확인 순. FortiGate 명령이 뜻이 없는 문제(HTTP 오류, 서버 응답 느림 등)는 있는 것부터 보여 준다.
 - **명령이 없는 할 일**(예: "서버 로그 확인")은 글자만 보여 준다. 빈 명령 상자나 오류 문구를 보이지 않는다.
-- **명령마다 실행할 곳을 적는다:** FortiGate CLI, Linux 서버, Linux, Windows PowerShell. OpenSSL 같은 프로그램 이름은 실행할 곳이 아니다. Windows 명령은 모두 **PowerShell** 기준이고 명령 프롬프트(cmd)용은 만들지 않는다.
+- **여러 개일 때:** API는 접속 실패에 할 일을 4개까지 준다. 첫 번째는 다 펼치고, 나머지는 할 일과 실행할 곳만 한 줄씩 보인다. 누르면 안내와 명령이 펼쳐진다. 순서는 API가 준 그대로 쓴다.
+- **명령마다 실행할 곳을 적는다.** `where` 값에 따라 문구 `where.*`를 쓴다. OpenSSL 같은 프로그램 이름은 실행할 곳이 아니다.
+
+| `where` | 한국어 | English |
+| --- | --- | --- |
+| `fortigate` | FortiGate CLI | FortiGate CLI |
+| `linux_server` (문제가 난 서버) | Linux 서버 | Linux server |
+| `linux` | Linux | Linux |
+| `windows` | Windows PowerShell | Windows PowerShell |
+| 빈 값 | 표시하지 않음 | 표시하지 않음 |
+
+- Windows 명령은 모두 **PowerShell** 기준이고 명령 프롬프트(cmd)용은 만들지 않는다.
+- **`command_status`:** `ok`는 명령과 복사 단추, `none`은 글자만, `blocked`는 명령 자리에 안내만 보이고 복사 단추를 없앤다.
+- **안내는 목록(`notices`, 두 언어는 `notices_msg`)이다.** 하나만 있다고 가정하지 않는다. 받은 순서대로 모두, 명령 바로 위에 한 문단으로 이어 보인다. debug flow 묶음에서는 시작 명령의 복사 단추 옆에 둔다. 접거나 도움말에 숨기지 않는다.
 - **넣을 수 있는 값은 확인된 IP와 포트뿐이다.** PC 주소, 서버 주소, 포트를 알면 셋 다 필터에 넣는다. 도메인은 빈칸으로 두고 옆의 글에 무엇을 채우는지 쓴다.
 - **빈칸**은 작은따옴표로 감싼다: `nslookup '<도메인>' 198.51.100.53`. PowerShell과 Linux에서는 채우지 않고 붙여 넣어도 글자로만 읽힌다. **명령 프롬프트에서는 작은따옴표가 보호해 주지 않으므로** 실행할 곳에 PowerShell이라고 적는다.
 - **확인에 실패하면** 명령 자리에 "주소를 확인할 수 없어 명령을 만들지 않음"을 쓰고 복사 단추를 없앤다. 나쁜 글자만 지워서 만들지 않는다. 신고 칸에 넣은 글자도 같다.
 - **개수를 제한한다:** tcpdump는 100개, 다시 캡처하는 sniffer는 1000개. 보안 담당이 확인한 값이며 더 늘리지 않는다.
-- **캡처 명령 옆의 안내** (sniffer와 tcpdump 모두, 명령 바로 위): "멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다." / "Ctrl+C to stop. Run when traffic is low. Output includes traffic content."
-- **서버에서 하는 tcpdump**에는 한 문장을 더한다: "NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다." / "With NAT the PC address differs." 필터에 PC 주소가 들어가므로, 아무것도 안 보인다고 요청이 도착하지 않았다고 결론 내리면 안 된다.
+- **캡처 명령의 안내.** tcpdump와 FortiGate sniffer **둘 다**에 두 가지를 모두 붙인다.
+
+| 문구 | 한국어 | English |
+| --- | --- | --- |
+| `notice.capture` | 멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다. | Ctrl+C to stop. Run when traffic is low. Output includes traffic content. |
+| `notice.nat` | NAT를 지나면 PC나 서버 주소가 바뀌어 안 보일 수 있습니다. 안 보인다고 막힌 것은 아닙니다. | With NAT, the PC or server address may change and packets may not appear. That does not mean they were blocked. |
+
 - **sniffer의 시각은 `a`(UTC)로 뜬다:** `diagnose sniffer packet any 'host 192.0.2.40 and host 203.0.113.120 and port 443' 6 1000 a`. WireBoard는 로그의 시각을 기본으로 UTC로 읽는다. `l`(장비 시각)로 뜨면 시간대만큼 어긋난다.
 - 화면에 보이는 글자와 복사되는 글자는 같고 끝에 줄바꿈이 없다.
 
@@ -242,9 +268,9 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 | 상태 | 조건 | 결론 | 아래 설명 |
 | --- | --- | --- | --- |
 | 분석 실패 | API 오류 | 분석하지 못했습니다 | 이유 코드와 "다시 시도" |
-| 문제 있음 | `problem` | 첫 결론의 `title` | `why`의 첫 두 문장 |
+| 문제 있음 | `problem` | 첫 결론의 `title` | `why`의 첫 두 문장. `partial`이면 "일부만 읽음" 표시를 함께 |
 | 판단 불가 | `inconclusive` | 이 캡처로는 판단할 수 없습니다 | `capture_limits`. 비었으면 첫 판단 불가 결론의 `title` |
-| 판단 불가 (한도) | `no_problem_found`이지만 한도에 걸려 일부만 분석함 | 이 캡처로는 판단할 수 없습니다 | 일부만 분석함 표시와 이유 |
+| 판단 불가 (일부만 읽음) | `partial`이 `true`이고 `problem`이 아님 | 이 캡처로는 판단할 수 없습니다 | "일부만 읽음" 표시와 이유 |
 | 문제를 찾지 못함 | `no_problem_found` | 이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다 | 네트워크가 정상이라는 뜻은 아닙니다. … |
 
 | 쓰는 곳 | 한국어 | English |
@@ -256,8 +282,13 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 | 판단 불가, 결론 | 이 캡처로는 판단할 수 없습니다 | This capture is not enough to tell |
 | 설명 | 부족한 점: {한계} | What is missing: {limits} |
 | 다음 할 일 | 양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다 | Capture both directions: start the capture first, then reproduce the symptom |
-| 일부만 분석, 표시 (모든 상태) | 일부만 분석함: 통신 {전체}개 중 {판단}개를 판단했습니다. | Partly analyzed: {judged} of {total} sessions could be judged. |
-| 일부만 분석, 이유 | 보지 못한 부분에 문제가 있을 수 있습니다. {한계} | There may be problems in the part that was not checked. {limits} |
+| 일부만 읽음, 표시 (모든 상태) | 일부만 읽음 | Partly read |
+| 이유: 파일이 끊김 | 파일이 끊겨 {시각}까지만 읽었습니다. 뒷부분에 문제가 있을 수 있습니다. | The file is cut off after {time}. The unread part may have problems. |
+| 이유: 그 밖 | `partial`이 `true`인 `limits`의 문구 | 같은 문구의 영어 |
+| 일부만 읽음, 문제를 못 찾았을 때의 설명 | 읽은 부분에서는 문제가 보이지 않습니다. 그래도 문제가 없다고 할 수 없습니다. | No problem is visible in the part that was read. That does not mean there is no problem. |
+| 일부만 읽음, 문제 건수 | 읽은 부분에서 문제 {n}건을 찾았습니다 | {n} problems found in the part that was read |
+| 파일을 못 읽음, 결론 | 파일을 읽지 못했습니다 | The file could not be read |
+| 설명 | 문제가 없다는 뜻이 아닙니다. 통신을 하나도 보지 못했습니다. | This does not mean there is no problem. No traffic was seen. |
 | 명령을 만들 수 없음 | 주소를 확인할 수 없어 명령을 만들지 않음 | Command not created: the address could not be verified |
 | 신고 주소 없음 | “{글자}” 는 이 캡처에 없습니다 | “{text}” is not in this capture |
 | 신고한 통신은 문제 없음 | 이 통신에서는 문제를 찾지 못했습니다 | No problem was found in this traffic |
@@ -265,15 +296,51 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 | 분석 중 | 분석하고 있습니다 | Analyzing |
 | 분석 실패 | 분석하지 못했습니다. 문제가 없다는 뜻이 아닙니다. | Analysis failed. This does not mean there is no problem. |
 
-- "일부만 분석함" 표시는 결론 바로 아래에 노란 바탕으로 둔다. 문제가 있어도 붙인다.
-- **S5:** 한도에 걸려 일부만 분석했으면 "문제를 찾지 못함"을 쓰지 않고 "판단 불가"를 쓴다. 초록색도 쓰지 않는다. **이미 찾은 문제는 그대로 보인다.** `problem`이면 결론을 바꾸지 않고 "일부만 분석함" 표시만 붙인다.
-- "한도"는 WireBoard가 다 읽지 못한 것이다: 세션 수 상한, 저장하지 않은 뒷부분을 판단하지 못함, 분석 중 오류. API가 이 경우 이미 `inconclusive`를 준다.
-- 캡처 자체의 사정(캡처 전에 시작된 연결, 중복 제거, 원래 답이 없는 UDP)은 한도가 아니다. `status`를 그대로 쓰고 `capture_limits`를 결론 아래에 보여 준다.
+- "일부만 읽음" 표시는 결론 바로 아래에 노란 바탕으로 둔다. 문제가 있어도 붙인다.
+- **S5:** `partial`이 `true`면 "문제를 찾지 못함"을 쓰지 않고 "판단 불가"를 쓴다. 초록색도 쓰지 않는다. **이미 찾은 문제는 그대로 보인다.** `problem`이면 결론을 바꾸지 않고 "일부만 읽음" 표시만 붙인다.
+- `partial`은 WireBoard가 다 읽거나 판단하지 못했다는 뜻이다: 세션 수 상한, 저장하지 않은 뒷부분, 분석 중 오류, 깨지거나 잘린 파일. `status`가 `no_problem_found`인데 `partial`이 `true`인 응답이 와도 판단 불가로 보여 준다.
+- 캡처 자체의 사정(캡처 전에 시작된 연결, 중복 제거, 원래 답이 없는 UDP)은 `limits[].partial`이 `false`다. "일부만 읽음"을 붙이지 않고 `status`를 그대로 쓰며, `limits`를 결론 아래에 보통 글자로 보여 준다.
 - 문제가 있을 때 전달문에는 한계를 `[한계]` 줄로 모두 넣는다.
+
+## 깨지거나 잘린 파일
+
+캡처를 저장하다 끊기거나 파일을 덜 받으면 뒷부분을 읽지 못한다. **어떤 경우에도 "문제 없음"처럼 보이면 안 된다.** 시안의 `#C/cut`, `#C/cutnone`, `#C/broken`이 아래 세 가지다.
+
+| 경우 | 결론 | 표시 | 다음 할 일 |
+| --- | --- | --- | --- |
+| 일부만 읽었고 문제를 찾음 | 찾은 문제 그대로 | 일부만 읽음 + 이유 | 찾은 문제의 할 일 |
+| 일부만 읽었고 문제를 못 찾음 | 이 캡처로는 판단할 수 없습니다 | 일부만 읽음 + 이유 | 1. 캡처를 다시 저장하거나 원본 파일을 다시 받기 2. 다시 캡처하는 명령 |
+| 하나도 못 읽음 (업로드 오류 400, 422) | 파일을 읽지 못했습니다 | 문제가 없다는 뜻이 아니라는 설명 | 다시 저장, Wireshark로 열어 보기, FortiGate 로그면 16진수가 나오게 다시 캡처 |
+
+일부만 읽었을 때 나머지 칸은 이렇게 바꾼다.
+
+| 칸 | 바꾸는 것 |
+| --- | --- |
+| 머리글 | "읽은 연결 {n}건". 시각은 `capture`의 끝까지. 원래 길이는 모르므로 쓰지 않는다 |
+| 신고 칸 옆 | "읽은 부분에서 문제 {n}건을 찾았습니다" 또는 "일부만 읽어 판단할 수 없습니다" |
+| 표의 정상 줄 | "정상" 대신 "읽은 {n}건". `✓`는 두되 **초록색 대신 회색** |
+| 시간 띠 | 읽은 곳에서 노란 선으로 끊고 그 뒤에 빗금과 "읽지 못함". 정상 줄의 이름은 "읽은 통신", 회색 |
+| 패킷 그림 | 문제 줄은 그대로. 문제가 없는 줄은 제목을 "읽은 연결 하나의 흐름"으로 하고 회색 |
+| 알 수 없는 것 | 맨 앞에 "읽지 못한 뒷부분" |
+| 신고 주소 찾기 | 못 찾으면 "없음"이 아니라 `inconclusive` |
+| 전달문 | `[한계] 일부만 읽음. …` 줄을 반드시 넣는다 |
+| "확인한 것" 목록 | 보이지 않는다. 모두 확인한 것으로 읽힌다 |
+
+업로드 오류에서는 결과 화면으로 넘어가지 않는다. 직전에 본 다른 파일의 결과도 지운다. 400의 이유는 "파일이 깨졌거나 지원하지 않는 형식입니다", 422는 "읽을 수 있는 통신이 없습니다" / "No readable traffic was found"로 쓴다. 서버의 오류 글자를 그대로 보여 주지 않는다.
+
+**지금 API가 아직 못 하는 것** (`d875594`에 `cut_problem`, `cut_clean`을 넣어 확인):
+
+| 캡처 | 지금 | 기대 |
+| --- | --- | --- |
+| `cut_clean` | `no_problem_found`, `partial: false` | `inconclusive`, `partial: true` |
+| `cut_problem` | `problem`이지만 `partial: false` | `problem`, `partial: true` |
+| 두 파일에서 없는 주소 찾기 | `not_in_capture` | `inconclusive` |
+
+`limits`에도 파일이 끊겼다는 항목이 필요하다. 시각은 `capture.end`로 채운다. 업로드 응답의 `parse_warnings`로 대신하면 안 된다. `cut_clean`에서는 비어 있다.
 
 ## API에 있는 것과 없는 것
 
-PR #21(`ef5dc55`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. 필수 항목은 PR #21이 병합된 뒤 후속 PR에서 더한다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
+PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
 
 ### 그대로 쓸 수 있는 것
 
@@ -281,16 +348,20 @@ PR #21(`ef5dc55`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 
 ### 필수
 
-| # | 화면에 필요한 것 | 지금 API | 제안하는 형태 | 없을 때 |
-| --- | --- | --- | --- | --- |
-| 1 | 두 언어 문장 | `title`, `why`, `cannot_tell`, `next_steps[].text`, `evidence[].note`, `capture_limits`가 한국어 문장 | 각각에 `{key, params}`를 더한다. 지금 문장은 남겨도 된다 | 영어 단추를 숨긴다. 영어 화면에 한국어를 섞지 않는다 |
-| 2 | FortiGate 먼저, 6줄 묶음 | 접속 실패에서 `Test-NetConnection`이 먼저. debug flow 없음 | 순서를 서버가 정하고, 묶음은 `command`(시작), `stop_command`, `notice_key`로 준다 | 화면에서 명령을 조립하지 않는다 (C10). sniffer 한 줄만 보인다 |
-| 3 | 실행할 곳 | `text`에 "(Windows)"처럼 섞여 있음 | `next_steps[].where`: `fortigate`, `linux`, `windows`, `openssl` | 이 값 없이 명령을 내보내지 않는다 (C6) |
-| 4 | 명령을 만들지 못한 이유 | `command: ""` 하나로 "원래 없음"과 "확인 실패"가 같음 | `command_status`: `ok`, `none`, `blocked` | 글자만 보인다. 확인 실패 문구를 쓸 수 없다 |
-| 5 | 명령에 캡처의 이름을 넣지 않기 | **끝남** (`ef5dc55`). 빈칸에 따옴표가 없고 sniffer 시각이 `l`인 것이 남음 | `nslookup '<도메인>' …`, `4 100 a`, 실행할 곳은 Windows PowerShell | 서버가 준 그대로 보인다 |
-| 6 | 신고 주소 찾기 | 결론에 대표 출발지 하나만. 나머지는 "외 2곳" 문장 | `findings[].clients[]`(전부)와 `GET /api/diagnosis/{id}?q=` → `finding`, `no_problem`, `not_in_capture` | 신고 칸을 숨긴다. 일부만 뒤져 "없음"이라고 하면 틀린 답이 된다 |
-| 7 | 시각 | 없음 | `capture: {start, end}`, `findings[].first_seen`, `last_seen` (UTC 초) | 고른 줄은 `/api/flow`의 `ts`로 "증거 시각"을 적는다. 캡처 전체 시각은 비운다 |
-| 8 | 일부만 분석했는지 | `capture_limits` 문장뿐. 중복 제거 같은 안내와 섞여 있음 | `capture_limits[]`에 `key`와 `partial: true/false` | `status`를 그대로 믿고 `capture_limits`를 모두 보여 준다. `not_judged`가 0보다 크면 "일부만 분석함" 표시를 붙인다 |
+여덟 개 모두 PR #36에 있다. 화면은 이렇게 쓴다.
+
+| # | 화면에 필요한 것 | PR #36의 필드 | 쓰는 법 |
+| --- | --- | --- | --- |
+| 1 | 두 언어 문장 | `title_msg`, `why_msg[]`, `cannot_tell_msg[]`, `evidence[].note_msg`, `next_steps[].text_msg`, `notices_msg[]`, `limits[]` | `{key, params}`로 화면이 문장을 만든다. 모르는 `key`면 옆의 한국어 문장을 보이고 오류를 남긴다. 값이 `{"text": …}`면 캡처에서 온 이름이다 |
+| 2 | FortiGate 먼저, 6줄 묶음 | `next_steps`의 순서, `command`, `stop_command` | 순서를 바꾸지 않는다. `stop_command`가 있으면 debug flow 묶음 모양으로 그린다 |
+| 3 | 실행할 곳 | `where` | 위 표 |
+| 4 | 명령이 없는 이유 | `command_status` | `ok`, `none`, `blocked` |
+| 5 | 명령에 캡처의 이름을 넣지 않기 | 빈칸 `'<도메인>'` | 그대로 보인다 |
+| 6 | 신고 주소 찾기 | `?q=`의 `search`, `clients`, `servers` | 위 "신고 칸" |
+| 7 | 시각 | `capture`, `first_seen`, `last_seen` | UTC 초를 PC의 시간대로 바꿔 시간대와 함께 쓴다. `null`이면 "시각 기록 없음" / "Time not recorded" |
+| 8 | 일부만 읽었는지 | `partial`, `limits[].partial` | 위 "깨지거나 잘린 파일". 파일이 잘린 경우는 아직 `false`로 온다 |
+
+맨 바깥 `next_steps`는 `status`가 `problem`이 아닐 때의 할 일이다.
 
 ### 권장
 
@@ -320,7 +391,7 @@ PR #21(`ef5dc55`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 
 ### 합성 캡처로 확인한 결과
 
-`ef5dc55`에서 장애 캡처 7개가 모두 `problem`, `normal`은 `no_problem_found`, `partial`은 `inconclusive`로 나온다. `slow.har`는 503과 4.2초 지연을 둘 다 찾는다. 앞서 빠졌던 `q3_drop`(쉰 뒤의 RST)도 나온다.
+`d875594`에서 다시 돌린 `q1_connect`, `q3_drop`, `q6a_dns`, `multi`는 `problem`, `normal`은 `no_problem_found`다. 나머지는 `ef5dc55`에서 확인했다. `ef5dc55`에서 장애 캡처 7개가 모두 `problem`, `normal`은 `no_problem_found`, `partial`은 `inconclusive`로 나온다. `slow.har`는 503과 4.2초 지연을 둘 다 찾는다. 앞서 빠졌던 `q3_drop`(쉰 뒤의 RST)도 나온다.
 
 ## 접근성과 글자
 
@@ -332,6 +403,8 @@ PR #21(`ef5dc55`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 
 - `tools/make_captures.py`의 장애 캡처 7개에서 첫 화면이 "문제를 찾지 못함"이라고 하지 않는다.
 - 1280×720에서 "작은 화면에서 먼저 보일 순서"의 1~7이 스크롤 없이 보인다.
+- `cut_clean`은 "판단 불가"와 "일부만 읽음", `cut_problem`은 찾은 문제와 "일부만 읽음"이 보인다. 두 화면과 업로드 오류 화면에 "문제를 찾지 못했습니다"와 초록색 정상 표시가 없다.
+- `notices`가 0개, 1개, 3개여도 모두 보인다.
 - `src`와 `dst`가 빈 HAR 결론에서 빈칸, `:443`, `undefined`가 보이지 않는다.
 - 화면의 명령, 복사한 글자, API의 `command`가 두 언어 모두에서 같다.
 - 표에 없는 `kind`, 빈 `findings`, 50개의 `findings`에서 화면이 멈추지 않는다.

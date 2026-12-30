@@ -47,6 +47,9 @@ header nav{margin-left:auto;display:flex;gap:6px}
 .cmd pre{flex:1;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .cmd .b,.dbg .b{padding:2px 9px;background:var(--card)}
 .step+.step{margin-top:9px}.where{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:12px;color:var(--t2);white-space:nowrap}
+.fold{border-top:1px solid var(--line);padding:2px 0}.fold summary{cursor:pointer}.fold[open]{padding-bottom:8px}
+.cutn{background:var(--warn-bg);border:1px solid var(--warn);border-radius:7px;padding:5px 11px;font-size:13px}.cutn b{color:var(--warn)}
+.bk{max-width:860px;width:100%;margin:28px auto;display:grid;gap:14px}.bk .drop{border:2px dashed var(--t3);border-radius:12px;padding:46px 20px;text-align:center;background:transparent;font-size:16px}
 .cap{display:block;font-size:12.5px;line-height:1.45;color:var(--t2)}
 .nocmd{margin-top:6px;padding:8px 12px;border:1px dashed var(--t3);border-radius:7px;color:var(--t2)}
 .dbg{display:flex;flex-wrap:wrap;gap:0;background:var(--bg);border:1px solid var(--line);border-radius:7px;margin-top:6px}
@@ -100,8 +103,8 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .fl [data-pkt]{cursor:pointer}.fl [data-pkt]:hover .hit,.fl [data-pkt]:focus .hit{fill:var(--hover)}.fl .hit{fill:transparent}
 .fl h2 small{font-weight:400;color:var(--t2);font-size:12.5px}
 .ans{display:flex;flex-direction:column}
-.note{flex:1;display:flex;flex-direction:column;min-height:110px}
-.note pre{flex:1 1 0;min-height:64px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.note{flex:1;display:flex;flex-direction:column;min-height:100px}
+.note pre{flex:1 1 0;min-height:54px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .note .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}.note h2{margin:0 auto 0 0}
 /* 낮은 창: 첫 명령 다음에 전달문을 먼저 보이고 둘째 명령은 아래로 */
 @media(max-width:1340px) and (min-width:1101px){.Cg{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.C{padding:10px 12px}.ans{padding:12px 14px}.dbg>pre{flex-basis:318px;padding:8px 6px 8px 10px}.dbg .side{flex-basis:200px;padding:8px}.mx td{padding-left:4px;padding-right:4px}.mx .tag{padding:1px 6px;gap:4px}}
@@ -153,7 +156,8 @@ const pol=(d,p)=>mk((a,b)=>({start:`diagnose debug disable\ndiagnose debug flow 
 const sniff=(c,d,p)=>mk((x,a,b)=>`diagnose sniffer packet any 'host ${x} and host ${a} and port ${b}' 6 1000 a`,ip4(c),ip4(d),port(p));
 const sniff1=c=>mk(x=>`diagnose sniffer packet any 'host ${x}' 6 1000 a`,ip4(c));
 const dump=(c,d,p,o='')=>mk((x,a,b)=>`tcpdump ${o}-c 100 -ni any host ${x} and host ${a} and tcp port ${b}`,ip4(c),ip4(d),port(p));
-const CAPN='멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다.',NATN=CAPN+' NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다.';
+const CAPN='멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다. NAT를 지나면 PC나 서버 주소가 바뀌어 안 보일 수 있습니다. 안 보인다고 막힌 것은 아닙니다.',NATN=CAPN;
+const sniff4=(c,d,p)=>mk((x,a,b)=>`diagnose sniffer packet any 'host ${x} and host ${a} and port ${b}' 4 100 a`,ip4(c),ip4(d),port(p));
 
 function synF(o){return{sev:'bad',row:'접속 실패',
  title:`${o.who} erp.example.com(198.51.100.20:443)에 접속하지 못했습니다`,
@@ -164,7 +168,7 @@ function synF(o){return{sev:'bad',row:'접속 실패',
  affected:o.aff,when:o.when,
  ev:o.ev,
  cannot:['요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지'],
- next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.20',443),'FortiGate CLI'],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10','198.51.100.20',443),'Linux 서버',NATN]],
+ next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.20',443),'FortiGate CLI'],['들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다',sniff4('192.0.2.10','198.51.100.20',443),'FortiGate CLI',CAPN],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10','198.51.100.20',443),'Linux 서버',CAPN],['PC에서 같은 접속을 다시 해 봅니다','Test-NetConnection -ComputerName 198.51.100.20 -Port 443','Windows PowerShell']],
  ask:'위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.',
  lad:{src:'192.0.2.10',dst:'198.51.100.20:443',steps:o.lad,end:'응답 0개'},cmp:o.cmp||WEB,cmpNote:'같은 캡처의 정상 연결. 받은 패킷도 보이므로 캡처 자체는 양쪽 방향을 잡고 있습니다.'}}
 const Q1=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 연결 1건 중 1건이 실패했습니다.',aff:'1건 중 1건 실패 · PC 1대',when:'18:00:03 ~ 18:00:18',
@@ -225,6 +229,17 @@ const S={
  multi:{label:'여러 문제',file:'multi.pcap',span:'18:00:00 ~ 18:00:19 (KST)',size:'연결 59건',f:[M1,M2,M3],n:[N('PC 9대','203.0.113.80','www.example.com','24건 정상',web()),N('PC 10대','192.0.2.53:53','DNS 서버','25건 정상',[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']])]},
  big:{label:'대용량',file:'big.pcap',span:'18:00:00 ~ 18:10:00 (KST)',size:'연결 12,040건 · 패킷 120,200개',f:[B1],n:[N('PC 200대','목적지 40곳','203.0.113.80 외 39곳','12,000건 정상',[unk(),ok('12 ms'),ok(),ok('42 ms'),ok()])]},
  har:{label:'HAR',file:'slow.har',span:'18:00:00 ~ 18:00:05 (KST)',size:'요청 24건',har:1,limit:'HAR는 브라우저가 적은 기록입니다. 패킷이 없어 재전송, 연결 거부, 경로 문제는 볼 수 없습니다.',f:[H2,H1],n:[N('브라우저','shop.example.com','나머지 요청','22건 정상',[ok(),ok('1 ms'),ok('0.2초 안'),ok('10 ms')])]}};
+const K1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 연결 6건이 모두 실패했습니다.',aff:'6건 중 6건 실패 · PC 3대',when:'18:00:03 ~ 18:00:07',
+ ev:[[67,'18:00:02.994','DNS 응답: erp.example.com = 198.51.100.20'],[68,'18:00:03.000','첫 접속 요청(SYN)'],[84,'18:00:04.000','1초 뒤 다시 요청. 응답 없음'],[140,'18:00:06.000','3초 뒤 3번째 요청. 응답 없음']],
+ lad:[[68,'+0초',1,'SYN','bad'],[84,'+1초',1,'SYN 다시','bad'],[140,'+3초',1,'SYN 다시','bad']],cmp:M1.cmp});
+const K2={...M2,affected:'2건 중 2건 느림 · PC 1대',when:'18:00:02 ~ 18:00:09'},K3={...M3};
+const DN=[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']];
+S.cut={label:'일부만 읽음 · 문제 있음',only:1,cut:'18:00:09',file:'cut_problem.pcap',span:'18:00:00 ~ 18:00:09 (KST)',size:'읽은 연결 38건',f:[K1,K2,K3],n:[N('PC 9대','203.0.113.80','www.example.com','읽은 14건',web()),N('PC 10대','192.0.2.53:53','DNS 서버','읽은 15건',DN)]};
+S.cutnone={label:'일부만 읽음 · 못 찾음',only:1,cut:'18:00:09',file:'cut_clean.pcap',span:'18:00:00 ~ 18:00:09 (KST)',size:'읽은 연결 30건',f:[],n:[N('PC 9대','203.0.113.80','www.example.com','읽은 15건',web()),N('PC 9대','192.0.2.53:53','DNS 서버','읽은 15건',DN)]};
+S.broken={label:'파일을 못 읽음',only:1,err:1,file:'broken.pcap',span:'',size:'',f:[],n:[]};
+const CUTNEXT=[['캡처를 다시 저장하거나 원본 파일을 다시 받아 엽니다'],['파일을 다시 구할 수 없다면 <PC IP>를 채워 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]];
+const cutLine=d=>`파일이 끊겨 ${d.cut}까지만 읽었습니다. 뒷부분에 문제가 있을 수 있습니다.`;
+const cutBox=d=>d.cut?`<div class="cutn" data-m="일부"><b>일부만 읽음</b> ${cutLine(d)}</div>`:'';
 const NONE={title:'이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다',sub:'네트워크가 정상이라는 뜻은 아닙니다. 18:00:00부터 20초 동안 이 지점을 지난 통신만 봤습니다.',
  checked:['DNS 30건 모두 응답, 가장 느린 것 4 ms','TCP 연결 30건 모두 성공, 재전송 0건','TLS 15건 모두 성공','첫 응답이 가장 늦은 것 42 ms','중간에 끊긴 연결 0건'],
  next:[['신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다. 없다면 <PC IP>를 채워 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]],cannot:['캡처 전후에 있었던 문제','이 지점을 지나지 않은 통신']};
@@ -234,6 +249,7 @@ HO.set(Q1,{t:'192.0.2.10이 198.51.100.20:443에 접속하지 못했습니다',c
 HO.set(M1,{t:'PC 3대가 198.51.100.20:443에 접속하지 못했습니다',cap:[[NM,'erp.example.com']],ev:{0:'DNS 응답 = 198.51.100.20'}});
 HO.set(M2,{cap:[[NM,'api.example.com'],[RQ,'POST /v1/orders']],ev:{0:'요청 보냄'},ask:'위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요.'});
 HO.set(M3,{t:'198.51.100.44:443 서버가 TLS 연결을 거절했습니다',cap:[[NM,'pay.example.net']],ev:{0:'PC가 TLS 시작'}});
+HO.set(K1,HO.get(M1));HO.set(K2,HO.get(M2));HO.set(K3,HO.get(M3));
 HO.set(H1,{t:'요청 1건의 응답에 4.2초 걸렸습니다',cap:[[RQ,'GET https://shop.example.com/api/item/6']],ev:{0:'기다린 시간 4,200 ms',1:'바로 앞 요청 70 ms (정상)'},ask:'위 시각 이 요청의 처리 시간을 확인해 주세요.'});
 HO.set(H2,{t:'요청 1건에 서버가 503 오류를 돌려줬습니다',cap:[[RQ,'GET https://shop.example.com/api/item/11']],ev:{0:'503 응답'}});
 const V={A:'진단서',B:'패킷 그림 비교',C:'신고 대조표'};
@@ -248,13 +264,16 @@ const list=a=>`<ul class="pl">${a.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`;
 const facts=(f,c)=>`<dl class="facts"><div><dt>어느 쪽</dt><dd>${f.side}</dd></div>${c?`<div><dt>확실한 정도</dt><dd>${CONF[f.conf]}</dd></div>`:''}<div><dt>범위</dt><dd>${f.affected}</dd></div><div><dt>시각 (KST)</dt><dd class="m">${f.when}</dd></div></dl>`;
 const nocmd='<p class="nocmd">주소를 확인할 수 없어 명령을 만들지 않음</p>';
 const dbg=c=>`<div class="dbg"><pre>${e(c.start)}</pre><div class="side"><div><button class="b" data-copy="${e(c.start)}">시작 명령 복사</button><p>붙여 넣으면 마지막 줄 전까지 바로 실행됩니다. 필터 줄에 오류가 나오면 Enter를 누르지 마세요. 진행 중인 디버그 설정이 바뀔 수 있습니다.</p></div><div class="stop"><div><b>끄는 명령</b><button class="b" data-copy="${e(c.stop)}">복사</button></div><pre>${e(c.stop)}</pre></div></div></div>`;
-const nx=(a,n)=>a.slice(0,n||9).map(([t,c,w,z])=>`<div class="step">${e(t)}${c===undefined?'':` <span class="where">${w}</span>${z&&c!==null?`<small class="cap">${z}</small>`:''}${c===null?nocmd:c.start?dbg(c):cmd(c)}`}</div>`).join('');
+const body=([t,c,w,z])=>`${z&&c!==null?`<small class="cap">${z}</small>`:''}${c===null?nocmd:c.start?dbg(c):cmd(c)}`;
+const nx=(a,n)=>a.slice(0,n||9).map(x=>`<div class="step">${e(x[0])}${x[1]===undefined?'':` <span class="where">${x[2]}</span>${body(x)}`}</div>`).join('');
+/* 둘째부터는 한 줄로 접는다. 명령이 없는 일은 그대로 한 줄 */
+const rest=a=>a.map(x=>x[1]===undefined?`<div class="fold">${e(x[0])}</div>`:`<details class="fold"><summary>${e(x[0])} <span class="where">${x[2]}</span></summary>${body(x)}</details>`).join('');
 /* 전달문: 결론과 근거에는 주소만. 캡처에 적힌 글자는 따옴표를 붙여 따로 한 줄 (H2~H5) */
 const vis=x=>{let o='';for(const c of String(x)){const n=c.codePointAt(0);o+=n<32||(n>=127&&n<160)||(n>=0x200b&&n<=0x200f)||(n>=0x2028&&n<=0x202e)||(n>=0x2060&&n<=0x206f)||n==0xfeff?'\\u'+n.toString(16).padStart(4,'0'):c}const a=[...o];return a.length>120?a.slice(0,120).join('')+'…(잘림)':o};
 const defang=x=>vis(String(x).replace(/[?#].*$/,'').replace(/\/\/[^/@]*@/,'//')).replace(/\.(?=[a-z])/gi,'[.]');
-const hand=f=>{const h=HO.get(f)||{},d=S[s],C=h.cap||[];return `[결론] ${h.t||f.title}\n[근거] ${f.sub}\n[대상] ${f.srcs.join(', ')} → ${d.har?'서버 (HAR에 적힌 주소)':f.dst+':'+f.port}\n${C.map(([k,x])=>`[${k}] "${defang(x)}"\n`).join('')}[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] 파일 "${vis(d.file)}"\n${f.ev.map((x,i)=>`  #${x[0]} ${x[1]} ${(h.ev||{})[i]||x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n${d.limit?`[한계] ${d.limit}\n`:''}[요청] ${h.ask||f.ask}`};
+const hand=f=>{const h=HO.get(f)||{},d=S[s],C=h.cap||[];return `[결론] ${h.t||f.title}\n[근거] ${f.sub}\n[대상] ${f.srcs.join(', ')} → ${d.har?'서버 (HAR에 적힌 주소)':f.dst+':'+f.port}\n${C.map(([k,x])=>`[${k}] "${defang(x)}"\n`).join('')}[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] 파일 "${vis(d.file)}"\n${f.ev.map((x,i)=>`  #${x[0]} ${x[1]} ${(h.ev||{})[i]||x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n${d.limit||d.cut?`[한계] ${d.limit||'일부만 읽음. '+cutLine(d)}\n`:''}[요청] ${h.ask||f.ask}`};
 
-function head(){const d=S[s];return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button>${v=='C'?`<button class="b" data-lang>${en?'한국어':'English'}</button>`:''}</nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
+function head(){const d=S[s];if(d.err)return `<header><b>WireBoard</b><span class="m">${d.file}</span><nav><button class="b" data-lang>${en?'한국어':'English'}</button></nav></header>`;return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button>${v=='C'?`<button class="b" data-lang>${en?'한국어':'English'}</button>`:''}</nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
 const names=()=>S[s].har?HS:ST;
 
 function A(){const d=S[s],f=d.f[sel];
@@ -292,13 +311,15 @@ const DNSL={src:'192.0.2.30',dst:'192.0.2.53:53',steps:[[1,'+0 ms',1,'DNS 질의
 const IDEAL={src:'PC',dst:'서버',eg:1,steps:[['','',1,'SYN','ok'],['','',0,'SYN+ACK','ok'],['','',1,'데이터','ok'],['','',0,'응답 데이터','ok']]};
 const span=(n,a,b,l)=>Array.from({length:n},(_,i)=>[a+i*b,l]);
 const TL={problem:{dur:18,p:[[[3.01,15]]],ok:span(14,0,.7,.09)},none:{dur:20.4,p:[],ok:span(30,0,.7,.09)},inconclusive:{dur:5.9,p:[span(12,0,.5,.35)],ok:[]},
- multi:{dur:19.5,p:[span(6,3,.3,15),span(3,2,4,3.2),[[5,.03]]],ok:span(24,0,.7,.09)},big:{dur:600,p:[span(40,100,6,15)],ok:[[0,600]]}};
+ multi:{dur:19.5,p:[span(6,3,.3,15),span(3,2,4,3.2),[[5,.03]]],ok:span(24,0,.7,.09)},big:{dur:600,p:[span(40,100,6,15)],ok:[[0,600]]},
+ cut:{dur:9.25,cut:1,p:[span(6,3,.3,15),span(2,2,4,3.2),[[5,.03]]],ok:span(14,0,.7,.09)},cutnone:{dur:9.9,cut:1,p:[],ok:span(15,0,.7,.09)}};
 const CO={ok:'var(--ok)',bad:'var(--bad)',slow:'var(--warn)',unk:'var(--unk)'};
 const clock=t=>{t=Math.floor(t);return '18:'+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')};
-function timeline(W,f){const d=S[s],T=TL[s],x0=128,x1=W-14,X=t=>x0+(x1-x0)*Math.min(1,t/T.dur),L=[...d.f.map((g,i)=>[g.row,T.p[i],g.sev,i]),...(T.ok.length?[['정상',T.ok,'ok',-1]]:[])],h=20;let o='';
+function timeline(W,f){const d=S[s],T=TL[s],x0=128,xe=W-14,x1=T.cut?xe-150:xe,X=t=>x0+(x1-x0)*Math.min(1,t/T.dur),L=[...d.f.map((g,i)=>[g.row,T.p[i],g.sev,i]),...(T.ok.length?[[T.cut?'읽은 통신':'정상',T.ok,T.cut?'unk':'ok',-1]]:[])],h=20;let o='';
  L.forEach(([n,a,k,i],j)=>{const y=j*h+4;if(f&&d.f[i]==f&&d.f.length>1)o+=`<rect x="0" y="${y-2}" width="${W}" height="${h-1}" rx="4" fill="var(--hover)"/>`;
   o+=`<text class="${f&&d.f[i]==f?'k':''}" x="6" y="${y+12}">${n}</text><line x1="${x0}" x2="${x1}" y1="${y+8}" y2="${y+8}" stroke="var(--line)"/>`;
   a.forEach(([t,l],q)=>{const m=a.length>1&&l>1&&k=='bad'?(q%3)*4:3;const hh=a.length>1&&l>1&&k=='bad'?3:9;o+=`<rect x="${X(t)}" y="${y+m}" width="${Math.max(3,X(t+l)-X(t))}" height="${hh}" rx="1.5" fill="${CO[k]}"/>`})});
+ if(T.cut){const H=L.length*h;o+=`<defs><pattern id="hx" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0v8" stroke="var(--t3)" stroke-width="2"/></pattern></defs><rect x="${x1}" y="1" width="${xe-x1}" height="${H}" fill="url(#hx)" opacity=".45"/><path d="M${x1} 0V${H+2}" stroke="var(--warn)" stroke-width="2"/><text class="k" x="${(x1+xe)/2}" y="${H/2+5}" text-anchor="middle">읽지 못함</text>`}
  const y=L.length*h+16;[0,.25,.5,.75,1].forEach(q=>o+=`<text x="${x0+(x1-x0)*q}" y="${y}" text-anchor="${q?q==1?'end':'middle':'start'}">${clock(T.dur*q)}</text>`);
  return `<svg viewBox="0 0 ${W} ${y+5}" height="${y+5}" role="img" aria-label="문제와 정상 통신이 일어난 시각">${o}</svg>`}
 function flow(l,W,H){const tx=l.eg?20:70,x1=tx+6,x2=W-(l.eg?26:58),n=l.steps.length,fix=30+(l.pre?30:0)+(l.start?32:0)+(l.gap?46:0)+(l.end?24:0),rh=Math.max(25,Math.min(96,(H-fix-6)/n));let y=30,o='';
@@ -315,34 +336,36 @@ function fall(W,H){const x0=132,x1=W-74,n=24,h=(H-20)/n,X=t=>x0+(x1-x0)*t/4950;l
   o+=`<g data-pkt="${i+1}" tabindex="0" role="button" aria-label="/api/item/${i}"><rect class="hit" x="0" y="${y}" width="${W}" height="${h}" ${on?'style="fill:var(--hover)"':''}/><text class="mm ${on?'k':''}" x="4" y="${y+h/2+4}">/api/item/${i}</text><rect x="${X(i*120)}" y="${y+h*.2}" width="${Math.max(3,X(i*120+w)-X(i*120))}" height="${h*.6}" rx="2" fill="${CO[k]}"/><text class="${k=='ok'?'':'k'}" x="${W}" y="${y+h/2+4}" text-anchor="end">${i==11?'503 · ':''}${w>=1000?'4.2초':w+' ms'}</text></g>`}
  [0,1,2,3,4].forEach(q=>o+=`<text x="${X(q*1000)}" y="${H-3}" text-anchor="middle">+${q}초</text>`);
  return `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="요청 24건의 시간">${o}</svg>`}
-const PRE={problem:[62,'DNS erp.example.com = 198.51.100.20'],multi:[67,'DNS erp.example.com = 198.51.100.20']};
+const PRE={cut:[67,'DNS erp.example.com = 198.51.100.20'],problem:[62,'DNS erp.example.com = 198.51.100.20'],multi:[67,'DNS erp.example.com = 198.51.100.20']};
 let curF=null;
-function paint(){const q=x=>document.querySelector(x),d=S[s],f=curF;const h=q('header');if(!h||v!='C')return;let hh=h.offsetHeight+(q('.limit')?q('.limit').offsetHeight:0);if(!document.body.classList.contains('shot'))hh+=q('#sw').offsetHeight;document.documentElement.style.setProperty('--hh',hh+'px');
+function paint(){const q=x=>document.querySelector(x),d=S[s],f=curF;const h=q('header');if(!h||v!='C'||d.err)return;let hh=h.offsetHeight+(q('.limit')?q('.limit').offsetHeight:0);if(!document.body.classList.contains('shot'))hh+=q('#sw').offsetHeight;document.documentElement.style.setProperty('--hh',hh+'px');
  const t=q('#tl');if(t)t.innerHTML=tr(timeline(t.clientWidth,f));
  const put=(id,fn)=>{const x=q(id);if(x){x.innerHTML='';const w=x.clientWidth,H=x.clientHeight;x.innerHTML=tr(fn(w,H))}};
  if(d.har)return put('#f1',fall);
- const main=!f?null:f.normal?(f.dst.endsWith(':53')?DNSL:d.f[0]&&d.f[0].cmp||WEB):{...f.lad,pre:sel==0?PRE[s]:null};
+ let main=!f?null:f.normal?(f.dst.endsWith(':53')?DNSL:d.f[0]&&d.f[0].cmp||WEB):{...f.lad,pre:sel==0?PRE[s]:null};
+ if(main&&d.cut&&f.normal)main={...main,steps:main.steps.map(x=>[...x.slice(0,4),'unk'])};
  if(main)put('#f1',(w,H)=>flow(main,w,H));
  if(f&&!f.normal)put('#f2',(w,H)=>flow(f.cmp||IDEAL,w,H))}
 const noteBox=t=>`<div class="note q" data-m="전달"><div class="top"><h2>넘겨줄 내용</h2><button class="b p" data-copy="${e(t)}">복사</button></div><pre tabindex="0">${e(t)}</pre></div>`;
-const okNote=(t,basis)=>`[결론] ${vis(t)}\n[근거] ${basis}\n[시각] 2026-12-01 ${S[s].span}\n[증거] 파일 "${vis(S[s].file)}"\n[이 캡처로 알 수 없는 것] ${NONE.cannot.join(' / ')}\n[요청] 증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.`;
-function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
+const okNote=(t,basis)=>`[결론] ${vis(t)}\n[근거] ${basis}\n[시각] 2026-12-01 ${S[s].span}\n[증거] 파일 "${vis(S[s].file)}"\n[이 캡처로 알 수 없는 것] ${(S[s].cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join(' / ')}\n${S[s].cut?`[한계] 일부만 읽음. ${cutLine(S[s])}\n`:''}[요청] 증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.`;
+function broken(){curF=null;return `<main class="bk"><section class="card" data-m="결론"><h1>파일을 읽지 못했습니다</h1><p style="margin-top:4px">문제가 없다는 뜻이 아닙니다. 통신을 하나도 보지 못했습니다.</p><p class="t2" style="margin-top:4px">이유: 파일이 깨졌거나 지원하지 않는 형식입니다.</p></section><button class="drop">다른 파일을 끌어다 놓거나 눌러서 고르기</button><section class="card" data-m="다음"><h2>다음에 할 일</h2>${nx([['캡처를 다시 저장하거나 원본 파일을 다시 받아 엽니다'],['Wireshark에서 열리는지 봅니다. 열리면 pcapng로 다시 저장해 올립니다'],['FortiGate 로그라면 16진수가 나오게 다시 캡처합니다. <PC IP>를 채웁니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]])}</section></main>`}
+function C(){if(S[s].err)return broken();const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
  const all=rows.map((r,i)=>[r,i]),vis=all.filter(([r])=>hit(r)),miss=q&&!vis.length;
  const cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];curF=f;
- const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${cell(x)}</td>`).join('')}</tr>`;
+ const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${d.cut&&r.normal&&x[0]=='ok'?tag(x).replace('tag ok','tag skip'):cell(x)}</td>`).join('')}</tr>`;
  let ans;
- if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx([['증상이 있을 때 이 주소만 골라 다시 캡처합니다',sniff1(raw),'FortiGate CLI',CAPN]])}</div>${noteBox(okNote(`“${defang(raw)}” 는 이 캡처에 없습니다`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
- else if(f.normal){const none=!d.f.length&&!q,t=none?NONE.title:'이 통신에서는 문제를 찾지 못했습니다',sub=none?NONE.sub:`${f.src} → ${f.dst} ${f.name} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.`;
-  ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div><div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${NONE.cannot.join('. ')}</div>${none?`<div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div>${noteBox(okNote(t,none?NONE.checked.join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
- else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p>${facts(f,1)}</div>
+ if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” ${d.cut?'를 찾지 못했지만 캡처를 다 읽지 못해 없다고 할 수 없습니다':'는 이 캡처에 없습니다'}</h1>${d.cut?'':`<p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p>`}</div>${cutBox(d)}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx([['증상이 있을 때 이 주소만 골라 다시 캡처합니다',sniff1(raw),'FortiGate CLI',CAPN]])}</div>${noteBox(okNote(`“${defang(raw)}” ${d.cut?'를 찾지 못했지만 캡처를 다 읽지 못해 없다고 할 수 없습니다':'는 이 캡처에 없습니다'}`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
+ else if(f.normal){const none=!d.f.length&&!q,t=d.cut?(none?'이 캡처로는 판단할 수 없습니다':'이 통신은 읽은 부분만으로 판단할 수 없습니다'):none?NONE.title:'이 통신에서는 문제를 찾지 못했습니다',sub=d.cut?`읽은 부분에서는 문제가 보이지 않습니다. 그래도 문제가 없다고 할 수 없습니다.`:none?NONE.sub:`${f.src} → ${f.dst} ${f.name} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.`;
+  ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div>${cutBox(d)}<div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${(d.cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join('. ')}</div>${none&&!d.cut?`<div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(d.cut?CUTNEXT:NONE.next)}</div>${noteBox(okNote(t,d.cut?'읽은 부분에서는 문제가 보이지 않습니다.':none?NONE.checked.join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
+ else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p></div>${cutBox(d)}${facts(f,1)}
  <div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${f.cannot.map(e).join('. ')}</div>
- <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div>${f.next[1]?`<div class="more">${nx(f.next.slice(1))}</div>`:''}${noteBox(hand(f))}`;
+ <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div>${f.next[1]?`<div class="more">${rest(f.next.slice(1))}</div>`:''}${noteBox(hand(f))}`;
  const cnt=d.f.filter(x=>x.sev!='unk').length,ips=[...new Set(rows.flatMap(r=>r.srcs||[]))];
  const pic=miss?`<section class="card" style="flex:1"><h2>이 캡처에 있는 PC 주소 ${ips.length}개</h2><div class="chips">${ips.slice(0,40).map(x=>`<button class="b m" data-ask="${x}">${x}</button>`).join('')}</div></section>`
   :d.har?`<section class="card fl one" data-m="증거"><div><h2>요청 24건의 전체 시간 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
-  :f.normal?`<section class="card fl one" data-m="증거"><div><h2>정상 연결의 흐름 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
+  :f.normal?`<section class="card fl one" data-m="증거"><div><h2>${d.cut?'읽은 연결 하나의 흐름':'정상 연결의 흐름'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
   :`<section class="card fl" data-m="증거"><div><h2>${f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.cmp?'정상 연결과 비교':'제대로 됐다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
- return `<main class="C"><div class="ask"><label for="ask">${d.har?'신고받은 이름이나 주소(URL)':'신고받은 주소나 이름'}</label><input id="ask" value="${e(raw)}" placeholder="${d.har?'예: shop.example.com 또는 /api/item/6':'예: 192.0.2.10 또는 erp.example.com'}"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
+ return `<main class="C"><div class="ask"><label for="ask">${d.har?'신고받은 이름이나 주소(URL)':'신고받은 주소나 이름'}</label><input id="ask" value="${e(raw)}" placeholder="${d.har?'예: shop.example.com 또는 /api/item/6':'예: 192.0.2.10 또는 erp.example.com'}"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.cut?(cnt?`읽은 부분에서 문제 ${cnt}건을 찾았습니다`:'일부만 읽어 판단할 수 없습니다'):d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
  <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${(miss?all:vis).map(row).join('')}</tbody></table></section>
  ${d.har?'':`<section class="card tl" data-m="언제"><h2>언제 일어났나</h2><div id="tl"></div></section>`}${pic}</div><section class="card ans">${ans}</section></div></main>`}
 
@@ -374,7 +397,15 @@ const EN=[
 [/\. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간\((.+?\))\)에 들어 있는지 확인하세요\./g,'. If this is the reported address, check that the symptom happened within the capture window ($1).'],
 [/신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다\. 없다면 &lt;PC IP&gt;를 채워 증상이 있을 때 다시 캡처합니다/g,'First check that the reported time and PC are in this capture. If not, fill in &lt;PC IP&gt; and capture again while the symptom is happening'],
 [/증상이 있을 때 이 주소만 골라 다시 캡처합니다/g,'Capture only this address again while the symptom is happening'],
-[/방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다/g,'Check whether it passes the firewall and, if blocked, why'],[/붙여 넣으면 마지막 줄 전까지 바로 실행됩니다\. 필터 줄에 오류가 나오면 Enter를 누르지 마세요\. 진행 중인 디버그 설정이 바뀔 수 있습니다\./g,'Pasting runs every line except the last. If a filter line shows an error, do not press Enter. Debug settings already in use may change.'],[/멈추려면 Ctrl\+C\. 통신이 적을 때 실행하세요\. 출력에 통신 내용이 들어갑니다\./g,'Ctrl+C to stop. Run when traffic is low. Output includes traffic content.'],[/NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다\./g,'With NAT the PC address differs.'],[/시작 명령 복사/g,'Copy start commands'],[/끄는 명령/g,'Stop commands'],[/주소를 확인할 수 없어 명령을 만들지 않음/g,'Command not created: the address could not be verified'],[/Linux 서버/g,'Linux server'],[/\[캡처에 적힌 이름\]/g,'[Name in capture]'],[/\[캡처에 적힌 요청\]/g,'[Request in capture]'],[/\[한계\]/g,'[Limits]'],[/서버 \(HAR에 적힌 주소\)/g,'server (address in the HAR)'],[/\[증거\] 파일 /g,'[Evidence] file '],[/…\(잘림\)/g,'…(cut)'],[/DNS 응답 = /g,'DNS reply = '],[/위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of this request at the time above.'],[/위 시각 이 요청의 처리 시간을 확인해 주세요\./g,'Please check the processing time of this request at the time above.'],[/요청 1건의 응답에 4\.2초 걸렸습니다/g,'One request took 4.2 s to get a response'],[/요청 1건에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for one request'],[/바로 앞 요청 70 ms \(정상\)/g,'Previous request 70 ms (normal)'],[/(\d[\d.:]+) 서버가 TLS 연결을 거절했습니다/g,'Server $1 rejected the TLS connection'],[/(#40 \S+) 요청 보냄/g,'$1 Request sent'],[/PC가 TLS 시작(?!:)/g,'PC started TLS'],
+[/방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다/g,'Check whether it passes the firewall and, if blocked, why'],[/붙여 넣으면 마지막 줄 전까지 바로 실행됩니다\. 필터 줄에 오류가 나오면 Enter를 누르지 마세요\. 진행 중인 디버그 설정이 바뀔 수 있습니다\./g,'Pasting runs every line except the last. If a filter line shows an error, do not press Enter. Debug settings already in use may change.'],[/멈추려면 Ctrl\+C\. 통신이 적을 때 실행하세요\. 출력에 통신 내용이 들어갑니다\./g,'Ctrl+C to stop. Run when traffic is low. Output includes traffic content.'],[/NAT를 지나면 PC나 서버 주소가 바뀌어 안 보일 수 있습니다\. 안 보인다고 막힌 것은 아닙니다\./g,'With NAT, the PC or server address may change and packets may not appear. That does not mean they were blocked.'],
+[/들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다/g,'Check whether it shows on both the incoming and outgoing interfaces'],[/PC에서 같은 접속을 다시 해 봅니다/g,'Try the same connection again from the PC'],
+[/파일이 끊겨 (\S+)까지만 읽었습니다\. 뒷부분에 문제가 있을 수 있습니다\./g,'The file is cut off after $1. The unread part may have problems.'],[/일부만 읽음\. /g,'Partly read. '],[/일부만 읽음/g,'Partly read'],
+[/“([^”]*)” 를 찾지 못했지만 캡처를 다 읽지 못해 없다고 할 수 없습니다/g,'“$1” was not found, but the capture was not fully read, so it may still be there'],[/이 통신은 읽은 부분만으로 판단할 수 없습니다/g,'The part that was read is not enough to judge this traffic'],
+[/읽은 부분에서는 문제가 보이지 않습니다\. 그래도 문제가 없다고 할 수 없습니다\./g,'No problem is visible in the part that was read. That does not mean there is no problem.'],[/읽은 부분에서는 문제가 보이지 않습니다\./g,'No problem is visible in the part that was read.'],
+[/읽은 부분에서 문제 (\d+)건을 찾았습니다/g,(m,n)=>c1(n,'problem','problems')+' found in the part that was read'],[/일부만 읽어 판단할 수 없습니다/g,'Partly read, cannot judge'],[/읽은 연결 (\d+)건/g,'$1 connections read'],[/읽은 (\d+)건/g,'$1 read'],[/읽은 통신/g,'Read traffic'],[/읽지 못한 뒷부분/g,'The part that was not read'],[/읽은 연결 하나의 흐름/g,'Flow of one connection that was read'],[/읽지 못함/g,'Not read'],
+[/3초 뒤 3번째 요청\. 응답 없음/g,'3rd request, 3 s later. No reply'],[/캡처를 다시 저장하거나 원본 파일을 다시 받아 엽니다/g,'Save the capture again, or get the original file again and open it'],[/파일을 다시 구할 수 없다면 &lt;PC IP&gt;를 채워 증상이 있을 때 다시 캡처합니다/g,'If you cannot get the file again, fill in &lt;PC IP&gt; and capture again while the symptom is happening'],
+[/파일을 읽지 못했습니다/g,'The file could not be read'],[/문제가 없다는 뜻이 아닙니다\. 통신을 하나도 보지 못했습니다\./g,'This does not mean there is no problem. No traffic was seen.'],[/이유: 파일이 깨졌거나 지원하지 않는 형식입니다\./g,'Reason: the file is damaged or the format is not supported.'],[/다른 파일을 끌어다 놓거나 눌러서 고르기/g,'Drop another file here, or click to choose'],
+[/Wireshark에서 열리는지 봅니다\. 열리면 pcapng로 다시 저장해 올립니다/g,'See if it opens in Wireshark. If it does, save it again as pcapng and upload it'],[/FortiGate 로그라면 16진수가 나오게 다시 캡처합니다\. &lt;PC IP&gt;를 채웁니다/g,'If it is a FortiGate log, capture again with hex output. Fill in &lt;PC IP&gt;'],[/시작 명령 복사/g,'Copy start commands'],[/끄는 명령/g,'Stop commands'],[/주소를 확인할 수 없어 명령을 만들지 않음/g,'Command not created: the address could not be verified'],[/Linux 서버/g,'Linux server'],[/\[캡처에 적힌 이름\]/g,'[Name in capture]'],[/\[캡처에 적힌 요청\]/g,'[Request in capture]'],[/\[한계\]/g,'[Limits]'],[/서버 \(HAR에 적힌 주소\)/g,'server (address in the HAR)'],[/\[증거\] 파일 /g,'[Evidence] file '],[/…\(잘림\)/g,'…(cut)'],[/DNS 응답 = /g,'DNS reply = '],[/위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of this request at the time above.'],[/위 시각 이 요청의 처리 시간을 확인해 주세요\./g,'Please check the processing time of this request at the time above.'],[/요청 1건의 응답에 4\.2초 걸렸습니다/g,'One request took 4.2 s to get a response'],[/요청 1건에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for one request'],[/바로 앞 요청 70 ms \(정상\)/g,'Previous request 70 ms (normal)'],[/(\d[\d.:]+) 서버가 TLS 연결을 거절했습니다/g,'Server $1 rejected the TLS connection'],[/(#40 \S+) 요청 보냄/g,'$1 Request sent'],[/PC가 TLS 시작(?!:)/g,'PC started TLS'],
 [/서버에 요청이 도착하는지 봅니다/g,'Check whether the request reaches the server'],
 [/양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다/g,'Capture both directions: start the capture first, then reproduce the symptom'],
 [/서버 담당에게 이 시각의 POST \/v1\/orders 처리 기록을 요청합니다\. 서버에서 응답 시각을 직접 볼 수도 있습니다/g,'Ask the server team for the POST /v1/orders logs at this time. You can also watch response times on the server'],
@@ -417,8 +448,8 @@ const EN=[
 [/서버 쪽이 끊음/g,'Closed by server side'],[/서버 쪽/g,'Server side'],[/서버가 거절/g,'Rejected'],[/서버가 끊음/g,'Server closed'],[/무응답/g,'No reply'],[/시작 안 함/g,'Not started'],[/안 보임/g,'Not seen'],[/안 씀/g,'Not used'],[/시작 못 잡음/g,'Start missed'],[/받은 것 0개/g,'0 received'],[/다시 씀/g,'Reused'],[/0\.2초 안/g,'&lt; 0.2 s'],[/([\d.]+)초/g,'$1 s'],
 [/SYN 다시/g,'SYN retry'],[/TLS 시작/g,'TLS start'],[/거절: /g,'Rejected: '],[/서버가 종료 \(FIN\)/g,'Server closed (FIN)'],[/받았다는 확인 \(ACK\)/g,'Acknowledged (ACK)'],[/데이터 300 B/g,'Data 300 B'],[/응답 200|200 응답/g,'200 response'],[/503 응답/g,'503 response'],[/보냄/g,'Sent'],[/받음/g,'Received'],[/ 패킷 보기/g,' view'],[/데이터/g,'Data'],[/서버/g,'Server'],[/정상/g,'Normal'],[/요청/g,'Request'],[/종료/g,'Close'],[/됨/g,'OK'],[/연결/g,'Connect']];
 const tr=h=>en&&v=='C'?EN.reduce((x,[a,b])=>x.replace(a,b),h):h;
-function draw(){const sw=document.getElementById('sw');
- sw.innerHTML=`<b>시안 비교용 막대 (제품 화면 아님)</b><div>시안 ${Object.keys(V).map(k=>`<button data-v="${k}" aria-pressed="${k==v}">${k}. ${V[k]}</button>`).join('')}</div><div>상태 ${Object.keys(S).map(k=>`<button data-s="${k}" aria-pressed="${k==s}">${S[k].label}</button>`).join('')}</div><div><button data-th>밝게/어둡게</button></div>`;
+function draw(){if(v!='C'&&S[s].only)s='problem';const sw=document.getElementById('sw');
+ sw.innerHTML=`<b>시안 비교용 막대 (제품 화면 아님)</b><div>시안 ${Object.keys(V).map(k=>`<button data-v="${k}" aria-pressed="${k==v}">${k}. ${V[k]}</button>`).join('')}</div><div>상태 ${Object.keys(S).filter(k=>v=='C'||!S[k].only).map(k=>`<button data-s="${k}" aria-pressed="${k==s}">${S[k].label}</button>`).join('')}</div><div><button data-th>밝게/어둡게</button></div>`;
  document.getElementById('app').innerHTML=tr(head()+({A,B,C}[v])());document.documentElement.lang=en&&v=='C'?'en':'ko';
  if(v=='C')paint();
  const h='#'+v+'/'+s;if(location.hash!=h)history.replaceState(null,'',h)}

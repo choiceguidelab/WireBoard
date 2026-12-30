@@ -7,6 +7,7 @@
 q1 접속 안 됨(SYN 무응답)      q2 느림(서버 응답 지연)       q3 가끔 끊김(유휴 뒤 RST)
 q4 정책 차단(ICMP admin)       q5 큰 데이터에서 멈춤(MTU)    q6a DNS 무응답  q6b TLS alert
 normal 정상   partial 중간부터·한쪽 방향만   multi 여러 문제   big 대용량   slow.har HAR
+cut_problem, cut_clean 저장하다 끊겨 뒷부분이 잘린 파일
 """
 import json
 import struct
@@ -192,6 +193,11 @@ def build(out):
     for i in range(40):
         syn_timeout(k, 100 + i * 6, c=f"192.0.2.{10 + i % 5}", cp=51544 + i)
     k.save(out / "big.pcap")
+
+    # 저장하다 끊긴 파일: 패킷 중간에서 잘린다
+    for src, dst, part in (("multi", "cut_problem", .6), ("normal", "cut_clean", .5)):
+        raw = (out / f"{src}.pcap").read_bytes()
+        (out / f"{dst}.pcap").write_bytes(raw[:int(len(raw) * part)])
 
     base, ent = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc), []
     for i in range(24):
