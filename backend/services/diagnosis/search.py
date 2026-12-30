@@ -4,9 +4,10 @@
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 
-from services.diagnosis.commands import address, command
+from services.diagnosis.commands import address, command, step
 from services.diagnosis.messages import say
 from services.diagnosis.model import payload
 from services.diagnosis.wording import captured
@@ -15,6 +16,7 @@ from utils.urls import split_url
 
 _dns = DNSExtractor()
 _HOST_RE = re.compile(rb"\r\nhost: *([^\r\n:]+)(?::\d+)?\r\n", re.I)
+_LABEL_RE = re.compile(r"[\w-]{1,63}")
 _HOST_PACKETS = 6       # HTTP 의 Host 는 첫 요청에 있다
 
 
@@ -31,12 +33,43 @@ def parse_query(text: str) -> tuple[str | None, str, int, str]:
     return address(host), host.lower().rstrip("."), port, url.path.rstrip("/")
 
 
-def search(query: str, capture, findings: list[dict], flows: dict, partial: bool) -> dict:
-    ip, name, port, path = parse_query(query)
+def parse_range(text: str):
+    """198.51.100.0/24 같은 대역. 대역이 아니면 None."""
+    base, slash, bits = text.strip().partition("/")
+    if not slash or not bits.isascii() or not bits.isdigit() or address(base) is None:
+        return None
+    try:
+        return ipaddress.ip_network(f"{address(base)}/{int(bits)}", strict=False)
+    except ValueError:
+        return None
+
+
+def _is_name(name: str) -> bool:
+    """이름으로 쓸 수 있는 글자인지. 끝에 글자가 없으면 잘못 적은 주소나 범위(198.51.100.1-20)다."""
+    labels = name.split(".")
+    return all(_LABEL_RE.fullmatch(x) for x in labels) and any(ch.isalpha() for ch in labels[-1])
+
+
+def _is_broken_range(text: str) -> bool:
+    """주소 뒤에 / 와 숫자를 적었지만 대역이 아닌 것. 192.0.2.1/login 같은 URL 은 아니다."""
+    base, slash, rest = text.partition("/")
+    return bool(slash) and address(base) is not None and not any(ch.isalpha() for ch in rest) and bool(rest)
+
+
+def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str]) -> dict:
+    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션."""
+    net = parse_range(query)
+    ip, name, port, path = parse_query(query) if net is None else (None, "", 0, "")
     judged = {sid for sid, r in flows.items() if r.judged}
     sessions = capture.sessions
     unnamed = False
-    if ip:
+    text = query.strip()
+    if net is None and (not ip and not _is_name(name) or not text.isprintable() or _is_broken_range(text)):
+        return _answer("unsupported", say("search.unsupported", text=captured(query.strip())),
+                       steps=[command("recapture_host", text)] if capture.source_type != "har" else [])
+    if net is not None:
+        hit = {s.session_id for s in sessions if any(ipaddress.ip_address(a) in net for a in _addresses(s, capture.source_type))}
+    elif ip:
         hit = {s.session_id for s in sessions if _has_address(s, ip, port, capture.source_type)}
     else:
         hit, unnamed = _by_name(name, port, capture)
@@ -52,36 +85,50 @@ def search(query: str, capture, findings: list[dict], flows: dict, partial: bool
 
     rows = [i for i, f in enumerate(findings) if related(f)]
     shown = captured(query.strip())
-    known = [s for s in sessions if s.session_id in hit]
-    steps = []
-    if rows:
+    if any(findings[i]["confidence"] != "inconclusive" for i in rows):
         result, title = "finding", say("search.finding")
-    elif hit & judged and not _mostly_unseen(hit, flows):
+    elif rows:
+        result, title = "inconclusive", say("search.undecided", text=shown)
+    elif hit & judged and (unread or hit & unclear or _partly_seen(hit, flows, capture)):
+        result, title = "inconclusive", say("search.partly_read", text=shown)
+    elif hit & judged:
         result, title = "no_problem", say("search.no_problem")
     elif hit:
         result, title = "inconclusive", say("search.unjudged", text=shown)
-    elif partial:
+    elif unread:
         result, title = "inconclusive", say("search.incomplete", text=shown)
     elif unnamed:
         result, title = "inconclusive", say("search.unnamed", text=shown)
     else:
         result, title = "not_in_capture", say("search.not_in_capture", text=shown)
-    if result in ("not_in_capture", "inconclusive") and capture.source_type != "har":
-        steps = [command("recapture_host", ip or name)]
-    return {"result": result, "title": title, "findings": rows, "sessions": len(known),
-            "judged": len(hit & judged), "next_steps": steps}
+    steps = []
+    if result in ("not_in_capture", "inconclusive") and not rows and capture.source_type != "har":
+        steps = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)]
+    return _answer(result, title, rows, len(hit), len(hit & judged), steps)
 
 
-def _mostly_unseen(hit: set[str], flows: dict) -> bool:
-    """캡처 전체의 판정과 같은 기준: 못 본 구간이 있거나, 판단하지 못한 통신이 더 많다."""
+def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=()) -> dict:
+    return {"result": result, "title": title, "findings": list(rows), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
+
+
+def _partly_seen(hit: set[str], flows: dict, capture) -> bool:
+    """내용이 없는 통신이나 못 본 구간이 있거나, 판단하지 못한 통신이 더 많다."""
+    if capture.source_type != "har" and any(not capture.packet_map.get(sid) for sid in hit):
+        return True
     rs = [flows[sid] for sid in hit if sid in flows]
     return any(r.unclear or r.error for r in rs) or sum(not r.judged for r in rs) > sum(r.judged for r in rs)
 
 
-def _has_address(s, ip: str, port: int, source: str) -> bool:
+def _addresses(s, source: str) -> list[str]:
     if source == "har":                     # 기록에 적힌 주소만. 파서가 채운 자리 값은 주소가 아니다
         real = (s.meta or {}).get("server_ip") or ("" if s.confidence == "low" else s.dst_ip)
-        return real == ip and (not port or s.dst_port == port)
+        return [real] if address(real) else []
+    return [s.src_ip, s.dst_ip]
+
+
+def _has_address(s, ip: str, port: int, source: str) -> bool:
+    if source == "har":
+        return ip in _addresses(s, source) and (not port or s.dst_port == port)
     return any(address(a) == ip and (not port or p == port) for a, p in ((s.src_ip, s.src_port), (s.dst_ip, s.dst_port)))
 
 

@@ -112,7 +112,10 @@ def diagnose(capture, query: str | None = None) -> dict:
     unjudged += no_packets
 
     # 못 본 세션이나 구간이 있으면 '문제없음'이라고 할 수 없다
-    unclear = any(r.unclear or r.error for r in flows.values()) or bool(stats.get("dropped_flow_packets"))
+    unread = any(stats.get(k) is not None and (k == "cut" or stats[k]) for k in _UNREAD_STATS)
+    dns_cut = {s.session_id for s in with_packets if 53 in (s.src_port, s.dst_port) and s.packet_count > len(packet_map[s.session_id])} \
+        if capture.source_type != "har" else set()
+    unclear = unread or bool(dns_cut) or any(r.unclear or r.error for r in flows.values())
     if any(f["confidence"] != "inconclusive" for f in findings):
         status = "problem"
     elif findings or unclear or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
@@ -120,7 +123,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     else:
         status = "no_problem_found"
 
-    limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture)
+    limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, len(dns_cut))
     if judged == 0 and not ping_ok:
         limits.append(say("limit.nothing_judged"))
     elif judged == 0:
@@ -131,7 +134,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     start, end = _capture_time(sessions, with_packets)
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, partial=bool(stats.get("dropped_flow_packets")))
+        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut)
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
@@ -158,7 +161,9 @@ def diagnose(capture, query: str | None = None) -> dict:
 
 
 # WireBoard 가 다 읽거나 판단하지 못한 것. 나머지 한계는 캡처 자체의 사정이다
-_PARTIAL_LIMITS = {"limit.dropped", "limit.unclear", "limit.error"}
+_UNREAD_STATS = ("cut", "damaged", "fallback", "skipped_entries", "dropped_flow_packets")
+_PARTIAL_LIMITS = {"limit.dropped", "limit.unclear", "limit.error", "limit.cut", "limit.damaged", "limit.fallback", "limit.skipped_entries",
+                   "limit.dns_truncated"}
 _TEXT_FIELDS = ("title", "text", "note", "why", "cannot_tell", "notices")
 
 
@@ -703,15 +708,25 @@ def _security(sessions, packet_map, findings) -> list[dict]:
 
 # ── 캡처 한계 ────────────────────────────────────────────────────────────────
 
-def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> list[Msg]:
+def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns_cut) -> list[Msg]:
     rs = list(flows.values())
     out: list[Msg] = []
 
     def count(pred):
         return sum(1 for r in rs if pred(r))
 
+    if stats.get("cut") is not None:
+        out.append(say("limit.cut"))
+    if n := stats.get("damaged"):
+        out.append(say("limit.damaged", n=n))
+    if stats.get("fallback"):
+        out.append(say("limit.fallback"))
+    if n := stats.get("skipped_entries"):
+        out.append(say("limit.skipped_entries", n=n))
     if capture.source_type == "har":
-        return [say("limit.har")]
+        return out + [say("limit.har")]
+    if dns_cut:
+        out.append(say("limit.dns_truncated", n=dns_cut))
     if no_packets:
         out.append(say("limit.no_packets", n=no_packets))
     if n := count(lambda r: r.error):

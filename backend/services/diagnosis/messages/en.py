@@ -180,6 +180,7 @@ EN = {
     "step.counters": 'Check the error and drop counters of the interfaces on the path',
     "step.session_timeout": "Check the firewall's session timeout and its session-close logs at that time",
     "step.security": 'Find out what device {src} is and what its program does',
+    "step.pick_address": 'Search again with the address of one PC or server in this range. A capture command for that address will be shown',
     # 명령 옆의 안내
     "notice.capture": 'Ctrl+C to stop. Run when traffic is low. Output includes traffic content.',
     "notice.nat": 'With NAT the PC address differs.',
@@ -328,6 +329,11 @@ EN = {
     "why.sometimes_ok": '{n} {n|connection|connections} to the same server and port succeeded, so it does not always fail.',
     "why.security": 'Detection rule {rule}: {detail}',
     # 캡처 한계
+    "limit.cut": 'The file is damaged or cut off, so the rest could not be read. Only the part before that was judged.',
+    "limit.damaged": '{n} damaged or unsupported {n|packet|packets} could not be read.',
+    "limit.fallback": 'The file has an unusual structure and was read with a fallback method. Whether packets are missing cannot be confirmed.',
+    "limit.skipped_entries": '{n} {n|request|requests} in the browser record could not be read because of missing or damaged content.',
+    "limit.dns_truncated": 'Only the first 200 packets are stored for {n} DNS {n|flow|flows}, so later queries were not checked.',
     "limit.har": 'This is a browser record (HAR) without packets. Retransmissions, round trips and refused connections cannot be seen.',
     "limit.no_packets": '{n} {n|session is|sessions are} summary logs without packet content and could not be judged. On FortiGate, capture with verbose 3 or higher (with hex).',
     "limit.error": '{n} TCP {n|connection|connections} could not be judged because of an error during analysis.',
@@ -352,4 +358,7 @@ EN = {
     "search.unjudged": 'Traffic for “{text}” is in the capture, but there is not enough evidence to judge it',
     "search.incomplete": '“{text}” was not found, but the capture was not fully read, so it may still be there',
     "search.unnamed": 'The name “{text}” was not found. Some traffic does not show its name, so it may still be there. Try the address instead',
+    "search.undecided": 'Something looks unusual in the traffic for “{text}”, but there is not enough evidence to call it a problem',
+    "search.partly_read": 'No problem was found in the traffic for “{text}”, but not everything could be read, so one may still exist',
+    "search.unsupported": '“{text}” is not something that can be searched. Enter one IP address, range (198.51.100.0/24), name or URL',
 }

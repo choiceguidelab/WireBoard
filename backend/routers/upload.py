@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from services.parser.pcap_parser import PcapParser
 from services.parser.har_parser import HarParser
 from services.parser.fortigate_parser import FortigateParser
+from services.parser.raw_pcap_converter import count_packet_lines
 from services.parser.tcpdump_parser import TcpdumpParser
 from services.normalizer import SessionNormalizer
 from store.session_store import ParsedCapture
@@ -128,7 +129,7 @@ async def upload_file(request: Request, file: UploadFile) -> JSONResponse:
                 raw = _to_utf8(f.read())
             parsed = await loop.run_in_executor(None, _parse_text, raw, parse_warnings)
             if parsed is not None:
-                sessions, pkt_map, icmp_events, source_type = parsed
+                sessions, pkt_map, icmp_events, source_type, capture_stats = parsed
 
         return await _finalize_upload(
             request, ext, sessions, pkt_map, icmp_events, source_type, parse_warnings, raw,
@@ -152,7 +153,7 @@ def _to_utf8(raw: bytes) -> bytes:
 
 
 def _parse_text(raw: bytes, parse_warnings: list):
-    """HAR/FortiGate/tcpdump 순서로 감지·파싱. → (sessions, pkt_map, icmp_events, source_type) | None"""
+    """HAR/FortiGate/tcpdump 순서로 감지·파싱. → (sessions, pkt_map, icmp_events, source_type, capture_stats) | None"""
     for parser in _TEXT_PARSERS:
         if parser.detect(raw):
             try:
@@ -166,7 +167,13 @@ def _parse_text(raw: bytes, parse_warnings: list):
                 icmp_events = list(getattr(parser, "icmp_events", []))
                 logger.info("텍스트 파싱 완료: parser=%s sessions=%d warnings=%d",
                             type(parser).__name__, len(sessions), len(parse_warnings))
-                return sessions, pkt_map, icmp_events, _source_type(parser)
+                stats = dict(getattr(parser, "capture_stats", {}))
+                if not isinstance(parser, HarParser):
+                    missed = count_packet_lines(raw) - len(sessions)
+                    if missed > 0:
+                        stats["damaged"] = missed
+                        parse_warnings.append(f"{missed} packet lines could not be read")
+                return sessions, pkt_map, icmp_events, _source_type(parser), stats
             except (ValueError, KeyError, TypeError, json.JSONDecodeError, ValidationError) as exc:
                 logger.warning("파서 예외: parser=%s error=%s", type(parser).__name__, exc)
                 parse_warnings.append(f"{type(exc).__name__}: {exc}")
@@ -180,7 +187,14 @@ def _convert_and_reparse(raw: bytes, parse_warnings: list):
         return None, None
     pcap_parser = PcapParser()
     parsed = pcap_parser.parse(conv.internal_pcap, parse_warnings=parse_warnings, max_bytes=MAX_TEXT_UPLOAD_BYTES)
-    return conv, (parsed, list(getattr(pcap_parser, "icmp_events", [])), dict(pcap_parser.capture_stats))
+    stats = dict(pcap_parser.capture_stats)
+    if conv.lost:
+        stats["damaged"] = stats.get("damaged", 0) + conv.lost
+        parse_warnings.append(f"{conv.lost} packets in the log had missing header or hex lines and were skipped")
+    if conv.cut:
+        stats["cut"] = len(raw)
+        parse_warnings.append("the log ends in the middle of a packet")
+    return conv, (parsed, list(getattr(pcap_parser, "icmp_events", [])), stats)
 
 
 async def _finalize_upload(request, ext, sessions, pkt_map, icmp_events, source_type,

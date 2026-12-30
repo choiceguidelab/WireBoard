@@ -391,7 +391,7 @@ class TestSearch:
                                    "\u202e1.2.0.291", "[192.0.2.1]:99999", "192.0.2.10:99999999"])
     def test_strange_letters_never_make_a_command(self, ask, q):
         s = ask(self.capture(), q)[0]["search"]
-        assert s["result"] in ("not_in_capture", "inconclusive")
+        assert s["result"] == "unsupported"
         assert [(x["command"], x["command_status"]) for x in s["next_steps"]] == [("", "blocked")]
         assert "\u202e" not in s["title"] and "\n" not in s["title"]
 

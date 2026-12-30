@@ -46,6 +46,7 @@ def plain_ip(value) -> str:
 class HarParser:
     def __init__(self) -> None:
         self.packet_map: dict[str, list[PacketRecord]] = {}
+        self.capture_stats: dict[str, int] = {}
 
     @staticmethod
     def _decode(data: bytes) -> str:
@@ -180,6 +181,7 @@ class HarParser:
         if skipped and parse_warnings is not None:
             parse_warnings.append(f"HAR: {skipped}/{len(entries)} entries skipped (non-standard/incomplete)")
 
+        self.capture_stats = {"skipped_entries": skipped} if skipped else {}
         return sessions
 
     @staticmethod

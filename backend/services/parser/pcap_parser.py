@@ -7,6 +7,7 @@ import uuid
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from services.parser.capture_file import ETHERNET, read_records
 from services.parser.flow_tail import FlowTail
 from utils.constants import MAX_UPLOAD_BYTES
 
@@ -29,6 +30,7 @@ _VALID_MAGICS_LE = {_MAGIC_LE, _MAGIC_BE, _MAGIC_NS_LE, _MAGIC_NS_BE, _MAGIC_PCA
 _STRUCT_MAGICS   = {_MAGIC_LE, _MAGIC_BE, _MAGIC_NS_LE, _MAGIC_NS_BE}
 
 _VLAN_ETHERTYPES = {0x8100, 0x88A8}
+_PPPOE_SESSION = 0x8864
 
 # 흐름당 최대 기록 패킷 수 (메모리 상한)
 _MAX_PKTS_PER_FLOW = 200
@@ -71,6 +73,18 @@ def _fmt_mac(mac: bytes) -> str:
     if not mac or len(mac) != 6:
         return ""
     return ":".join(f"{b:02x}" for b in mac)
+
+
+def _should_be_ip(eth, buf: bytes, link: int) -> bool:
+    """IP 로 읽지 못한 패킷이 원래 IP 였는지. ARP 처럼 처음부터 IP 가 아닌 것은 읽지 못한 것이 아니다."""
+    return link != ETHERNET or len(buf) < 14 or eth.type in (0x0800, 0x86DD, _PPPOE_SESSION)
+
+
+def _should_have_ports(ip) -> bool:
+    """TCP/UDP 라고 적혀 있는데 머리를 읽지 못했는지. 나뉜 패킷의 뒷조각에는 원래 없다."""
+    if hasattr(ip, "nxt"):
+        return ip.nxt in (6, 17)
+    return ip.p in (6, 17) and not ip.offset
 
 
 def _wire_l4_len(ip, l4_proto: int) -> int:
@@ -215,18 +229,12 @@ class PcapParser:
         except Exception:
             dpkt.icmp6 = None  # type: ignore
 
-        try:
-            pcap = dpkt.pcap.Reader(f)
-        except Exception:
-            f.seek(0)
-            pcap = dpkt.pcapng.Reader(f)
-
         flow_map: dict[tuple, dict] = {}
         pkt_map: dict[tuple, list]  = {}
         stats = {"truncated_packets": 0, "dropped_flow_packets": 0}
         self.capture_stats = stats
 
-        for ts, buf in pcap:
+        for ts, buf, link in read_records(f, stats):
             try:
                 eth = dpkt.ethernet.Ethernet(buf)
                 eth_src_mac = _fmt_mac(eth.src)
@@ -247,6 +255,7 @@ class PcapParser:
                     src_ip = socket.inet_ntop(socket.AF_INET6, ip.src)
                     dst_ip = socket.inet_ntop(socket.AF_INET6, ip.dst)
                 else:
+                    stats["damaged"] = stats.get("damaged", 0) + _should_be_ip(eth, buf, link)
                     continue
 
                 l4 = ip.data
@@ -337,6 +346,7 @@ class PcapParser:
                     sport, dport = 0, 0
                     win     = 0
                 else:
+                    stats["damaged"] = stats.get("damaged", 0) + _should_have_ports(ip)
                     continue
 
                 if wire_len > len(payload):
@@ -377,9 +387,15 @@ class PcapParser:
                     ),
                 )
             except Exception as exc:
+                stats["damaged"] = stats.get("damaged", 0) + 1
                 if parse_warnings is not None and len(parse_warnings) < _MAX_PARSE_WARNINGS:
                     parse_warnings.append(f"dpkt packet error: {type(exc).__name__}: {exc}")
 
+        if parse_warnings is not None:
+            if "cut" in stats:
+                parse_warnings.append(f"capture file is damaged or cut off at byte {stats['cut']}; packets after it were not read")
+            if stats.get("damaged"):
+                parse_warnings.append(f"{stats['damaged']} damaged or unsupported packet records were skipped")
         return self._to_sessions(flow_map, pkt_map)
 
     # ─── scapy ───────────────────────────────────────────────────────
@@ -389,6 +405,8 @@ class PcapParser:
         data: bytes,
         parse_warnings: list[str] | None,
     ) -> tuple[list[SessionModel], dict[str, list]]:
+        # 여기로 왔다는 것은 파일이 보통 모양이 아니라는 뜻이다. 다 읽었는지 확인할 수 없다
+        self.capture_stats = {"fallback": 1}
         import os, tempfile
         import scapy.all as scapy  # noqa: PLC0415
 
@@ -464,6 +482,7 @@ class PcapParser:
                     flow_map, fts, ip.src, ip.dst, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    self.capture_stats["dropped_flow_packets"] = self.capture_stats.get("dropped_flow_packets", 0) + 1
                     continue
                 canonical, direction = flow_result
                 self._record_packet(
@@ -492,6 +511,7 @@ class PcapParser:
         data: bytes,
         parse_warnings: list[str] | None,
     ) -> tuple[list[SessionModel], dict[str, list]]:
+        self.capture_stats = {"fallback": 1}
         magic = struct.unpack_from("<I", data, 0)[0]
         if magic == _MAGIC_PCAPNG:
             if parse_warnings is not None:
@@ -609,6 +629,7 @@ class PcapParser:
                     flow_map, pkt_ts, src_ip, dst_ip, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    self.capture_stats["dropped_flow_packets"] = self.capture_stats.get("dropped_flow_packets", 0) + 1
                     continue
                 canonical, direction = flow_result
                 self._record_packet(
