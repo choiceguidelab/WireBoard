@@ -210,3 +210,13 @@ class TestLongRoundTrip:
         c.close(t)
         f = only(run(cap))
         assert f["kind"] == "slow_connect" and "3.0초" in f["title"]
+
+    @pytest.mark.parametrize("ack_at", [.005, .0099, .5, 1.5])
+    def test_packets_in_an_odd_order(self, run, ack_at):  # noqa: F811
+        """확인이 수락보다 먼저 잡힌 캡처에서도 판정이 멈추지 않는다."""
+        cap = Cap(); cap.tcp(0, C, 50000, S, 80, SYN, 1000); cap.tcp(ack_at, C, 50000, S, 80, 16, 1001, 5001)
+        for a in (.01, 1.01):
+            cap.tcp(a, S, 80, C, 50000, SYN | 16, 5000, 1001, ttl=60)
+        cap.tcp(1, C, 50000, S, 80, SYN, 1000)
+        c = Conn(cap, dp=80, handshake=False); c.c(2, GET); c.s(2.1, OK200, ack=False)
+        assert not any("오류" in x for x in run(cap)["capture_limits"])
