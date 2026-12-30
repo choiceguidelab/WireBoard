@@ -19,6 +19,15 @@ BIG_SEGMENT = 1000  # MTU 문제를 의심할 만한 페이로드 크기
 MAX_EVIDENCE = 6
 
 
+# (다시 보낸 수, 비율) 둘 중 하나를 넘으면 손실로 본다. 짧은 통신은 한두 개로도 비율이 뛰므로 높게,
+# 여러 번 쌓인 긴 통신은 2% 만 되어도 TCP 속도가 크게 떨어지므로 낮게 잡는다.
+_LOSS_RULES = ((3, 0.05), (10, 0.02))
+
+
+def is_lossy(lost: int, total: int) -> bool:
+    return any(lost >= n and lost / total > rate for n, rate in _LOSS_RULES)
+
+
 @dataclass
 class Target:
     """접속 하나의 양 끝. client 가 먼저 말을 건 쪽이다."""

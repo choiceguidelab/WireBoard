@@ -13,7 +13,7 @@ from services.diagnosis.model import (
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.parser.flow_tail import STALL_S, FlowTail
-from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, server_time
+from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -86,6 +86,7 @@ class _Conn:
         self.acked = {"c": None, "s": None}      # 상대가 확인해 준 위치
         self.first_ack = {"c": None, "s": None}
         self.ack_rtt: list[float] = []
+        self.ack_rtt_c: list[float] = []         # 캡처 지점과 클라이언트 사이
         self.ttl_s: set[int] = set()
         self.zero: dict = {"c": None, "s": None}
         self.zero_done: list = []       # (방향, 시작 idx, 시작 ts, 끝 ts)
@@ -121,8 +122,8 @@ class _Conn:
                     self.acked[o] = p.ack
                     for seq_end, ts in list(starts[o].items()):
                         if not _gt(seq_end, p.ack):
-                            if seq_end == p.ack and d == "s":   # 서버 쪽 왕복만. 반대쪽은 캡처 지점과 클라이언트 사이 시간이다
-                                self.ack_rtt.append(p.ts - ts)
+                            if seq_end == p.ack:
+                                (self.ack_rtt if d == "s" else self.ack_rtt_c).append(p.ts - ts)
                             del starts[o][seq_end]
             if win_seen[d] and not has(p, "FIN"):
                 if p.window == 0 and self.zero[d] is None:
@@ -188,9 +189,54 @@ class _Conn:
     def rtt(self) -> float | None:
         """캡처 지점과 서버 사이의 왕복 시간."""
         # SYN 을 다시 보냈으면 어느 SYN 의 답인지 몰라 왕복 시간으로 쓰지 않는다
-        if len(self.syn) == 1 and self.synack and self.synack[0][1].ts >= self.syn[0][1].ts:
-            return self.synack[0][1].ts - self.syn[0][1].ts
+        # 다만 뒤에 잰 왕복과 맞는 SYN 이 있으면 그 SYN 의 답이다
+        k = self._answered_syn()
+        if k is not None:
+            return self.synack[0][1].ts - self.syn[k][1].ts
         return min(self.ack_rtt) if self.ack_rtt else None
+
+    @property
+    def sure_rtt(self) -> bool:
+        return self._answered_syn() is not None
+
+    def _answered_syn(self) -> int | None:
+        """첫 수락(SYN-ACK)이 몇 번째 SYN 의 답인지. 알 수 없으면 None."""
+        if not self.synack:
+            return None
+        at = self.synack[0][1].ts
+        waits = [at - p.ts for _, p in self.syn if p.ts <= at]
+        if len(waits) <= 1:
+            return 0 if waits else None
+        if not self.ack_rtt:
+            return 0 if len(self.synack) >= len(self.syn) else None         # 서버가 SYN 마다 답했다
+        rtt = min(self.ack_rtt)
+        k = min(range(len(waits)), key=lambda n: abs(waits[n] - rtt))
+        return k if abs(waits[k] - rtt) <= max(0.2 * rtt, 0.05) else None
+
+    def syn_story(self) -> tuple[int, int, float]:
+        """다시 보낸 SYN 을 (답을 받지 못한 수, 왕복이 길어 일찍 다시 보낸 수, 연결되기까지 걸린 시간) 으로 나눈다."""
+        if len(self.syn) < 2 or not self.synack:
+            return 0, 0, 0.0
+        at = self.synack[0][1].ts
+        before = sum(1 for _, p in self.syn if p.ts <= at)
+        after = len(self.syn) - before
+        k = self._answered_syn()
+        lost = before - 1 if k is None else k
+        end = at
+        if after:
+            # 수락이 지나간 뒤의 SYN: 수락이 돌아가는 길이 길면 정상이고, 아니면 수락이 사라진 것이다
+            back = self.client_ack[1].ts - at if self.client_ack else 0.0
+            if not self.ack_rtt_c or min(self.ack_rtt_c) < back * 0.8:
+                lost += after
+                end = max(p.ts for _, p in self.synack if not self.client_ack or p.ts <= self.client_ack[1].ts)
+        return lost, len(self.syn) - 1 - lost, end - self.syn[0][1].ts
+
+    @property
+    def path_rtt(self) -> float:
+        """양 끝 사이의 왕복: 캡처 지점에서 서버까지와 클라이언트까지를 더한 값."""
+        k = self._answered_syn()
+        ahead = self.synack[0][1].ts - self.syn[k][1].ts if k is not None else min(self.ack_rtt, default=0.0)
+        return ahead + (self.client_ack[1].ts - self.synack[0][1].ts if self.client_ack else 0.0)
 
     def acked_at(self, request, before: int) -> float | None:
         """요청부터 서버가 받았다고 따로 확인한 때까지. 확인이 답(순번 before)에 실려 왔으면 None."""
@@ -330,11 +376,12 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
     # ── 2. 손실 집계 (engine 이 같은 구간끼리 합쳐 판단) ───────────────────
     res.data_packets += c.data_count
     res.retransmits += c.loss
-    if len(c.syn) > 1 and c.synack:
-        res.retransmits += [i for i, _ in c.syn[1:]]
-        res.data_packets += len(c.syn) - 1
-        res.syn_resent += len(c.syn) - 1
-        res.connect_delay = max(res.connect_delay, c.synack[0][1].ts - c.syn[0][1].ts)
+    lost, early, took = c.syn_story()
+    if lost:
+        res.retransmits += [i for i, _ in c.syn[1:lost + 1]]
+        res.data_packets += lost
+        res.syn_resent += lost
+        res.connect_delay = max(res.connect_delay, took)
 
     rtt = c.rtt()
     if started and len(c.syn) == 1 and c.synack and rtt is not None and rtt >= HIGH_RTT_S:
@@ -342,13 +389,19 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
             why=[f"연결 요청부터 수락까지 {rtt * 1000:.0f} ms 걸렸습니다."],
             evidence=[(c.syn[0][0], "연결 요청"), (c.synack[0][0], "연결 수락")], seconds=rtt)
 
-    if len(c.syn) > 1 and c.synack:
-        took = c.synack[0][1].ts - c.syn[0][1].ts
+    elif early and c.path_rtt >= HIGH_RTT_S:
+        add("high_latency", None, "likely", "network",
+            why=[f"네트워크 왕복이 {c.path_rtt * 1000:.0f} ms 입니다.",
+                 f"다시 보낸 연결 요청(SYN) {early}개는 사라진 것이 아닙니다. 답이 돌아오기 전에 재전송 타이머가 먼저 울려 다시 보낸 것입니다."],
+            evidence=[(c.syn[0][0], "연결 요청")] + [(i, "답이 오기 전에 다시 보낸 요청") for i, _ in c.syn[1:4]]
+            + [(c.synack[0][0], "연결 수락")], seconds=c.path_rtt)
+
+    if lost:
         if took >= SLOW_CONNECT_S:
             add("slow_connect", "tcp", "likely",
-                why=[f"연결 요청(SYN) {len(c.syn) - 1}개에 답이 없어 다시 보냈고, 첫 요청부터 {took:.1f}초 만에 수락됐습니다."],
+                why=[f"연결 요청(SYN) {lost}개에 답이 없어 다시 보냈고, 첫 요청부터 {took:.1f}초 만에 수락됐습니다."],
                 evidence=[(c.syn[0][0], "첫 연결 요청")] + [(i, "다시 보낸 요청") for i, _ in c.syn[1:4]]
-                + [(c.synack[0][0], "연결 수락")], seconds=took, lost=len(c.syn) - 1)
+                + [(c.synack[0][0], "연결 수락")], seconds=took, lost=lost)
 
     tls = _TlsView(c)
     end_ts, closer = c.close()
@@ -598,7 +651,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
             if wait >= SLOW_RESPONSE_S and is_request(pending[1]) and pending[1].seq not in c.rtx["c"] \
                     and p.seq not in c.rtx["s"]:
                 got = c.acked_at(pending[1], i)
-                known = rtt if len(c.syn) == 1 and c.synack or rtt is None or rtt < wait * 0.8 else None
+                known = rtt if c.sure_rtt or rtt is None or rtt < wait * 0.8 else None
                 served = server_time(wait, got, known)
                 if served is not None:
                     waits.add(served, wait, pending[1].ts, known, request, payload(p), payload_len(p), (pending[0], i))
@@ -663,8 +716,8 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 why=[f"요청을 보낸 뒤 {wait:.0f}초 동안 답이 없습니다.",
                      "요청이 도착했다는 확인(ACK)은 왔습니다." if acked else "요청이 도착했다는 확인(ACK)도 없습니다."]
                 + (["기다리던 클라이언트가 먼저 연결을 끊었습니다."] if closer == "c" else [])
-                + (["새 소식이 생길 때까지 답을 늦추는 통신일 수 있습니다."] if holding else []),
-                evidence=ask, seconds=wait)
+                + ([MAYBE_HELD] if holding else []),
+                evidence=ask, seconds=wait, waits=waits, path=http_path(request))
         else:
             stages["response"] = "unknown"
         return
@@ -689,6 +742,7 @@ _ABORTED = ("데이터를 보낸 직후 닫는 인사(FIN) 없이 바로 끊었�
             "다 보낸 뒤 급히 닫은 것인지 보내다 끊긴 것인지는 알 수 없습니다.")
 
 
+MAYBE_HELD = "새 소식이 생길 때까지 답을 늦추는 통신일 수 있습니다."
 HINT = "주소에 기다리는 통신에서 쓰는 이름이나 값이 있지만, 답의 모양과 걸린 시간이 그렇지 않아 느린 답으로 봅니다."
 
 
@@ -704,7 +758,8 @@ def slow_reply(waits: Waits, port: int):
         why.append("요청을 받았다는 확인(ACK)이 온 뒤부터 잰 시간입니다. 네트워크 왕복은 잴 수 없었습니다.")
     else:
         why.append(f"같은 연결의 네트워크 왕복은 {rtt * 1000:.0f} ms 이고, 요청을 다시 보낸 흔적이 없습니다.")
-    info = {"seconds": served, "rtt": rtt, "held": bool(held), "db": db, "hint": hint}
+    path = next((p for p, a in waits.asked.items() if a.worst is item), None)
+    info = {"seconds": served, "rtt": rtt, "held": bool(held), "db": db, "hint": hint, "waits": waits, "path": path}
     if held:
         return "inconclusive", "unknown", why + [held], (i, j, asked), info
     if db:
@@ -834,7 +889,8 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
         add("no_reply", "response", "inconclusive" if holding else "likely", "unknown" if holding else "server",
             [f"요청을 다 보낸 뒤 {waited[0]:.0f}초 동안 답이 없습니다.", "보낸 데이터가 도착했다는 확인(ACK)은 왔습니다."]
             + (["기다리던 클라이언트가 먼저 연결을 끝냈습니다."] if me.fin else [])
-            + (["새 소식이 생길 때까지 답을 늦추는 통신일 수 있습니다."] if holding else []), waited[1], seconds=waited[0])
+            + ([MAYBE_HELD] if holding else []), waited[1],
+            seconds=waited[0], waits=s.waits, path=http_path(s.request))
         return True
 
     if t.last_data is None:

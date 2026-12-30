@@ -6,20 +6,20 @@ from test_diagnosis import D, GET, OK200, SYN, C, Cap, Conn, S, dns, only, run, 
 NAME = "www.example.com"
 
 
-def lookup(cap, asks, reply_at, t=0.0, same_id=True, server=D, name=NAME, extra=()):
+def lookup(cap, asks, reply_at, t=0.0, same_id=True, server=D, name=NAME, extra=(), sp=40000):
     """asks 시각마다 묻고 마지막 질의의 답이 reply_at 에 온다. extra: 더 온 답."""
     for i, a in enumerate(asks):
         k = 0 if same_id else i
-        cap.udp(t + a, C, 40000 + k, server, 53, dns(7 + k, name))
+        cap.udp(t + a, C, sp + k, server, 53, dns(7 + k, name))
     k = 0 if same_id else len(asks) - 1
     for r in (reply_at, *extra):
-        cap.udp(t + r, server, 53, C, 40000 + k, dns(7 + k, name, 0, S))
+        cap.udp(t + r, server, 53, C, sp + k, dns(7 + k, name, 0, S))
 
 
 class TestLostDns:
     @pytest.mark.parametrize("same_id", [True, False])
     @pytest.mark.parametrize("rtt", [.001, .03, .2])
-    @pytest.mark.parametrize("asks,n", [([0, 1], 1), ([0, 5], 1), ([0, 1, 3], 2), ([0, 1, 2, 4, 8], 4)])
+    @pytest.mark.parametrize("asks,n", [([0, 5], 1), ([0, 1, 3], 2), ([0, 1, 2, 4, 8], 4)])
     def test_says_what_was_lost_and_how_long(self, run, same_id, rtt, asks, n):  # noqa: F811
         cap = Cap(); lookup(cap, asks, asks[-1] + rtt, same_id=same_id); web(cap, 20)
         f = only(run(cap))
@@ -33,6 +33,44 @@ class TestLostDns:
         cap = Cap(); lookup(cap, asks, reply, extra=extra); web(cap, 20)
         f = only(run(cap))
         assert f["kind"] == "dns_slow" and "느립니다" in f["title"] and "사라" not in f["title"]
+
+    def lookups(self, cap, total, lost, retry, same_id=True, server2=None):
+        """질의 total 개 중 처음 lost 개만 retry 초 뒤에 다시 물어 답을 받는다."""
+        for i in range(total):
+            t, n, sp = i * 12.0, f"h{i}.example.com", 20000 + i * 2
+            if i < lost and server2:
+                cap.udp(t, C, sp, D, 53, dns(7, n)); lookup(cap, [0], .02, t=t + retry, server=server2, name=n, sp=sp)
+            elif i < lost:
+                lookup(cap, [0, retry], retry + .02, t=t, name=n, same_id=same_id, sp=sp)
+            else:
+                lookup(cap, [0], .02, t=t, name=n, sp=sp)
+
+    @pytest.mark.parametrize("kind", ["same_id", "new_id", "other_server"])
+    @pytest.mark.parametrize("total,lost,retry,said", [
+        (100, 1, 1, False), (300, 2, 1, False), (300, 5, 2, False), (40, 2, 1, False),      # 적고 짧다
+        (300, 12, 1, True), (20, 4, 1, True), (4, 3, 1, True),                             # 비율이 높다
+        (300, 1, 5, True)])                                                                 # 3초 넘게 늦었다
+    def test_delay_and_rate_decide(self, run, total, lost, retry, said, kind):  # noqa: F811
+        cap = Cap(); self.lookups(cap, total, lost, retry, kind == "same_id", "198.51.100.54" if kind == "other_server" else None)
+        web(cap, total * 12 + 20); out = run(cap)
+        if not said:
+            assert out["status"] == "no_problem_found", [f["title"] for f in out["findings"]]
+            return
+        f = only(out)
+        assert out["status"] == ("inconclusive" if kind == "other_server" else "problem")
+        assert any(f"답을 받지 못한 것은 {lost}개" in w and "%" in w for w in f["why"]) and f"{retry}.0초" in str(f["title"] + str(f["why"]))
+
+    @pytest.mark.parametrize("total", [99, 100, 101, 150])
+    @pytest.mark.parametrize("first", [0, 1])
+    def test_one_long_dns_flow(self, run, total, first):  # noqa: F811
+        """한 포트로 계속 물으면 앞 200개 패킷만 저장된다. 저장이 끝난 자리의 질의를 답이 없다고 하지 않는다."""
+        cap = Cap()
+        if first:
+            cap.udp(-1, D, 53, C, 40000, dns(9999, NAME, 0, S))
+        for i in range(total):
+            lookup(cap, [0], .02, t=i * 2.0, name=f"h{i}.example.com")
+        web(cap, 900)
+        assert not run(cap)["findings"]
 
     def test_duplicate_capture_is_not_a_retry(self, run):  # noqa: F811
         cap = Cap()
@@ -105,3 +143,70 @@ class TestLostSyn:
         c.close(t)
         f = only(run(cap))
         assert f["kind"] == "packet_loss" and any("SYN" in w and "1.0초" in w for w in f["why"])
+
+
+class TestLongRoundTrip:
+    """왕복이 첫 재전송 타이머(1초)보다 길면 SYN 이 사라지지 않아도 다시 보낸다. 원인은 긴 왕복이다."""
+
+    def talk(self, cap, rtt, sp=50000, t=0.0, at="client", answers=True, data=3, server_wait=0.0):
+        """at: 캡처한 곳. answers: 서버가 다시 온 SYN 에도 답하는가."""
+        ahead = rtt if at == "client" else .0005
+        back = .0002 if at == "client" else rtt
+        syns = [a for a in (0, 1, 3) if a < rtt]
+        for a in syns:
+            cap.tcp(t + a, C, sp, S, 80, SYN, 1000)
+        for a in syns if answers else syns[:1]:
+            cap.tcp(t + a + ahead, S, 80, C, sp, SYN | 16, 5000, 1001, ttl=60)
+        c = Conn(cap, t, sp, 80, handshake=False)
+        u = t + ahead + back
+        cap.tcp(u, C, sp, S, 80, 16, 1001, 5001)
+        for _ in range(data):
+            c.c(u + .001, GET, ack=False); u += .001 + ahead + server_wait
+            cap.tcp(u, S, 80, C, sp, 24, c.ss, c.cs, OK200, ttl=60); c.ss += len(OK200); u += back
+            cap.tcp(u, C, sp, S, 80, 16, c.cs, c.ss)
+        c.close(u + .1)
+        return cap
+
+    @pytest.mark.parametrize("answers", [True, False])
+    @pytest.mark.parametrize("at", ["client", "server"])
+    @pytest.mark.parametrize("rtt", [1.05, 1.3, 1.9, 2.6, 3.4])
+    @pytest.mark.parametrize("n", [1, 5])
+    def test_the_cause_is_the_round_trip(self, run, rtt, at, answers, n):  # noqa: F811
+        cap = Cap()
+        for i in range(n):
+            self.talk(cap, rtt, 50000 + i, i * 60, at, answers)
+        f = only(run(cap))
+        assert (f["kind"], f["side"], f["affected_sessions"]) == ("high_latency", "network", n), f["title"]
+        assert f"{rtt * 1000:.0f}"[:2] in f["title"] and any("사라진 것이 아닙니다" in w for w in f["why"])
+        assert "받지 못해" not in str(f)
+
+    @pytest.mark.parametrize("rtt", [.02, .3, .7])
+    def test_really_lost_on_a_shorter_path(self, run, rtt):  # noqa: F811
+        cap = Cap()
+        for i in range(4):
+            late_syn(cap, i * 20, [1, 3], 50000 + i, rtt, more=2)
+        assert {f["kind"] for f in run(cap)["findings"]} == {"slow_connect"}
+
+    def test_really_lost_on_a_long_path(self, run):  # noqa: F811
+        """왕복 1.3초에서 앞의 SYN 두 개가 정말 사라지면 3초 뒤 SYN 의 답이다."""
+        cap = Cap()
+        for a in (0, 1, 3):
+            cap.tcp(a, C, 50000, S, 80, SYN, 1000)
+        cap.tcp(4.3, S, 80, C, 50000, SYN | 16, 5000, 1001, ttl=60)
+        c = Conn(cap, dp=80, handshake=False); cap.tcp(4.3002, C, 50000, S, 80, 16, 1001, 5001)
+        c.c(4.31, GET, ack=False); c.s(5.61, OK200); c.close(6)
+        f = [f for f in run(cap)["findings"] if f["kind"] == "slow_connect"]
+        assert f and "SYN) 2개" in f[0]["title"] and "4.3초" in f[0]["title"]
+
+    def test_lost_acceptance_seen_at_the_server(self, run):  # noqa: F811
+        """서버 쪽 캡처에서 수락(SYN-ACK)이 돌아가다 사라진 것은 긴 왕복이 아니다."""
+        cap = Cap()
+        for a in (0, 1, 3):
+            cap.tcp(a, C, 50000, S, 80, SYN, 1000); cap.tcp(a + .0005, S, 80, C, 50000, SYN | 16, 5000, 1001, ttl=60)
+        cap.tcp(3.03, C, 50000, S, 80, 16, 1001, 5001)
+        c = Conn(cap, dp=80, handshake=False); t = 3.04
+        for _ in range(3):
+            c.c(t, GET, ack=False); c.s(t + .001, OK200, ack=False); c.c(t + .031, flags=16); t += .04
+        c.close(t)
+        f = only(run(cap))
+        assert f["kind"] == "slow_connect" and "3.0초" in f["title"]

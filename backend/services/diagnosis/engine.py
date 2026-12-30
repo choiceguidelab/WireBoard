@@ -19,20 +19,17 @@ from services.attack_detector.portscan_detector import PortScanDetector
 from services.diagnosis import wording
 from services.diagnosis.dns_rules import analyze_dns
 from services.diagnosis.model import (
-    MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, payload,
+    MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, is_lossy, payload,
 )
-from services.diagnosis.tcp_rules import HINT, analyze_tcp
+from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
 from services.parser.har_parser import plain_ip
-from services.parser.reply_time import Waits, http_path
+from services.parser.reply_time import HELD_SHAPE, Waits, http_path, proven_paths
 
 logger = logging.getLogger(__name__)
 
 MAX_FINDINGS = 50
 _FOLD_PORTS = 20        # 한 서버의 이만큼 많은 포트에서 실패하면 하나로 묶는다 (PortScanDetector 기준과 같음)
 _FOLD_HOSTS = 5         # 한 클라이언트가 이만큼 많은 서버에서 답을 못 받으면 공통 원인으로 묶는다
-# (다시 보낸 수, 비율) 둘 중 하나를 넘으면 손실로 본다. 짧은 통신은 한두 개로도 비율이 뛰므로 높게,
-# 여러 번 쌓인 긴 통신은 2% 만 되어도 TCP 속도가 크게 떨어지므로 낮게 잡는다.
-_LOSS_RULES = ((3, 0.05), (10, 0.02))
 _UDP_REQUEST_PORTS = {123, 161, 500, 1812, 1813}   # 답이 와야 정상인 UDP 서비스
 _CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
 
@@ -85,6 +82,7 @@ def diagnose(capture) -> dict:
         ping_obs, ping_ok = _ping(with_packets, packet_map)
         observations += ping_obs
         observations += _loss(flows, observations)
+        _join_waits(observations)
 
     ok_targets: dict[tuple, int] = defaultdict(int)
     ok_clients: set[str] = set()
@@ -277,6 +275,25 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
     return out, answered
 
 
+def _join_waits(observations: list[Obs]) -> None:
+    """요청마다 연결을 새로 맺는 롱 폴링: 다른 연결에서 확인한 근거로 이 연결의 늦은 답도 다시 본다."""
+    slow = [o for o in observations if o.kind in ("slow_response", "no_reply") and "waits" in o.info]
+
+    def where(o: Obs) -> tuple:
+        return o.target.server, o.target.dport
+
+    proven = proven_paths([(o.target.client, where(o), o.info["waits"]) for o in slow])
+    for o in slow:
+        if o.confidence != "likely" or (where(o), o.info.get("path")) not in proven:
+            continue
+        o.confidence, o.side = "inconclusive", "unknown"
+        if o.kind == "slow_response":
+            o.info["held"] = True
+            o.why = [w for w in o.why if w != HINT] + [HELD_SHAPE]
+        else:
+            o.why.append(MAYBE_HELD)
+
+
 def _har_ms(s, name: str) -> float | None:
     v = ((s.meta or {}).get("timings") or {}).get(name)
     return float(v) if isinstance(v, (int, float)) and v >= 0 else None
@@ -360,8 +377,9 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
             same = waits[(meta.get("hostname"), http_path(request))]
             _, held, _ = same.judge()
             shape = Waits.kind(seconds - (base or 0) / 1000, request, reply, _har_size(s))
-            if shape == "held" or shape in ("named", "limited") and same.repeated:
-                held = Waits().judge()[1]
+            mine = same.asked.get(http_path(request))
+            if shape == "held" or shape in ("reached", "named", "limited", "big") and mine and mine.proven:
+                held = HELD_SHAPE
             elif same.worst is None:
                 held = ""
             hint = shape != "plain"
@@ -374,10 +392,6 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
                 add("slow_response", "likely", "server",
                     text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 입니다." + (f" {HINT}" if hint else ""), ev, hint=hint, seconds=seconds, fastest=base)
     return r
-
-
-def _is_lossy(resent: int, total: int) -> bool:
-    return any(resent >= n and resent / total > rate for n, rate in _LOSS_RULES)
 
 
 def _loss(flows, observations) -> list[Obs]:
@@ -394,13 +408,13 @@ def _loss(flows, observations) -> list[Obs]:
         tail = sum(r.tail_resent for _, r in items)
         resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
-        if not _is_lossy(resent, total):
+        if not is_lossy(resent, total):
             continue
         syn = sum(r.syn_resent for _, r in items)
         late = [(sid, r) for sid, r in items if r.syn_resent]
         worst = max((r.connect_delay for _, r in late), default=0.0)
         syn_text = f"연결 요청(SYN) {syn}개가 답을 받지 못해 다시 보냈고, 그 때문에 연결 {len(late)}개가 늦어졌습니다. 가장 늦은 것은 {worst:.1f}초입니다."
-        if not _is_lossy(resent - syn, total - syn):
+        if not is_lossy(resent - syn, total - syn):
             # 비율을 넘긴 것은 SYN 이다. 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
             for sid, r in late:
                 if sid not in slow_connects:
