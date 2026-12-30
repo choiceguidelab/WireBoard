@@ -12,6 +12,7 @@ from services.diagnosis.model import (
     BIG_SEGMENT, HIGH_RTT_S, SLOW_RESPONSE_S, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
+from services.parser.flow_tail import FlowTail
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -68,7 +69,10 @@ class _Conn:
     """연결 하나를 한 번 훑어 모은 사실."""
 
     def __init__(self, items, client_dir: str, capture_end: float):
+        items, self.after_rst, ignored = _cut_at_server_rst(items, client_dir)
         self.items, self.capture_end = items, capture_end
+        counter = FlowTail([])
+        self.client_dir = client_dir
         self.syn: list = []
         self.synack: list = []
         self.client_ack = None          # SYN-ACK 뒤 클라이언트의 첫 패킷
@@ -77,7 +81,6 @@ class _Conn:
         self.data: list = []            # (순번, 패킷, 방향) 새 데이터만
         self.rtx: dict = {"c": {}, "s": {}}      # 방향 -> 순번(seq) -> [(idx, p)]
         self.loss: list[int] = []
-        self.data_count = 0
         self.top = {"c": None, "s": None}        # 지금까지 본 데이터의 끝
         self.acked = {"c": None, "s": None}      # 상대가 확인해 준 위치
         self.first_ack = {"c": None, "s": None}
@@ -87,15 +90,16 @@ class _Conn:
         self.zero_done: list = []       # (방향, 시작 idx, 시작 ts, 끝 ts)
         self.gap = {"c": None, "s": None}        # 빠진 자리 (시작 seq, 다음 패킷 idx)
         starts = {"c": {}, "s": {}}
-        top_ts = {"c": 0.0, "s": 0.0}
         win_seen = {d: any(p.window for _, p in items if self._d(p, client_dir) == d) for d in "cs"}
 
         for i, p in items:
             d = self._d(p, client_dir)
             o = "s" if d == "c" else "c"
             self.seen[d] = True
+            if counter.add(p):
+                self.loss.append(i)
             if has(p, "RST"):
-                if self.rst is None:
+                if self.rst is None and not (ignored and d == "s"):
                     self.rst = (i, p, d)
                 continue
             if d == "s":
@@ -105,6 +109,7 @@ class _Conn:
                 self.top[d] = (p.seq + 1) & _M32
                 if has(p, "ACK"):
                     self.acked[o] = p.ack
+                    self.rst = None     # 거부당한 뒤 다시 시도해 연결됨
                 continue
             if d == "c" and has(p, "ACK") and self.client_ack is None:
                 self.client_ack = (i, p)
@@ -132,14 +137,11 @@ class _Conn:
                 probe = top is not None and n <= 1 and p.seq in ((top - 1) & _M32, top) \
                     and (p.seq != top or self.zero[o] is not None)
                 if not probe:
-                    self.data_count += 1
                     if top is not None and _gt(top, p.seq):
-                        # 이미 지나간 자리: 본 적 있으면 재전송, 처음이면 늦게 온 것
+                        # 이미 지나간 자리: 본 적 있으면 재전송, 처음이면 빈자리를 채운 것
                         seen_before = any(q.seq == p.seq for _, q, dd in self.data[-60:] if dd == d) \
                             or p.seq in self.rtx[d]
-                        late = p.ts - top_ts[d] >= 0.02
-                        if (seen_before or late) and self.zero[o] is None:
-                            self.loss.append(i)
+                        if (seen_before or self.loss[-1:] == [i]) and self.zero[o] is None:
                             self.rtx[d].setdefault(p.seq, []).append((i, p))
                         if not seen_before:
                             self.data.append((i, p, d))
@@ -151,13 +153,16 @@ class _Conn:
                         self.data.append((i, p, d))
                         starts[d][end] = p.ts
                     if top is None or _gt(end, top):
-                        self.top[d], top_ts[d] = end, p.ts
+                        self.top[d] = end
             if has(p, "FIN"):
                 if d == "c":
                     self.fin_c = self.fin_c or (i, p)
                 else:
                     self.fin_s = self.fin_s or (i, p)
 
+        self.data_count = counter.data
+        if self.after_rst:
+            self.ttl_s.add(self.after_rst[1].ttl)
         self.last_ts = items[-1][1].ts
         for d in "cs":
             if self.zero[d] is not None:
@@ -166,6 +171,10 @@ class _Conn:
     @staticmethod
     def _d(p, client_dir):
         return "c" if p.direction == client_dir else "s"
+
+    def earlier(self, idx: int):
+        """idx 앞의 (순번, 패킷, 방향). RST 는 뺀다."""
+        return [(i, p, self._d(p, self.client_dir)) for i, p in self.items if i < idx and not has(p, "RST")]
 
     def unseen(self, d: str) -> bool:
         """상대가 확인해 준 데이터가 캡처에 없다 = 캡처가 놓쳤다."""
@@ -196,20 +205,46 @@ class _Conn:
         return min(ends) if ends else (self.capture_end, None)
 
 
+def _cut_at_server_rst(items, client_dir):
+    """(RST 까지의 패킷, 그 뒤에 온 첫 서버 패킷, 클라이언트가 RST 를 무시했는지).
+
+    연결을 끊은 쪽은 더 보내지 않는다. 서버 주소의 RST 뒤에 서버 패킷이 또 오면 RST 는 중간 장비가
+    끼워 넣은 것일 수 있으므로, 그 뒤의 답을 '서버가 답했다'고 읽지 않도록 여기서 끊는다.
+    """
+    k = next((n for n, (_, p) in enumerate(items) if has(p, "RST") and p.direction != client_dir), None)
+    if k is None:
+        return items, None, False
+    later = items[k + 1:]
+    n = next((n for n, (_, p) in enumerate(later) if p.direction != client_dir and not has(p, "RST")), None)
+    if n is None or any(has(p, "SYN") and p.direction == client_dir for _, p in later):
+        return items, None, False       # 더 온 것이 없거나, 클라이언트가 새로 시도함
+    if any(p.direction == client_dir and not has(p, "RST") for _, p in later[n + 1:]):
+        return items, None, True        # 클라이언트가 RST 를 무시하고 통신을 이어 감
+    return items[:k + 1], later[n], False
+
+
+def _rst_evidence(c, note: str) -> list[tuple[int, str]]:
+    return [(c.rst[0], note)] + ([(c.after_rst[0], "RST 뒤에 도착한 서버 패킷")] if c.after_rst else [])
+
+
 def _rst_side(conn: _Conn, server_ttls: set[int]) -> tuple[str, str, bool]:
     """서버 주소로 온 RST 를 서버가 보냈는지 TTL 로 가늠한다. (쪽, 설명, TTL 로 확인했는지)"""
     ttl = conn.rst[1].ttl
     known = {t for t in (conn.ttl_s or server_ttls) if t}
     if not ttl or not known:
         return "server", "RST 가 서버 주소에서 왔습니다. 비교할 다른 서버 패킷이 없어 실제로 누가 보냈는지는 확인하지 못했습니다.", False
+    late = " RST 뒤에 서버의 패킷이 또 도착했습니다. 끊은 쪽은 더 보내지 않으므로 서버가 끊었다고 보기 어렵습니다." \
+        if conn.after_rst else ""
     if min(abs(ttl - k) for k in known) <= 2:
+        if late:
+            return "unknown", f"RST 의 TTL({ttl})은 서버의 다른 패킷과 같지만,{late}", False
         return "server", f"RST 의 TTL({ttl})이 같은 서버의 다른 패킷과 같아 서버가 보낸 것으로 보입니다.", True
     return "network", (f"RST 의 TTL({ttl})이 같은 서버의 다른 패킷({', '.join(map(str, sorted(known)))})과 "
-                       "달라 중간 장비가 보낸 것으로 보입니다."), False
+                       f"달라 중간 장비가 보낸 것으로 보입니다.{late}"), False
 
 
 def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[str, set[int]]) -> FlowResult:
-    res = FlowResult(truncated=session.packet_count > len(packets))
+    res = FlowResult(truncated=session.packet_count > len(packets), last_index=len(packets) - 1)
     pkts, res.duplicates = drop_duplicates(packets)
     if not pkts:
         return res
@@ -224,6 +259,10 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
         res.target = target
         conn = _Conn(items, client_dir, end)
         _judge(conn, res, target, session, res.truncated and last, server_ttls.get(sip, set()))
+    tail = next((p.flow_tail for p in reversed(packets) if p.flow_tail), None) if res.truncated else None
+    if tail and res.connected:
+        res.data_packets += tail[0]
+        res.tail_resent = tail[1]
     return res
 
 
@@ -356,7 +395,7 @@ def _judge_no_synack(c: _Conn, res: FlowResult, add, server_ttls) -> None:
         side, note, sure = _rst_side(c, server_ttls)
         add("tcp_refused", "tcp", "confirmed" if sure else "likely", side,
             why=["연결 요청에 바로 RST(거부)가 돌아왔습니다.", note],
-            evidence=[(i0, "연결 요청"), (c.rst[0], "거부 응답")])
+            evidence=[(i0, "연결 요청")] + _rst_evidence(c, "거부 응답"))
         return
     ev = [(i0, "연결 요청")] + [(i, "답이 없어 다시 보낸 요청") for i, _ in resent[:4]]
     waited = c.capture_end - c.syn[-1][1].ts
@@ -413,10 +452,15 @@ def _judge_tls(c, tls, add, stages, truncated, server_ttls, end_ts, closer) -> b
         i, d, code, _ = tls.alert
         name = ALERT_NAMES.get(code, f"alert_{code}")
         who = "클라이언트" if d == "c" else "서버"
-        # 만료·폐기는 서버 인증서의 문제. 나머지는 양쪽 설정이 안 맞은 것이라 한쪽을 지목하지 않는다.
-        side = "server" if (d == "c" and code in (44, 45)) or (d == "s" and code == 80) else "unknown"
+        # side 는 거절을 보낸 쪽이다. 고칠 쪽이라는 뜻이 아니다. 앞서 온 같은 쪽 패킷과 TTL 이 같을 때만 적는다.
+        ttl = next(p.ttl for k, p in c.items if k == i)
+        before = {p.ttl for k, p, dd in c.earlier(i) if dd == d and p.ttl}
+        same = bool(ttl and before) and min(abs(ttl - b) for b in before) <= 2
+        side = ("client" if d == "c" else "server") if same else "unknown"
         add("tls_alert", "tls", "confirmed", side,
-            why=[f"{who}가 TLS 오류 알림 {name}({code})을 보내고 협상을 중단했습니다."],
+            why=[f"{who} 주소에서 TLS 오류 알림 {name}({code})을 보내고 협상을 중단했습니다.",
+                 f"알림의 TTL 이 {who}의 앞선 패킷과 같습니다." if same else
+                 f"알림의 TTL 이 {who}의 앞선 패킷과 다르거나 비교할 패킷이 없어, 실제로 누가 보냈는지는 확인하지 못했습니다."],
             evidence=[hello_ev, (i, f"TLS 오류 알림: {name}")], alert=name, alert_from=d)
         return True
     if tls.other_reply is not None:
@@ -434,7 +478,7 @@ def _judge_tls(c, tls, add, stages, truncated, server_ttls, end_ts, closer) -> b
             side, note, _ = _rst_side(c, server_ttls)
             add("tls_reset", "tls", "likely", side,
                 why=["TLS 시작 요청 직후 연결이 강제로 끊겼습니다(RST).", note],
-                evidence=[hello_ev, (c.rst[0], "강제 종료")])
+                evidence=[hello_ev] + _rst_evidence(c, "강제 종료"))
             return True
         if closer == "s":
             add("tls_closed", "tls", "likely", "server",
@@ -564,7 +608,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 why.append(f"그 요청 전 {idle:.0f}초 동안 통신이 없었습니다. 유휴 시간이 지나 세션이 정리됐을 수 있습니다.")
                 side = "unknown" if side == "server" else side
             add("reset_on_request", "response", "likely", side, why=why,
-                evidence=ask + [(c.rst[0], "강제 종료")], idle=idle)
+                evidence=ask + _rst_evidence(c, "강제 종료"), idle=idle)
         elif closer == "s" and (first or http):
             add("closed_without_reply", "response", "likely" if http else "inconclusive", "server",
                 why=["서버가 요청에 답하지 않고 연결을 닫았습니다."],
@@ -591,7 +635,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
             side, note, _ = _rst_side(c, server_ttls) if by_server else ("client", "RST 를 클라이언트가 보냈습니다.", True)
             add("reset_mid_transfer", "teardown", "likely" if by_server else "inconclusive", side,
                 why=["서버가 데이터를 보내던 중에 연결이 강제로 끊겼습니다(RST).", note],
-                evidence=[(i, "마지막 데이터"), (c.rst[0], "강제 종료")], by="s" if by_server else "c")
+                evidence=[(i, "마지막 데이터")] + _rst_evidence(c, "강제 종료"), by="s" if by_server else "c")
 
 
 def _pos(c: _Conn, idx: int) -> int:

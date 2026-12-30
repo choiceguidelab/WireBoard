@@ -17,7 +17,9 @@ from services.attack_detector.exfiltration_detector import ExfiltrationDetector
 from services.attack_detector.portscan_detector import PortScanDetector
 from services.diagnosis import wording
 from services.diagnosis.dns_rules import analyze_dns
-from services.diagnosis.model import MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, payload
+from services.diagnosis.model import (
+    MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, payload,
+)
 from services.diagnosis.tcp_rules import analyze_tcp
 
 logger = logging.getLogger(__name__)
@@ -25,7 +27,9 @@ logger = logging.getLogger(__name__)
 MAX_FINDINGS = 50
 _FOLD_PORTS = 20        # 한 서버의 이만큼 많은 포트에서 실패하면 하나로 묶는다 (PortScanDetector 기준과 같음)
 _FOLD_HOSTS = 5         # 한 클라이언트가 이만큼 많은 서버에서 답을 못 받으면 공통 원인으로 묶는다
-_LOSS_MIN, _LOSS_RATE = 3, 0.05
+# (다시 보낸 수, 비율) 둘 중 하나를 넘으면 손실로 본다. 짧은 통신은 한두 개로도 비율이 뛰므로 높게,
+# 여러 번 쌓인 긴 통신은 2% 만 되어도 TCP 속도가 크게 떨어지므로 낮게 잡는다.
+_LOSS_RULES = ((3, 0.05), (10, 0.02))
 _UDP_REQUEST_PORTS = {123, 161, 500, 1812, 1813}   # 답이 와야 정상인 UDP 서비스
 _CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
 
@@ -45,7 +49,7 @@ def diagnose(capture) -> dict:
     flows: dict[str, FlowResult] = {}
     observations: list[Obs] = []
     resolved: set = set()
-    udp_silent = 0
+    udp_silent = ping_ok = 0
 
     if capture.source_type == "har":
         for s in sessions:
@@ -73,7 +77,8 @@ def diagnose(capture) -> dict:
             if r is not None:
                 flows[s.session_id] = r
                 observations += r.observations
-        observations += _ping(with_packets, packet_map)
+        ping_obs, ping_ok = _ping(with_packets, packet_map)
+        observations += ping_obs
         observations += _loss(flows, observations)
 
     ok_targets: dict[tuple, int] = defaultdict(int)
@@ -101,12 +106,16 @@ def diagnose(capture) -> dict:
 
     if any(f["confidence"] != "inconclusive" for f in findings):
         status = "problem"
-    elif findings or judged == 0 or unjudged > judged:
+    elif findings or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
         status = "inconclusive"
     else:
         status = "no_problem_found"
 
     limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture)
+    if judged == 0 and not ping_ok:
+        limits.append("판단할 만큼 양쪽이 다 보이는 통신이 없습니다.")
+    elif judged == 0:
+        limits.append("핑만 답을 받은 것을 확인했습니다. 서비스 접속이 되는지는 이 캡처로 알 수 없습니다.")
     if edge:
         limits.append(f"요청 {edge}개는 보낸 직후 캡처가 끝나 답이 있었는지 알 수 없습니다.")
     findings += security
@@ -235,19 +244,30 @@ def _analyze_udp(s, pkts, capture_end, icmp, dns_ok, dns_unknown) -> FlowResult 
     return None
 
 
-def _ping(sessions, packet_map) -> list[Obs]:
-    out = []
+def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
+    """(답이 빠진 핑, 모두 답을 받은 핑 세션 수). 요청과 답은 같은 내용(번호 포함)으로 짝짓는다."""
+    out, answered = [], 0
     for s in sessions:
-        ask, reply = ("8/0", "0/0") if s.protocol == "ICMP" else ("128/0", "129/0")
         if s.protocol not in ("ICMP", "ICMP6"):
             continue
-        flags = [p.flags for p in packet_map[s.session_id]]
-        if flags.count(ask) >= 3 and reply not in flags:
+        ask, reply = ("8/0", "0/0") if s.protocol == "ICMP" else ("128/0", "129/0")
+        pkts, _ = drop_duplicates(packet_map[s.session_id])
+        asks = [(i, p) for i, p in pkts if p.flags == ask]
+        replies = [p for _, p in pkts if p.flags == reply]
+        if not asks:
+            continue
+        got = {p.payload_hex for p in replies}
+        missing = [i for i, p in asks if p.payload_hex not in got]
+        n = max(len(missing), len(asks) - len(replies))
+        if n == 0:
+            # 저장 상한을 넘긴 핑은 뒷부분의 답을 확인하지 못했다
+            answered += s.packet_count <= len(packet_map[s.session_id])
+        elif n >= 3:
             t = Target(s.src_ip, 0, s.dst_ip, 0, s.protocol)
             out.append(Obs("ping_no_reply", t, s.session_id, "inconclusive", "unknown", None,
-                           [f"핑을 {flags.count(ask)}번 보냈지만 답이 없습니다."],
-                           [(i, "답이 없는 핑") for i, f in enumerate(flags) if f == ask][:3], ts=s.start_ts))
-    return out
+                           [f"핑 {len(asks)}번 중 {n}번 답이 없습니다."],
+                           [(i, "답이 없는 핑") for i in (missing or [asks[-1][0]])[:3]], ts=s.start_ts))
+    return out, answered
 
 
 def _analyze_har(s) -> FlowResult:
@@ -298,16 +318,19 @@ def _loss(flows, observations) -> list[Obs]:
             pairs[(r.target.client, r.target.server)].append((sid, r))
     out = []
     for items in pairs.values():
-        resent = sum(len(r.retransmits) for _, r in items)
+        tail = sum(r.tail_resent for _, r in items)
+        resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
-        if resent < _LOSS_MIN or resent / total <= _LOSS_RATE:
+        if not any(resent >= n and resent / total > rate for n, rate in _LOSS_RULES):
             continue
         for sid, r in items:
-            if r.retransmits:
+            if r.retransmits or r.tail_resent:
+                stored = [(i, "다시 보낸 패킷") for i in sorted(r.retransmits)[:3]]
                 out.append(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
-                    [f"데이터 패킷 {total}개 중 {resent}개({resent / total:.0%})가 다시 보낸 것입니다."],
-                    [(i, "다시 보낸 패킷") for i in sorted(r.retransmits)[:3]],
+                    [f"데이터 패킷 {total}개 중 {resent}개({resent / total:.1%})가 다시 보낸 것입니다."]
+                    + ([f"그중 {tail}개는 저장되지 않은 뒷부분에서 센 것이라 패킷을 열어 볼 수 없습니다."] if tail else []),
+                    stored or [(r.last_index, "저장된 마지막 패킷. 다시 보낸 패킷은 이 뒤에 있음")],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total}, 0.0))
     return out
 
@@ -492,7 +515,7 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> 
     if n := count(lambda r: r.one_way):
         out.append(f"TCP 연결 {n}개는 한쪽 방향만 보입니다. 반대쪽 패킷이 다른 경로로 갔거나 캡처 필터에서 빠졌습니다.")
     if n := count(lambda r: r.truncated):
-        out.append(f"긴 TCP 연결 {n}개는 앞 200개 패킷만 저장돼 그 뒤에 생긴 문제는 보지 못했습니다.")
+        out.append(f"긴 TCP 연결 {n}개는 앞 200개 패킷만 저장됩니다. 그 뒤는 재전송만 셌고, 멈춤·느린 응답·강제 종료는 보지 못했습니다.")
     if n := count(lambda r: r.capture_loss):
         out.append(f"TCP 연결 {n}개에서 상대가 받았다고 한 데이터가 캡처에 없습니다. 캡처 장비가 패킷을 놓쳤습니다.")
     if n := sum(r.duplicates for r in rs):
@@ -503,8 +526,6 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> 
         out.append(f"세션 수가 상한(5만 개)을 넘어 패킷 {n}개를 읽지 않았습니다.")
     if udp_silent:
         out.append(f"UDP 통신 {udp_silent}개는 답이 없지만, 원래 답이 없는 통신일 수 있어 문제로 세지 않았습니다.")
-    if judged == 0:
-        out.append("판단할 만큼 양쪽이 다 보이는 통신이 없습니다.")
-    elif unjudged > judged:
+    if judged and unjudged > judged:
         out.append(f"세션 {judged + unjudged}개 중 {unjudged}개는 근거가 모자라 판단하지 못했습니다.")
     return out

@@ -34,6 +34,7 @@ SEVERITY = {
 }
 
 _WHERE_DROPPED = "어디서 버려졌는지(방화벽, 경로, 서버). 서버 쪽에서도 동시에 캡처해야 알 수 있습니다."
+_WHO_RESET = "RST 를 실제로 보낸 장비. TTL 과 도착 순서로 추정할 뿐 이 캡처로 확정할 수 없습니다."
 _WHY_SERVER = "서버 안의 원인(프로그램, DB, 자원 부족). 서버 로그가 필요합니다."
 
 
@@ -99,7 +100,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     if k == "tcp_refused":
         if o.side == "network":
             return _t(f"{path} 접속 실패. 중간 장비가 연결을 거부한 것으로 보입니다.",
-                      ["어느 장비가 거부했는지"], [capture_both, _step("경로에 있는 방화벽의 차단 로그 확인")])
+                      ["어느 장비가 거부했는지", _WHO_RESET], [capture_both, _step("경로에 있는 방화벽의 차단 로그 확인")])
         return _t(f"{path} 접속 실패. 서버 쪽에서 연결을 거부했습니다.",
                   ["서비스가 꺼진 것인지, 서버나 앞단 방화벽의 정책이 거부한 것인지"],
                   [_step(f"서버 {t.server} 에서 포트 {t.dport} 를 열고 있는 프로그램이 있는지 확인(Linux)",
@@ -159,7 +160,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{path} (UDP) 요청에 답이 없습니다.",
                   [_WHERE_DROPPED, "서버가 인증 값이 틀린 요청을 일부러 무시한 것인지"], [capture_both])
     if k == "ping_no_reply":
-        return _t(f"{t.client} → {t.server} 핑에 답이 없습니다.",
+        return _t(f"{t.client} → {t.server} 핑에 답이 없거나 일부만 왔습니다.",
                   ["서버가 꺼졌는지, 핑만 막아 둔 것인지. 핑 무응답만으로 장애라고 할 수 없습니다."],
                   [_sniffer(t.client, t.server)])
 
@@ -172,8 +173,9 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
             "handshake_failure": "양쪽이 허용하는 암호 방식과 TLS 버전 비교",
             "unrecognized_name": "서버에 그 도메인 설정이 있는지 확인",
         }.get(o.info["alert"], "알림을 보낸 쪽의 TLS 설정과 로그 확인")
-        return _t(f"{path} TLS 협상 실패. {frm}가 {o.info['alert']} 오류로 거절했습니다.",
-                  ["양쪽 설정 중 어느 쪽을 고쳐야 하는지. 중간 장비가 TLS 를 검사하고 있는지"],
+        return _t(f"{path} TLS 협상 실패. {frm} 쪽에서 {o.info['alert']} 오류로 거절했습니다.",
+                  ["양쪽 설정 중 어느 쪽을 고쳐야 하는지",
+                   "중간 장비가 TLS 를 대신 처리하고 있다면 실제로 거절한 것은 그 장비일 수 있습니다."],
                   [_step(hint), openssl])
     if k == "tls_wrong_protocol":
         return _t(f"{path} TLS 협상 실패. 이 포트는 TLS 가 아닌 HTTP 로 답합니다.",
@@ -192,7 +194,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
             "tls_unfinished": "끊은 이유. 인증서 거부일 수 있지만 TLS 1.3 은 오류 알림도 암호화돼 보이지 않습니다.",
         }[k]
         head = "TLS 협상이 끝나는 모습이 보이지 않습니다." if unsure else "TLS 협상 실패."
-        return _t(f"{path} {head} {tail}", [cannot], [openssl, capture_both])
+        return _t(f"{path} {head} {tail}", [cannot] + ([_WHO_RESET] if k == "tls_reset" else []), [openssl, capture_both])
 
     if k == "large_packet_stall":
         return _t(f"{path} 연결은 됐지만 {sender}가 보낸 큰 패킷이 전달되지 않습니다. MTU 문제로 보입니다."
@@ -214,7 +216,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
                                               "원래 답이 없는 통신인지"], [server_log, capture_both])
     if k == "reset_on_request":
         return _t(f"{path} 연결은 됐지만 요청을 보내자 강제로 끊겼습니다.",
-                  ["끊은 이유(유휴 세션 정리, 보안 장비 차단, 서버 프로그램 오류)"], [server_log, capture_both])
+                  ["끊은 이유(유휴 세션 정리, 보안 장비 차단, 서버 프로그램 오류)", _WHO_RESET], [server_log, capture_both])
     if k == "closed_without_reply":
         return _t(f"{path} 서버가 요청에 답하지 않고 연결을 닫았습니다.", [_WHY_SERVER], [server_log])
     if k == "http_error":
@@ -234,7 +236,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
                   [f"{frm} 프로그램이 왜 데이터를 늦게 읽는지"],
                   [_step(f"{frm}({t.server if o.side == 'server' else t.client})의 CPU·메모리와 프로그램 상태 확인")])
     if k == "packet_loss":
-        return _t(f"{t.client} ↔ {t.server} 사이에서 패킷을 다시 보낸 비율이 {o.info['rate']:.0%} 입니다. 손실이 의심됩니다.",
+        return _t(f"{t.client} ↔ {t.server} 사이에서 패킷을 다시 보낸 비율이 {o.info['rate']:.1%} 입니다. 손실이 의심됩니다.",
                   ["어느 구간에서 빠졌는지. 양 끝에서 동시에 캡처해야 알 수 있습니다."],
                   [_step("경로에 있는 인터페이스의 오류·드롭 카운터 확인"),
                    _step("손실이 시작되는 구간 찾기(Windows)", f"pathping -n {t.server}")])

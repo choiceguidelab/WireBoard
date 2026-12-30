@@ -369,6 +369,23 @@ class TestAfterConnect:
         cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); c.s(.05, flags=RST | ACK, ttl=254)
         expect(only(run(cap)), "reset_on_request", "response", "network", "likely")
 
+    def test_injected_reset_does_not_hide_behind_real_reply(self, run):
+        cap = Cap(); c = Conn(cap, dp=80, rtt=.04); c.c(.05, GET, ack=False)
+        c.s(.054, flags=RST | ACK, ttl=250); c.s(.09, OK200, ack=False); c.c(.091, flags=RST)
+        expect(only(run(cap)), "reset_on_request", "response", "network", "likely")
+
+    def test_injected_reset_before_synack(self, run):
+        cap = Cap(); cap.tcp(0, C, 50000, S, 443, SYN, 1000)
+        cap.tcp(.004, S, 443, C, 50000, RST | ACK, 0, 1001, ttl=250)
+        cap.tcp(.04, S, 443, C, 50000, SYN | ACK, 5000, 1001, ttl=52); cap.tcp(.041, C, 50000, S, 443, RST, 1001)
+        expect(only(run(cap)), "tcp_refused", "tcp", "network", "likely")
+
+    def test_refused_then_accepted_on_same_port(self, run):
+        """첫 시도는 거부, 같은 포트의 재시도는 성공. 앞의 RST 를 뒤 연결의 종료로 보지 않는다."""
+        cap = Cap(); cap.tcp(0, C, 50000, S, 80, SYN, 1000); cap.tcp(.01, S, 80, C, 50000, RST | ACK, 0, 1001, ttl=60)
+        web(cap, .5)
+        assert not [f for f in run(cap)["findings"] if f["kind"] == "reset_on_request"]
+
     def test_reset_after_idle(self, run):
         cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); c.s(.05, OK200)
         c.c(3700, GET, ack=False); c.s(3700.01, flags=RST)
@@ -445,21 +462,120 @@ class TestAfterConnect:
 
 # ── TLS ─────────────────────────────────────────────────────────────────────
 
+class TestLongFlows:
+    """앞 200개 패킷만 저장해도 그 뒤의 손실을 센다."""
+
+    def upload(self, lose=(), n=1000, late=.03, dup=False, start=0.0):
+        cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); t = .1
+        for i in range(n):
+            t += .001
+            c.c(t, bytes(1000), ack=i % 2 == 0)
+            if i in lose:
+                cap.tcp(t + late, C, c.sp, S, 80, ACK, c.cs - 1000, c.ss, bytes(1000))
+        c.s(t + 1, OK200); c.close(t + 1.1)
+        if dup:
+            cap.pkts += [(ts + .0002, p) for ts, p in cap.pkts]
+        return cap
+
+    @pytest.mark.parametrize("lose", [range(7, 1000, 25), range(300, 1000, 20)])
+    def test_loss_beyond_stored_packets(self, run, lose):
+        out = run(self.upload(set(lose)))
+        f = only(out)
+        expect(f, "packet_loss", None, "network", "likely")
+        assert out["status"] == "problem" and f"{len(lose)}개" in f["why"][0]
+
+    def test_loss_before_the_capture_point(self, run):
+        """캡처 지점 전에 사라진 조각은 빈자리가 나중에 채워지는 것으로 보인다."""
+        cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); t = .1
+        for i in range(1000):
+            t += .001
+            if i % 25 == 7:
+                cap.tcp(t + .03, S, 80, C, c.sp, ACK, c.ss, c.cs, bytes(1000), ttl=60); c.ss += 1000
+            else:
+                c.s(t, bytes(1000))
+        c.close(t + 1)
+        expect(only(run(cap)), "packet_loss", None, "network", "likely")
+
+    @pytest.mark.parametrize("dup", [False, True])
+    def test_clean_long_flow(self, run, dup):
+        assert run(self.upload(dup=dup))["status"] == "no_problem_found"
+
+    def test_reordering_is_not_loss(self, run):
+        cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); t = .1
+        for i in range(500):
+            t += .001; c.s(t, bytes(1000), ack=False); c.s(t - .0005, bytes(1000), ack=False)
+        c.close(t + 1)
+        assert run(cap)["status"] == "no_problem_found"
+
+    def test_captured_gaps_are_not_loss(self, run):
+        """캡처가 놓친 조각은 받는 쪽이 이미 확인했고 다시 오지 않는다."""
+        cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); t = .1
+        for i in range(1000):
+            t += .001
+            if i % 10 == 7:
+                c.ss += 1000
+            else:
+                c.s(t, bytes(1000))
+        c.close(t + 1)
+        assert not [f for f in run(cap)["findings"] if f["kind"] == "packet_loss"]
+
+    def test_counter_memory_is_bounded(self):
+        from models.packet import PacketRecord
+        from services.parser.flow_tail import FlowTail
+        t = FlowTail([])
+        for i in range(20000):      # 홀수 조각만 와서 빈자리가 끝없이 생기는 연결
+            t.add(PacketRecord(ts=i * .001, direction="fwd", proto="TCP", seq=i * 2000, ack=1, flags="ACK",
+                               length=1054, payload_len=1000, payload_hex="", ip_id=i & 0xFFFF))
+        assert t.data == 20000 and t.resent == 0
+        assert sum(len(x) for x in t.holes.values()) <= 32 and len(t.recent) <= 32
+
+    def test_stored_packets_do_not_grow(self):
+        from services.parser.pcap_parser import PcapParser
+        sessions, pkts = PcapParser().parse(self.upload().bytes())
+        assert [len(v) for v in pkts.values()] == [200] and sessions[0].packet_count > 1000
+
+
 class TestTls:
     def test_expired_certificate(self, run):
         cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.s(.04, SERVER_HELLO); c.c(.06, ALERT(45)); c.close(.07)
         f = only(run(cap))
-        expect(f, "tls_alert", "tls", "server", "confirmed")
+        expect(f, "tls_alert", "tls", "client", "confirmed")   # 거절을 보낸 쪽. 고칠 쪽이라는 뜻은 아니다
         assert "certificate_expired" in f["title"]
         assert "openssl s_client -connect 198.51.100.20:443 -servername www.example.com" in [s["command"] for s in f["next_steps"]]
 
-    def test_version_mismatch_blames_nobody(self, run):
-        cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.s(.04, ALERT(70)); c.close(.05)
-        expect(only(run(cap)), "tls_alert", "tls", "unknown", "confirmed")
+    def test_server_rejection_names_the_sender(self, run):
+        cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.s(.04, ALERT(40)); c.close(.05)
+        f = only(run(cap))
+        expect(f, "tls_alert", "tls", "server", "confirmed")
+        assert any("중간 장비" in x for x in f["cannot_tell"])
+
+    @pytest.mark.parametrize("case", ["other_ttl", "no_baseline"])
+    def test_rejection_sender_unknown_without_evidence(self, run, case):
+        """TTL 이 서버와 다르거나 비교할 서버 패킷이 없으면 보낸 쪽을 말하지 않는다."""
+        cap = Cap(); c = Conn(cap, handshake=case == "other_ttl")
+        c.c(.02, client_hello(), ack=False); c.s(.04, ALERT(40), ttl=250, ack=False); c.c(.05, flags=RST)
+        f = only(run(cap))
+        expect(f, "tls_alert", "tls", "unknown", "confirmed")
+        assert any("중간 장비" in x for x in f["cannot_tell"])
 
     def test_reset_after_client_hello(self, run):
         cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.s(.04, flags=RST | ACK, ttl=128)
         expect(only(run(cap)), "tls_reset", "tls", "network", "likely")
+
+    @pytest.mark.parametrize("ttl,side", [(61, "network"), (52, "unknown")])
+    def test_reset_before_the_real_server_reply(self, run, ttl, side):
+        """RST 뒤에 진짜 서버의 답이 오면 '서버가 답한 뒤 끊었다'가 아니다."""
+        cap = Cap(); c = Conn(cap, rtt=.04, sttl=52)
+        c.c(.05, client_hello(), ack=False)
+        cap.tcp(.054, S, 443, C, c.sp, RST | ACK, c.ss, c.cs, ttl=ttl, win=0)
+        c.s(.09, flags=ACK); c.s(.092, SERVER_HELLO + APP(900), ack=False); c.c(.0921, flags=RST, win=0)
+        f = only(run(cap))
+        expect(f, "tls_reset", "tls", side, "likely")
+        text = " ".join(f["why"])
+        assert "답한 뒤" not in f["title"] + text and "RST 뒤에" in text
+        assert any("확정" in x for x in f["cannot_tell"])
+        order = [e["packet_index"] for e in f["evidence"]]
+        assert order == sorted(order) and len(order) == 3
 
     def test_no_server_hello(self, run):
         cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.c(10, flags=FIN | ACK)
@@ -596,6 +712,40 @@ class TestScope:
         for t in (0, 1, 3):
             cap.tcp(t, C, 60000, "203.0.113.60", 443, SYN, 5)
         assert [f["kind"] for f in run(cap)["findings"] if f["category"] == "failure"] == ["tcp_no_response", "slow_response"]
+
+
+class TestPing:
+    def ping(self, cap, n, lost=(), t=0.0):
+        for i in range(n):
+            body = struct.pack(">HH", 7, i) + b"abcdefgh"
+            cap.raw(t + i, C, S, 1, struct.pack(">BBH", 8, 0, 0) + body)
+            if i not in lost:
+                cap.raw(t + i + .01, S, C, 1, struct.pack(">BBH", 0, 0, 0) + body)
+
+    def test_all_answered(self, run):
+        cap = Cap(); self.ping(cap, 20)
+        out = run(cap)
+        assert out["status"] == "no_problem_found" and not out["findings"]
+        assert any("핑만" in x for x in out["capture_limits"])      # 서비스까지 정상이라는 말은 아니다
+
+    @pytest.mark.parametrize("lost", [{3, 4, 5}, set(range(20))])
+    def test_missing_replies_are_not_ok(self, run, lost):
+        cap = Cap(); self.ping(cap, 20, lost)
+        out = run(cap)
+        assert out["status"] == "inconclusive" and f"{len(lost)}번" in only(out)["why"][0]
+
+    def test_ping_does_not_cover_for_unseen_service(self, run):
+        """핑이 된다고 한쪽 방향만 보이는 접속까지 문제없다고 하지 않는다."""
+        cap = Cap(); self.ping(cap, 5)
+        cap.udp(1, C, 40000, S, 9999, b"hello")
+        assert run(cap)["status"] == "inconclusive"
+
+    def test_syslog_only_is_undecided(self, run):
+        """syslog 는 도착했는지 확인할 방법이 없다. 막혀 있어도 똑같이 보인다."""
+        cap = Cap()
+        for i in range(20):
+            cap.udp(i, C, 40000, S, 514, b"<13>log")
+        assert run(cap)["status"] == "inconclusive"
 
 
 class TestLimits:

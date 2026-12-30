@@ -7,6 +7,7 @@ import uuid
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from services.parser.flow_tail import FlowTail
 from utils.constants import MAX_UPLOAD_BYTES
 
 logger = logging.getLogger(__name__)
@@ -682,6 +683,11 @@ class PcapParser:
         pkts = pkt_map.setdefault(canonical, [])
         if len(pkts) < _MAX_PKTS_PER_FLOW:
             pkts.append(record)
+        elif record.proto == "TCP":
+            last = pkts[-1]
+            if last.flow_tail is None:
+                last.flow_tail = FlowTail(pkts)
+            last.flow_tail.add(record)
 
     @staticmethod
     def _to_sessions(
@@ -729,6 +735,8 @@ class PcapParser:
                 meta=meta or None,
             ))
             key = (src_ip, dst_ip, src_port, dst_port, proto)
-            session_pkt_map[sid] = pkt_map.get(key, [])
+            pkts = session_pkt_map[sid] = pkt_map.get(key, [])
+            if pkts and pkts[-1].flow_tail is not None:     # 세는 데 쓴 상태는 버리고 결과만 남긴다
+                pkts[-1].flow_tail = (pkts[-1].flow_tail.data, pkts[-1].flow_tail.resent)
 
         return sessions, session_pkt_map
