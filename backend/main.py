@@ -37,6 +37,7 @@ from routers.filter import router as filter_router
 from routers.compare import router as compare_router
 from routers.drilldown import router as drilldown_router
 from routers.summary import router as summary_router
+from routers.diagnosis import router as diagnosis_router
 from routers.flow import router as flow_router
 from routers.packets import router as packets_router
 from routers.geoip import router as geoip_router
@@ -54,7 +55,7 @@ from services.attack_detector.yara_detector import YaraDetector
 _SENSITIVE_PREFIXES = (
     "/api/stream/", "/api/export/", "/api/packets/", "/api/analyze/",
     "/api/annotations/", "/api/flow/", "/api/drilldown/", "/api/summary/",
-    "/api/panels/",
+    "/api/panels/", "/api/diagnosis/",
 )
 
 _SECURITY_HEADERS = {
@@ -224,6 +225,7 @@ app.include_router(filter_router)
 app.include_router(compare_router)
 app.include_router(drilldown_router)
 app.include_router(summary_router)
+app.include_router(diagnosis_router)
 app.include_router(flow_router)
 app.include_router(packets_router)
 app.include_router(geoip_router)

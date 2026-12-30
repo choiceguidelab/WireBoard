@@ -7,6 +7,7 @@ import uuid
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from services.parser.flow_tail import FlowTail
 from utils.constants import MAX_UPLOAD_BYTES
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,13 @@ def _fmt_mac(mac: bytes) -> str:
     return ":".join(f"{b:02x}" for b in mac)
 
 
+def _wire_l4_len(ip, l4_proto: int) -> int:
+    """IP 헤더에 적힌 L4 길이. 알 수 없으면(-1): TSO 로 0 인 길이, IPv6 확장 헤더."""
+    if hasattr(ip, "plen"):
+        return int(ip.plen) if ip.plen and ip.nxt == l4_proto else -1
+    return int(ip.len) - ip.hl * 4 if ip.len else -1
+
+
 def _quic_inspect(payload: bytes):
     """QUIC long-header 분석(지연 import — 순환/비용 회피)."""
     from services.analytics.quic_analyzer import inspect as _q  # noqa: PLC0415
@@ -108,6 +116,7 @@ def _tcp_flags_str(flags_int: int) -> str:
 class PcapParser:
     def __init__(self) -> None:
         self._icmp_events: list[dict] = []
+        self.capture_stats: dict[str, int] = {}
 
     @property
     def icmp_events(self) -> list[dict]:
@@ -214,6 +223,8 @@ class PcapParser:
 
         flow_map: dict[tuple, dict] = {}
         pkt_map: dict[tuple, list]  = {}
+        stats = {"truncated_packets": 0, "dropped_flow_packets": 0}
+        self.capture_stats = stats
 
         for ts, buf in pcap:
             try:
@@ -242,6 +253,7 @@ class PcapParser:
                 syn_wscale = None
                 quic_info = None
                 app_proto = None
+                wire_len = -1  # 헤더에 적힌 페이로드 길이 (snaplen 절단 확인용)
                 if isinstance(l4, dpkt.tcp.TCP):
                     t       = l4
                     proto   = "TCP"
@@ -253,6 +265,9 @@ class PcapParser:
                     sport, dport = t.sport, t.dport
                     win     = int(t.win)
                     # SYN 옵션에서 window scale shift 추출 (실제 window 계산용)
+                    wire_len = _wire_l4_len(ip, 6)
+                    if wire_len >= 0:
+                        wire_len = max(0, wire_len - t.off * 4)
                     if (t.flags & dpkt.tcp.TH_SYN) and t.opts:
                         try:
                             for otype, odata in dpkt.tcp.parse_opts(t.opts):
@@ -274,6 +289,7 @@ class PcapParser:
                     payload = bytes(t.data)
                     sport, dport = t.sport, t.dport
                     win     = 0
+                    wire_len = max(0, int(t.ulen) - 8) if t.ulen else -1
                     # QUIC long-header 감지(전체 payload 기준) → 버전/타입/SNI
                     if payload and (payload[0] & 0x80):
                         try:
@@ -323,6 +339,8 @@ class PcapParser:
                 else:
                     continue
 
+                if wire_len > len(payload):
+                    stats["truncated_packets"] += 1
                 pkt_len = len(buf)
                 fts     = float(ts)
 
@@ -330,6 +348,7 @@ class PcapParser:
                     flow_map, fts, src_ip, dst_ip, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    stats["dropped_flow_packets"] += 1
                     continue
                 canonical, direction = flow_result
                 # window scale는 방향별 SYN에서만 협상됨 → flow에 기록
@@ -354,6 +373,7 @@ class PcapParser:
                         ttl=ip_ttl,
                         ip_id=ip_id,
                         df=ip_df,
+                        wire_payload_len=wire_len,
                     ),
                 )
             except Exception as exc:
@@ -663,6 +683,11 @@ class PcapParser:
         pkts = pkt_map.setdefault(canonical, [])
         if len(pkts) < _MAX_PKTS_PER_FLOW:
             pkts.append(record)
+        elif record.proto == "TCP":
+            last = pkts[-1]
+            if last.flow_tail is None:
+                last.flow_tail = FlowTail(pkts)
+            last.flow_tail.add(record)
 
     @staticmethod
     def _to_sessions(
@@ -710,6 +735,8 @@ class PcapParser:
                 meta=meta or None,
             ))
             key = (src_ip, dst_ip, src_port, dst_port, proto)
-            session_pkt_map[sid] = pkt_map.get(key, [])
+            pkts = session_pkt_map[sid] = pkt_map.get(key, [])
+            if pkts and pkts[-1].flow_tail is not None:     # 세는 데 쓴 상태는 버리고 요약만 남긴다
+                pkts[-1].flow_tail.finish()
 
         return sessions, session_pkt_map
