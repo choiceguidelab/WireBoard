@@ -13,7 +13,7 @@ from services.diagnosis.model import (
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.parser.flow_tail import STALL_S, FlowTail
-from services.parser.reply_time import Waits, says_wait, server_time
+from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -333,6 +333,8 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
     if len(c.syn) > 1 and c.synack:
         res.retransmits += [i for i, _ in c.syn[1:]]
         res.data_packets += len(c.syn) - 1
+        res.syn_resent += len(c.syn) - 1
+        res.connect_delay = max(res.connect_delay, c.synack[0][1].ts - c.syn[0][1].ts)
 
     rtt = c.rtt()
     if started and len(c.syn) == 1 and c.synack and rtt is not None and rtt >= HIGH_RTT_S:
@@ -344,9 +346,9 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
         took = c.synack[0][1].ts - c.syn[0][1].ts
         if took >= SLOW_CONNECT_S:
             add("slow_connect", "tcp", "likely",
-                why=[f"연결 요청(SYN)을 {len(c.syn)}번 보낸 끝에 {took:.1f}초 만에 수락됐습니다."],
+                why=[f"연결 요청(SYN) {len(c.syn) - 1}개에 답이 없어 다시 보냈고, 첫 요청부터 {took:.1f}초 만에 수락됐습니다."],
                 evidence=[(c.syn[0][0], "첫 연결 요청")] + [(i, "다시 보낸 요청") for i, _ in c.syn[1:4]]
-                + [(c.synack[0][0], "연결 수락")], seconds=took)
+                + [(c.synack[0][0], "연결 수락")], seconds=took, lost=len(c.syn) - 1)
 
     tls = _TlsView(c)
     end_ts, closer = c.close()
@@ -579,6 +581,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
         if d == "c":
             if pending is None:
                 request = b"" if encrypted else payload(p)
+                waits.next_request()
             pending, ticket_last = (i, p), False
             continue
         if i in tickets:
@@ -602,6 +605,8 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 elif unknown is None or wait > unknown[0]:
                     unknown = (wait, pending[0], i)
             pending = None
+        else:
+            waits.more(payload_len(p))
         answered = True
     if pending and ticket_last:
         pending = None          # 티켓이 아니라 짧은 답이었을 수도 있으므로 '답이 없다'고 하지 않는다
@@ -609,9 +614,9 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
         stages["response"] = "ok"
 
     if target.dport not in _INTERACTIVE_PORTS and not c.unseen("s"):
-        said = slow_reply(waits)
+        said = slow_reply(waits, target.dport)
         if said:
-            conf, side, why, (i, j), info = said
+            conf, side, why, (i, j, _), info = said
             add("slow_response", "response", conf, side, why=why, evidence=[(i, "요청"), (j, "첫 답")], **info)
         elif unknown:
             wait, i, j = unknown
@@ -651,7 +656,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 and (first or http or closer == "c"):
             acked = c.acked["c"] is not None and _gt(c.acked["c"], p.seq)
             # 기다리는 통신(롱 폴링)은 캡처가 끝날 때 늘 답을 기다리는 중이다
-            holding = waits.is_holding() or says_wait(request, b"", wait)
+            holding = waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(request)
             sure = (http or encrypted or closer == "c") and (http or first or encrypted) and not holding
             add("no_reply", "response", "likely" if sure else "inconclusive",
                 "server" if acked and sure else "unknown",
@@ -684,21 +689,29 @@ _ABORTED = ("데이터를 보낸 직후 닫는 인사(FIN) 없이 바로 끊었�
             "다 보낸 뒤 급히 닫은 것인지 보내다 끊긴 것인지는 알 수 없습니다.")
 
 
-def slow_reply(waits: Waits):
+HINT = "주소에 기다리는 통신에서 쓰는 이름이나 값이 있지만, 답의 모양과 걸린 시간이 그렇지 않아 느린 답으로 봅니다."
+
+
+def slow_reply(waits: Waits, port: int):
     """늦은 답을 어떻게 말할지: (확실함, 쪽, 근거, 증거 순번, 문장에 쓸 값). 없으면 None."""
-    item, held = waits.judge()
+    db = port in DB_PORTS
+    item, held, hint = waits.judge(db)
     if item is None:
         return None
-    served, delay, _, rtt, i, j = item
+    served, delay, asked, rtt, i, j = item
     why = [f"요청을 보내고 첫 답까지 {delay:.1f}초 걸렸고, 그중 서버가 쓴 시간이 {served:.1f}초입니다."]
     if rtt is None:
         why.append("요청을 받았다는 확인(ACK)이 온 뒤부터 잰 시간입니다. 네트워크 왕복은 잴 수 없었습니다.")
     else:
         why.append(f"같은 연결의 네트워크 왕복은 {rtt * 1000:.0f} ms 이고, 요청을 다시 보낸 흔적이 없습니다.")
-    info = {"seconds": served, "rtt": rtt, "held": bool(held)}
+    info = {"seconds": served, "rtt": rtt, "held": bool(held), "db": db, "hint": hint}
     if held:
-        return "inconclusive", "unknown", why + [held], (i, j), info
-    return "likely", "server", why, (i, j), info
+        return "inconclusive", "unknown", why + [held], (i, j, asked), info
+    if db:
+        why.append("데이터베이스 포트이고 일정한 간격으로 기다린 모양이 아니어서 느린 질의일 가능성이 더 큽니다.")
+    elif hint:
+        why.append(HINT)
+    return "likely", "server", why, (i, j, asked), info
 
 
 def _idle_text(idle: float) -> str:
@@ -790,10 +803,10 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
 
     # ── 여기부터는 저장되지 않은 뒷부분만 ──
     s = t.sides[server_dir]
-    said = slow_reply(s.waits) if target.dport not in _INTERACTIVE_PORTS else None
+    said = slow_reply(s.waits, target.dport) if target.dport not in _INTERACTIVE_PORTS else None
     if said:
-        conf, side, why, _, info = said
-        add("slow_response", "response", conf, side, why, s.waits.judge()[0][2], **info)
+        conf, side, why, (_, _, asked), info = said
+        add("slow_response", "response", conf, side, why, asked, **info)
     if t.http_error:
         add("http_error", "response", "confirmed", "server",
             [f"서버가 HTTP {t.http_error[0]} 오류로 답했습니다."], t.http_error[1], code=t.http_error[0])
@@ -817,7 +830,7 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
     waited = me.unanswered if me.fin else \
         (capture_end - me.waiting, me.waiting) if me.waiting is not None and not t.rst else (0.0, 0.0)
     if me.http and waited[0] >= WAIT_S and (t.sides[client_dir].acked is not None) and not me.recovering:
-        holding = s.waits.is_holding() or says_wait(s.request, b"", waited[0])
+        holding = s.waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(s.request)
         add("no_reply", "response", "inconclusive" if holding else "likely", "unknown" if holding else "server",
             [f"요청을 다 보낸 뒤 {waited[0]:.0f}초 동안 답이 없습니다.", "보낸 데이터가 도착했다는 확인(ACK)은 왔습니다."]
             + (["기다리던 클라이언트가 먼저 연결을 끝냈습니다."] if me.fin else [])

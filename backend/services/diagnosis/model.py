@@ -61,6 +61,8 @@ class FlowResult:
     observations: list[Obs] = field(default_factory=list)
     data_packets: int = 0
     retransmits: list[int] = field(default_factory=list)
+    syn_resent: int = 0             # retransmits 중 다시 보낸 SYN
+    connect_delay: float = 0.0      # 첫 SYN 부터 수락까지. SYN 을 다시 보낸 연결만
     last_index: int = 0             # 저장된 마지막 패킷의 순번
     tail_resent: int = 0            # 저장되지 않은 뒷부분에서 센 재전송
 

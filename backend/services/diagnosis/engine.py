@@ -21,9 +21,9 @@ from services.diagnosis.dns_rules import analyze_dns
 from services.diagnosis.model import (
     MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, payload,
 )
-from services.diagnosis.tcp_rules import analyze_tcp
+from services.diagnosis.tcp_rules import HINT, analyze_tcp
 from services.parser.har_parser import plain_ip
-from services.parser.reply_time import Waits, http_path, says_wait
+from services.parser.reply_time import Waits, http_path
 
 logger = logging.getLogger(__name__)
 
@@ -302,13 +302,18 @@ def _har_waits(sessions, baselines: dict) -> dict[tuple, Waits]:
         if wait is not None and (s.meta or {}).get("status_code"):
             request, reply = _har_text(s)
             out[(s.meta.get("hostname"), http_path(request))].add(
-                (wait - (base or 0)) / 1000, wait / 1000, s.start_ts, None, request, reply, s.meta.get("resp_size") or 0)
+                (wait - (base or 0)) / 1000, wait / 1000, s.start_ts, None, request, reply, _har_size(s))
     return out
 
 
 def _har_base(s, baselines: dict) -> float | None:
     # 연결을 다시 쓴 요청에는 연결 시간이 없다. 같은 서버의 다른 요청과 비교한다
     return next((v for v, sid in baselines.get((s.meta or {}).get("hostname"), []) if sid != s.session_id), None)
+
+
+def _har_size(s) -> int:
+    meta = s.meta or {}
+    return max(meta.get("resp_size") or 0, meta.get("content_size") or 0)
 
 
 def _har_text(s) -> tuple[bytes, bytes]:
@@ -352,11 +357,14 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
             seconds, ev = wait / 1000, [(0, "요청"), (1, "첫 답")]
             text = f"{host} 이(가) 요청을 받고 첫 답까지 {seconds:.1f}초 걸렸습니다."
             request, reply = _har_text(s)
-            _, held = waits[(meta.get("hostname"), http_path(request))].judge()
-            if says_wait(request, reply, seconds):
+            same = waits[(meta.get("hostname"), http_path(request))]
+            _, held, _ = same.judge()
+            shape = Waits.kind(seconds - (base or 0) / 1000, request, reply, _har_size(s))
+            if shape == "held" or shape in ("named", "limited") and same.repeated:
                 held = Waits().judge()[1]
-            elif waits[(meta.get("hostname"), http_path(request))].worst is None:
+            elif same.worst is None:
                 held = ""
+            hint = shape != "plain"
             if base is None and not held:
                 add("slow_response", "inconclusive", "unknown", text + " 비교할 다른 요청이나 연결 시간이 없습니다.",
                     ev, seconds=seconds)
@@ -364,14 +372,19 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
                 add("slow_response", "inconclusive", "unknown", f"{text} {held}", ev, seconds=seconds, held=True)
             elif wait - base >= 1000:
                 add("slow_response", "likely", "server",
-                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 입니다.", ev, seconds=seconds, fastest=base)
+                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 입니다." + (f" {HINT}" if hint else ""), ev, hint=hint, seconds=seconds, fastest=base)
     return r
+
+
+def _is_lossy(resent: int, total: int) -> bool:
+    return any(resent >= n and resent / total > rate for n, rate in _LOSS_RULES)
 
 
 def _loss(flows, observations) -> list[Obs]:
     """재전송을 같은 두 주소끼리 합쳐, 우연한 한두 번이 아닐 때만 결론으로 만든다."""
     explained = {o.session_id for o in observations
                  if o.kind in ("large_packet_stall", "data_not_acked", "missing_data", "zero_window", "loss_stall", "peer_silent")}
+    slow_connects = {o.session_id for o in observations if o.kind == "slow_connect"}
     pairs: dict[tuple, list] = defaultdict(list)
     for sid, r in flows.items():
         if r.target and r.data_packets and sid not in explained:
@@ -381,7 +394,20 @@ def _loss(flows, observations) -> list[Obs]:
         tail = sum(r.tail_resent for _, r in items)
         resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
-        if not any(resent >= n and resent / total > rate for n, rate in _LOSS_RULES):
+        if not _is_lossy(resent, total):
+            continue
+        syn = sum(r.syn_resent for _, r in items)
+        late = [(sid, r) for sid, r in items if r.syn_resent]
+        worst = max((r.connect_delay for _, r in late), default=0.0)
+        syn_text = f"연결 요청(SYN) {syn}개가 답을 받지 못해 다시 보냈고, 그 때문에 연결 {len(late)}개가 늦어졌습니다. 가장 늦은 것은 {worst:.1f}초입니다."
+        if not _is_lossy(resent - syn, total - syn):
+            # 비율을 넘긴 것은 SYN 이다. 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
+            for sid, r in late:
+                if sid not in slow_connects:
+                    out.append(Obs(
+                        "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text],
+                        [(i, "다시 보낸 연결 요청") for i in sorted(r.retransmits)[:r.syn_resent][:4]],
+                        {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_resent}, 0.0))
             continue
         for sid, r in items:
             if r.retransmits or r.tail_resent:
@@ -389,6 +415,7 @@ def _loss(flows, observations) -> list[Obs]:
                 out.append(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
                     [f"데이터 패킷 {total}개 중 {resent}개({resent / total:.1%})가 다시 보낸 것입니다."]
+                    + ([syn_text] if syn else [])
                     + ([f"그중 {tail}개는 저장되지 않은 뒷부분에서 센 것이라 패킷을 열어 볼 수 없습니다."] if tail else []),
                     stored or [(r.last_index, "저장된 마지막 패킷. 다시 보낸 패킷은 이 뒤에 있음")],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total}, 0.0))
@@ -475,7 +502,9 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set) -> dict:
     if rep.stage == "tcp" and ok and rep.kind not in ("many_ports", "client_wide", "many_hosts"):
         why.append(f"같은 서버와 포트로 성공한 연결도 {ok}개 있어 항상 실패하는 것은 아닙니다.")
     if rep.kind == "dns_no_response" and rep.info.get("ok_elsewhere"):
-        why.append("다른 질의가 답을 받아 이름은 결국 해석됐습니다. 접속이 늦어졌을 수 있습니다.")
+        late = rep.info.get("seconds")
+        why.append(f"다른 질의가 답을 받아 이름은 결국 해석됐지만, 첫 질의부터 {late:.1f}초 늦어졌습니다." if late else
+                   "다른 질의가 답을 받아 이름은 결국 해석됐습니다.")
 
     evidence = [{"session_id": rep.session_id, "packet_index": i, "note": n} for i, n in rep.evidence]
     if rep.info.get("icmp"):

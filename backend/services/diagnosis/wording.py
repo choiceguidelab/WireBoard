@@ -158,7 +158,9 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         title = f"DNS 서버 {t.server} 이(가) {t.client} 의 질의에 답하지 않습니다 ({name}{more})." if dead else \
             f"DNS 서버 {t.server} 이(가) 일부 이름에만 답하지 않습니다 ({name}{more})."
         if unsure:
-            title = f"DNS 질의 {name}{more} 에 대한 답이 보이지 않습니다."
+            late = o.info.get("seconds")
+            title = f"DNS 질의 {name}{more} 에 대한 답이 보이지 않습니다." + (
+                f" 다른 질의로 이름을 얻기까지 {late:.1f}초 늦어졌습니다." if late else "")
         return _t(title, [_WHERE_DROPPED], [nslookup, command("sniffer", t.client, t.server, 53)])
     if k in ("dns_servfail", "dns_refused"):
         code = "SERVFAIL" if k == "dns_servfail" else "REFUSED"
@@ -170,6 +172,10 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{name} 이름 해석 실패. DNS 서버 {t.server} 이(가) 없는 이름이라고 답했습니다.",
                   ["이름을 잘못 적은 것인지, DNS 에 등록이 빠진 것인지"],
                   [_step("이름 철자와 DNS 등록 여부 확인"), nslookup])
+    if k == "dns_slow" and o.info.get("lost"):
+        return _t(f"{name}{more} 이름 해석이 {o.info['seconds']:.1f}초 늦어졌습니다. DNS 서버 {t.server} 로 보낸 질의나 그 답이 사라져 다시 물었습니다.",
+                  ["질의가 사라졌는지 답이 사라졌는지, 어느 구간이나 장비에서 버려졌는지"],
+                  [command("sniffer", t.client, t.server, 53), nslookup])
     if k == "dns_slow":
         return _t(f"{name}{more} 이름 해석이 느립니다. DNS 서버 {t.server} 의 답까지 {o.info['seconds']:.1f}초 걸렸습니다.",
                   ["DNS 서버가 느린 것인지, 상위 DNS 나 경로가 느린 것인지"], [nslookup])
@@ -257,8 +263,14 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         beside = f" (네트워크 왕복 {rtt * 1000:.0f} ms)" if rtt is not None else \
             f" (같은 서버의 가장 빠른 요청은 {fastest:.0f} ms)" if fastest is not None else ""
         what = "서버의 첫 답이" if o.info.get("har") else "서버가 첫 답을 만드는 데"
+        if o.info.get("db"):
+            return _t(f"{path} 서버(DB)가 첫 답을 만드는 데 {sec:.1f}초 걸렸습니다{beside}. 느린 질의일 가능성이 큽니다.",
+                      ["질의 자체가 느린 것인지, 다른 작업의 잠금을 기다린 것인지, 일부러 알림을 기다리게 한 것인지"],
+                      [_step(f"DB 서버 {t.server} 의 느린 질의 기록과 잠금 대기를 이 시각으로 확인"), server_log])
         return _t(f"{path} {what} {sec:.1f}초 걸렸습니다{beside}.",
-                  [_WHY_SERVER, "일부러 늦게 답하는 통신(알림 대기 등)인지. 그런 흔적은 보이지 않았습니다."], [server_log])
+                  [_WHY_SERVER, "일부러 늦게 답하는 통신(알림 대기 등)인지. "
+                   + ("주소는 비슷하지만 답의 모양은 그렇지 않습니다." if o.info.get("hint") else "그런 흔적은 보이지 않았습니다.")],
+                  [server_log])
     if k == "zero_window":
         frm = "서버" if o.side == "server" else "클라이언트"
         return _t(f"{path} 전송이 {o.info['seconds']:.1f}초 멈췄습니다. {frm}가 데이터를 처리하지 못해 받기를 멈췄습니다.",
@@ -270,8 +282,8 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
                   [_step("경로에 있는 인터페이스의 오류·드롭 카운터 확인"),
                    command("pathping", t.server)])
     if k == "slow_connect":
-        return _t(f"{path} 연결되기까지 {o.info['seconds']:.1f}초 걸렸습니다. 처음 보낸 연결 요청에는 답이 없었습니다.",
-                  ["앞선 요청이 경로에서 사라졌는지, 서버가 바빠 받지 못했는지"],
+        return _t(f"{path} 연결이 {o.info['seconds']:.1f}초 늦어졌습니다. 연결 요청(SYN) {o.info['lost']}개가 답을 받지 못해 다시 보냈습니다.",
+                  ["앞선 요청이나 그 답이 경로에서 사라졌는지, 서버가 바빠 받지 못했는지"],
                   [_step(f"서버 {t.server} 의 연결 대기열이 넘쳤는지 확인(Linux)", "nstat -az TcpExtListenDrops TcpExtListenOverflows"),
                    capture_both])
     if k == "peer_silent":

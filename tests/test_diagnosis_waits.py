@@ -131,6 +131,106 @@ class TestSlowServerIsNotExcused:
         assert [f["confidence"] for f in slow(run(cap))] == ["likely"]
 
 
+PAGE = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 9000\r\n\r\n" + b"<p>" * 300
+REPORT = b"HTTP/1.1 200 OK\r\nContent-Type: text/csv\r\nContent-Length: 9000\r\n\r\n"
+
+
+def http(path, method=b"GET"):
+    return method + b" " + path + b" HTTP/1.1\r\nHost: www.example.com\r\n\r\n"
+
+
+@pytest.mark.parametrize("before", [0, 60])
+@pytest.mark.parametrize("wait", [4, 17.3, 30])
+class TestNameAloneIsNotEnough:
+    """주소에 poll 이나 timeout= 이 있어도 답이 화면이나 보고서면 느린 답이다."""
+
+    def likely(self, f):
+        assert (f["side"], f["confidence"]) == ("server", "likely"), f
+
+    @pytest.mark.parametrize("path", [b"/poll/123", b"/poll?id=7", b"/survey/poll", b"/events/2026", b"/notifications"])
+    @pytest.mark.parametrize("n", [1, 3])
+    def test_page(self, run, before, wait, path, n):  # noqa: F811
+        self.likely(only(run(talk(.02, [wait + i for i in range(n)], http(path), PAGE, before=before)[0])))
+
+    @pytest.mark.parametrize("path", [b"/report?timeout=60", b"/export?wait=300", b"/report?timeout=60000&x=1"])
+    def test_report_in_pieces(self, run, before, wait, path):  # noqa: F811
+        """헤더가 먼저 작게 오고 본문이 뒤따라도 답 전체의 크기로 본다."""
+        cap = Cap(); c = Conn(cap, dp=80, rtt=.02); t = .1
+        for _ in range(before):
+            c.c(t, GET); c.s(t + .03, OK200); t += .1
+        c.c(t, http(path)); t += wait + .02
+        c.s(t, REPORT)
+        for i in range(8):
+            c.s(t + .001 * (i + 1), b"1,2,3\r\n" * 150)
+        c.close(t + 1)
+        self.likely(only(run(cap)))
+
+    def test_small_report_that_beats_its_own_limit(self, run, before, wait):  # noqa: F811
+        f = only(run(talk(.02, [wait + .3], http(b"/report?timeout=200"), before=before)[0]))
+        self.likely(f)
+        assert any("기다리는 통신" in w for w in f["why"])
+
+    def test_dead_poll_page(self, run, before, wait):  # noqa: F811
+        """답이 없는 설문 페이지를 기다리는 통신이라고 넘기지 않는다."""
+        cap, c, t = talk(.02, [], http(b"/poll/123"), before=before, hold_last=wait + 5)
+        c.c(t, flags=ACK)
+        f = only(run(cap))
+        assert (f["kind"], f["confidence"]) == ("no_reply", "likely")
+
+
+@pytest.mark.parametrize("path", [b"/x?timeout=20", b"/x?timeout=20000", b"/x?wait=20s", b"/x?a=1&block=20000&b=2"])
+def test_limit_reached_is_a_held_reply(run, path):  # noqa: F811
+    assert only(run(talk(.02, [20.3], http(path))[0]))["confidence"] == "inconclusive"
+
+
+@pytest.mark.parametrize("path", [b"/pollution", b"/pollen?x=1", b"/polls/3", b"/x?a=timeout"])
+def test_similar_words(run, path):  # noqa: F811
+    assert only(run(talk(.02, [12, 13.1], http(path), gap=2)[0]))["confidence"] == "likely"
+
+
+QUERY = b"\x03" + b"SELECT * FROM orders WHERE note LIKE 'x'"
+
+
+@pytest.mark.parametrize("before", [0, 60])
+@pytest.mark.parametrize("port", [1433, 1521, 3306, 5432, 6379, 27017])
+class TestDatabase:
+    def talk(self, port, waits, req=QUERY, gap=.005, before=0):
+        cap = Cap(); c = Conn(cap, dp=port, rtt=.01); t = .1
+        for _ in range(before):
+            c.c(t, QUERY * 3); c.s(t + .02, b"R" * 90); t += .1
+        for w in waits:
+            c.c(t, req * 3 if req is QUERY else req); t += .01 + w; c.s(t, b"R" * 90); t += gap
+        c.close(t + 1)
+        return cap
+
+    @pytest.mark.parametrize("waits", [[7, 13, 4, 9], [25.4], [2.2, 41, 3.3], [30.0], [22, 27, 35, 24]])
+    def test_irregular_is_a_slow_query(self, run, before, port, waits):  # noqa: F811
+        out = run(self.talk(port, waits, before=before))
+        f = only(out)
+        assert out["status"] == "problem" and (f["kind"], f["confidence"]) == ("slow_response", "likely")
+        assert "느린 질의일 가능성" in f["title"] and "알림" in str(f["cannot_tell"])
+
+    def test_regular_waits_are_undecided(self, run, before, port):  # noqa: F811
+        assert only(run(self.talk(port, [10.0] * 4, before=before)))["confidence"] == "inconclusive"
+
+    @pytest.mark.parametrize("req", [
+        b"*3\r\n$5\r\nBLPOP\r\n$4\r\njobs\r\n$1\r\n0\r\n".ljust(90), "WAITFOR (RECEIVE * FROM q), TIMEOUT 60000".encode("utf-16le"),
+        b"*6\r\n$5\r\nXREAD\r\n$5\r\nBLOCK\r\n$1\r\n0\r\n".ljust(90), b"BEGIN DBMS_AQ.DEQUEUE(queue_name => 'q'); END;".ljust(90),
+        (86).to_bytes(3, "little") + b"\0\x12" + bytes(85), b"\0" * 20 + b"hello\0topologyVersion\0" + bytes(60)])
+    def test_commands_that_wait(self, run, before, port, req):  # noqa: F811
+        assert only(run(self.talk(port, [7, 13, 4], req, before=before)))["confidence"] == "inconclusive"
+
+    def test_notification_after_listen(self, run, before, port):  # noqa: F811
+        """LISTEN 은 바로 답이 오고, 한참 뒤의 알림은 요청 없이 온다. 늦은 답이 아니다."""
+        cap = Cap(); c = Conn(cap, dp=port, rtt=.01); t = .1
+        for _ in range(before + 1):
+            c.c(t, b"Q\0\0\0\x10LISTEN jobs;\0"); c.s(t + .02, b"C\0\0\0\x0bLISTEN\0Z\0\0\0\x05I"); t += .1
+        for gap in (37, 12, 95):
+            t += gap; c.s(t, b"A\0\0\0\x10" + b"jobs" * 30)
+        c.close(t + 1)
+        assert run(cap)["status"] == "no_problem_found"
+
+
 @pytest.mark.parametrize("before", [1, 60])
 class TestResetSide:
     @pytest.mark.parametrize("ttl,side", [(60, "server"), (250, "network")])
@@ -156,13 +256,15 @@ class TestHarServerAddress:
         j = api_client.post("/api/upload", files={"file": ("t.har", json.dumps({"log": {"entries": e}}).encode())}).json()
         return only(api_client.get(f"/api/diagnosis/{j['upload_id']}", headers={"X-Upload-Token": j["capture_token"]}).json())
 
-    @pytest.mark.parametrize("ip,want", [("203.0.113.80", "203.0.113.80"), ("2001:DB8:0::80", "2001:db8::80")])
+    @pytest.mark.parametrize("ip,want", [("203.0.113.80", "203.0.113.80"), ("2001:DB8:0::80", "2001:db8::80"),
+                                         ("[2001:DB8:0::80]", "2001:db8::80")])
     def test_real_address_is_used(self, api_client, ip, want):
         f = self.har(api_client, ip)
         assert f["endpoints"]["dst"] == want and f["endpoints"]["src"] == ""
         assert not any(s["command"] for s in f["next_steps"])
 
-    @pytest.mark.parametrize("ip", ["fe80::1%eth0", "fe80::1%25eth0", "[2001:db8::1]", "203.0.113.80; calc", " 203.0.113.80", "",
+    @pytest.mark.parametrize("ip", ["fe80::1%eth0", "fe80::1%25eth0", "[2001:db8::1", "2001:db8::1]", "[[2001:db8::1]]", "[2001:db8::1%eth0]",
+                                    "[203.0.113.80]", "[2001:db8::1]:443", "[]", "[", "[ 2001:db8::1 ]", "203.0.113.80; calc", " 203.0.113.80", "",
                                     "203.0.113.80\n", "shop.example.com", "203.0.113.999", "3405803856", 3405803856, None,
                                     ["203.0.113.80"], {"a": 1}, True, "0x7f.1", "x" * 10000])
     def test_anything_else_is_left_blank(self, api_client, ip):
@@ -184,7 +286,7 @@ class TestHarHeldReplies:
 
     @pytest.mark.parametrize("entries", [
         [("https://a.example.com/poll", 25000, {})],
-        [("https://a.example.com/x?timeout=30", 28000, {})],
+        [("https://a.example.com/x?timeout=30", 30200, {})],
         [("https://a.example.com/x", 9000, {"content": {"mimeType": "text/event-stream"}})],
         [("https://a.example.com/inbox", w, {}) for w in (7000, 12000, 9000)]])
     def test_held(self, api_client, entries):
@@ -194,6 +296,15 @@ class TestHarHeldReplies:
     def test_really_slow(self, api_client):
         fs = slow(self.har(api_client, [(f"https://a.example.com/item/{i}", 3000 + i * 700, {}) for i in range(4)]))
         assert fs and all(f["confidence"] == "likely" for f in fs)
+
+    @pytest.mark.parametrize("url,wait,extra", [
+        ("https://a.example.com/poll/12", 14000, {"content": {"mimeType": "text/html; charset=utf-8"}}),
+        ("https://a.example.com/poll/12", 30000, {"content": {"mimeType": "text/html"}}),
+        ("https://a.example.com/report?timeout=60", 14000, {"bodySize": -1, "content": {"size": 90000, "mimeType": "text/csv"}}),
+        ("https://a.example.com/report?timeout=60", 14000, {"content": {"size": "x", "mimeType": "application/json"}})])
+    def test_name_alone_is_not_enough(self, api_client, url, wait, extra):
+        fs = slow(self.har(api_client, [(url, wait, extra)]))
+        assert [f["confidence"] for f in fs] == ["likely"] and any("기다리는 통신" in w for w in fs[0]["why"])
 
     def test_parallel_requests_are_not_a_loop(self, api_client):
         """같은 주소로 나란히 물은 것은 답을 받고 다시 물은 것이 아니다."""

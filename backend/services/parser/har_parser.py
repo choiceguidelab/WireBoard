@@ -26,8 +26,16 @@ _PLAIN_IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
 
 
 def plain_ip(value) -> str:
-    """파일에 적힌 주소. 순수한 IPv4/IPv6 만 표준 표기로 돌려주고, 영역 표시(%)나 괄호 등이 있으면 빈 값."""
-    if not isinstance(value, str) or not _PLAIN_IP_RE.fullmatch(value):
+    """파일에 적힌 주소. 순수한 IPv4/IPv6 만 표준 표기로 돌려주고, 영역 표시(%) 등 다른 글자가 있으면 빈 값.
+
+    Chrome 은 IPv6 를 [2001:db8::1] 처럼 적는다. 바깥 대괄호 한 쌍만 벗기고 똑같이 검사한다.
+    """
+    if not isinstance(value, str):
+        return ""
+    bracketed = value.startswith("[") and value.endswith("]")
+    if bracketed:
+        value = value[1:-1]
+    if not _PLAIN_IP_RE.fullmatch(value) or bracketed and ":" not in value:
         return ""
     try:
         return str(ipaddress.ip_address(value))
@@ -127,6 +135,8 @@ class HarParser:
                     timings_raw = {}
                 timings = {p: timings_raw.get(p, -1) for p in _TIMING_PHASES}
                 mime = (resp.get("content") or {}).get("mimeType", "") or ""
+                size = (resp.get("content") or {}).get("size")      # 압축을 푼 크기. bodySize 는 모르면 -1 이다
+                size = size if type(size) is int and size > 0 else 0
 
                 # dst_port는 0~65535로 클램프 (비정상 URL 포트 방어)
                 if not (0 <= port <= 65535):
@@ -156,6 +166,7 @@ class HarParser:
                         "mime": mime,
                         "timings": timings,
                         **({"server_ip": server_ip} if server_ip else {}),
+                        **({"content_size": size} if size else {}),
                     },
                 ))
             except Exception as exc:  # 개별 엔트리 실패는 건너뛰고 계속

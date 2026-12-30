@@ -14,6 +14,8 @@ from services.payload_extractor.dns_extractor import DNSExtractor
 
 _extractor = DNSExtractor()
 _ADDRESS_TYPES = ("A", "AAAA")
+_RESEND_S = 0.3                  # 이보다 뒤에 같은 것을 또 물으면 답이 없어 다시 물은 것이다
+_SAME_LOOKUP_S = 15.0            # 답 없는 질의 뒤 이 안에 또 물으면 한 번의 조회로 본다
 # 정상 PC 도 늘 없는 이름을 묻는다: 자동 프록시 탐색, 검색 접미사, 역방향 조회 등
 _NOISE_PREFIXES = ("wpad", "isatap", "_")
 _NOISE_SUFFIXES = (".arpa", ".local", ".lan", ".home")
@@ -27,6 +29,7 @@ class _Query:
     qtype: str
     sent: list = field(default_factory=list)     # [(idx, ts)]
     reply: tuple | None = None                   # (idx, ts, rcode, ips)
+    replies: int = 0                             # 중복 캡처를 뺀 답의 수
 
 
 def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
@@ -57,8 +60,12 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                     queries.append(q)
                 q.sent.append((idx, p.ts))
             elif key in by_id:
-                if by_id[key].reply is None:
-                    by_id[key].reply = (idx, p.ts, flags & 0x0F, res.response_ips)
+                q = by_id[key]
+                if q.reply is None:
+                    q.reply = (idx, p.ts, flags & 0x0F, res.response_ips)
+                    q.replies = 1
+                elif p.ts - q.reply[1] > DUP_WINDOW_S:
+                    q.replies += 1
 
     resolved = {(q.target.client, ip) for q in queries if q.reply for ip in q.reply[3]}
     judged = {q.session_id for q in queries if q.reply}
@@ -92,7 +99,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                     asks[0][0]))
 
             if not answered:
-                retries = sum(1 for a, b in zip(asks, asks[1:]) if b[0] - a[0] > max(DUP_WINDOW_S, 0.3))
+                retries = sum(1 for a, b in zip(asks, asks[1:]) if b[0] - a[0] > _RESEND_S)
                 waited = capture_end - asks[-1][0]
                 # 같은 패킷 목록 안의 번호만 증거로 연결할 수 있다
                 ev = [(idx, "답이 없는 DNS 질의") for _, q, idx in asks if q.session_id == rep.session_id][:4]
@@ -108,7 +115,11 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                         conf = "inconclusive"    # 주소는 얻었으므로 접속 실패의 원인이라고 할 수 없다
                 else:
                     unjudged.update(q.session_id for q in mine)
-                add("dns_no_response", conf, "unknown", [why], ev, server_dead=not server_answers[server],
+                got = min((q.reply[1] for q in qs if q.reply and q.reply[2] == 0 and q.reply[1] >= asks[0][0]), default=None)
+                info = {}
+                if got is not None and SLOW_RESPONSE_S <= got - asks[0][0] <= _SAME_LOOKUP_S * 2:
+                    info["seconds"] = got - asks[0][0]      # 다른 질의로 이름을 얻기까지 늦어진 시간
+                add("dns_no_response", conf, "unknown", [why], ev, server_dead=not server_answers[server], **info,
                     edge=not retries and waited < WAIT_S)
                 continue
 
@@ -125,11 +136,41 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                 add("dns_nxdomain", "inconclusive" if busy else "confirmed", "unknown",
                     [f"DNS 서버가 {shown} 은 없는 이름이라고 답했습니다(NXDOMAIN)."]
                     + (["같은 PC 의 다른 조회는 모두 정상이라 배경 조회일 수 있습니다."] if busy else []), ev)
-            elif ts - last.sent[0][1] >= SLOW_RESPONSE_S:
-                took = ts - last.sent[0][1]
-                add("dns_slow", "likely", "unknown", [f"{shown} ({qtype}) 조회에 {took:.1f}초 걸렸습니다."], ev,
-                    seconds=took)
+            else:
+                rep, took, lost = max((_delay(q, mine) for q in answered), key=lambda x: x[1])
+                if took < SLOW_RESPONSE_S:
+                    continue
+                idx, ts = rep.reply[:2]
+                ev = [(rep.sent[0][0], "DNS 질의"), (idx, "DNS 답")]
+                why = [f"{shown} ({qtype}) 조회에 {took:.1f}초 걸렸습니다."]
+                if lost:
+                    n, last_wait = lost
+                    why = [f"{shown} ({qtype}) 를 물은 질의 {n}개에 답이 없어 다시 물었습니다. 첫 질의부터 답까지 {took:.1f}초 걸렸습니다.",
+                           f"다시 물은 질의의 답은 {last_wait * 1000:.0f} ms 만에 왔습니다. DNS 서버가 느린 것보다 앞선 질의나 그 답이 사라진 것으로 보입니다."]
+                    ev = [(i, "답을 받지 못한 DNS 질의" if t < ts - last_wait - _RESEND_S / 2 else "다시 물은 DNS 질의")
+                          for i, t in rep.sent][:4] + ev[1:]
+                add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0)
     return observations, resolved, judged, unjudged - judged
+
+
+def _delay(q: _Query, mine: list[_Query]) -> tuple[_Query, float, tuple[int, float] | None]:
+    """(질의, 첫 질의부터 답까지, 사라진 질의가 있으면 (그 수, 마지막 질의부터 답까지)).
+
+    다시 물을 때 번호나 포트를 바꾸는 PC 도 있어, 바로 앞에서 답 없이 끝난 같은 이름의 질의를 이어서 본다.
+    """
+    ts = q.reply[1]
+    sent = [t for _, t in q.sent if t <= ts]
+    start = sent[0]
+    for t, other in sorted(((x.sent[0][1], x) for x in mine if x is not q and x.reply is None), key=lambda x: -x[0]):
+        if 0 <= start - t <= _SAME_LOOKUP_S:
+            sent += [y for _, y in other.sent if y <= ts]
+            start = t
+    sent.sort()
+    asks = [t for i, t in enumerate(sent) if i == 0 or t - sent[i - 1] > _RESEND_S]
+    wait = ts - asks[-1]
+    # 서버가 느려서 늦은 것이면 다시 물은 만큼 답도 여러 번 온다
+    lost = (len(asks) - 1, wait) if len(asks) > 1 and wait < _RESEND_S and q.replies == 1 else None
+    return q, ts - start, lost
 
 
 def _is_noise(name: str, good: set[str]) -> bool:

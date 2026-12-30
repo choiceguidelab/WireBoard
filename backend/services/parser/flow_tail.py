@@ -236,6 +236,9 @@ class FlowTail:
                 if served is not None:
                     me.waits.add(served, ts - asked, asked, me.rtt, me.request, bytes.fromhex(p.payload_hex), n)
             me.asked = None
+        else:
+            me.waits.more(n)
+        peer.waits.next_request()
         # 작은 데이터만으로는 요청으로 보지 않지만, 큰 요청의 작은 끝 조각은 요청의 일부다
         if peer.asked is not None:
             peer.asked = [ts, end, None]
