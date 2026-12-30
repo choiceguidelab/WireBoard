@@ -197,6 +197,7 @@ let v='C',s='problem',sel=0,q='',raw='';
 const e=x=>String(x).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const IC={ok:'✓',bad:'✕',slow:'!',unk:'?',skip:'–'};
 const tag=([k,x])=>`<span class="tag ${k}"><span aria-hidden="true">${IC[k]}</span>${e(x)}</span>`;
+const cell=x=>x[0]=='skip'&&['시작 안 함','안 씀','UDP'].includes(x[1])?`<span class="tag skip" role="img" title="${x[1]}" aria-label="${x[1]}">–</span>`:tag(x);
 const cmd=c=>`<div class="cmd"><pre>${e(c)}</pre><button class="b" data-copy="${e(c)}">복사</button></div>`;
 const evT=f=>`<table class="ev">${f.ev.map(([n,t,x])=>`<tr><td><button data-pkt="${n}"><span class="m t2">#${n}</span><span class="m t2">${t}</span><span>${e(x)}</span><span class="go">${S[s].har?'요청':'패킷'} 보기</span></button></td></tr>`).join('')}</table>`;
 const list=a=>`<ul class="pl">${a.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`;
@@ -204,7 +205,7 @@ const facts=(f,c)=>`<dl class="facts"><div><dt>어느 쪽</dt><dd>${f.side}</dd>
 const nx=(a,n)=>a.slice(0,n||9).map(([t,c],i)=>`<div style="margin-top:${i?10:0}px">${e(t)}${cmd(c)}</div>`).join('');
 const hand=f=>`[결론] ${f.title}\n[근거] ${f.sub}\n[대상] ${f.srcs.join(', ')} → ${f.name&&!S[s].har?f.name+' ':''}${f.dst}${f.port?':'+f.port:''}${S[s].har?f.name:''}\n[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] ${S[s].file}\n${f.ev.map(x=>`  #${x[0]} ${x[1]} ${x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n[요청] ${f.ask}`;
 
-function head(){const d=S[s];return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button></nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
+function head(){const d=S[s];return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button>${v=='C'?`<button class="b" data-lang>${en?'한국어':'English'}</button>`:''}</nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
 const names=()=>S[s].har?HS:ST;
 
 function A(){const d=S[s],f=d.f[sel];
@@ -240,7 +241,7 @@ function B(){const d=S[s],f=d.f[sel];
 function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
  const vis=rows.map((r,i)=>[r,i]).filter(([r])=>hit(r));
  let cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];
- const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${tag(x)}</td>`).join('')}</tr>`;
+ const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${cell(x)}</td>`).join('')}</tr>`;
  let ans;
  if(!f)ans=`<h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p><div class="q"><h2>다음에 할 일</h2>증상이 있을 때 이 주소만 골라 다시 캡처합니다${cmd("diagnose sniffer packet any 'host "+raw.replace(/[^\w.:-]/g,'')+"' 6 0 l")}</div>`;
  else if(f.normal&&d.f.length)ans=`<h1>이 통신에서는 문제를 찾지 못했습니다</h1><p class="t2">${f.src} → ${f.dst} ${e(f.name)} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.</p>`;
@@ -255,16 +256,85 @@ function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[])
  return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(vis.length?`${vis.length}줄이 맞습니다`:'맞는 통신 없음'):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
  <div class="Cg"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${vis.map(row).join('')||`<tr><td colspan="6">맞는 통신이 없습니다.</td></tr>`}</tbody></table>${d.f.length>1?'<i data-m="다른문제"></i>':''}</section><section class="card ans">${ans}</section></div></main>`}
 
+/* 영어 화면 (시안 C만). 시안이라 그려진 문장을 규칙으로 바꾼다. 제품은 문구 키를 쓴다 (SPEC.md). */
+let en=location.search.includes('en');
+const c1=(n,a,b)=>n+' '+(n=='1'?a:b);
+const EN=[
+[/접속 요청\(SYN\)을 보냈지만 응답이 한 번도 보이지 않습니다\./g,'Connection requests (SYN) were sent, but no reply was seen.'],
+[/이 목적지로 간 연결 1건 중 1건이 실패했습니다\./g,'The only connection to this destination failed.'],
+[/이 목적지로 간 연결 (\d+)건이 모두 실패했습니다\./g,'All $1 connections to this destination failed.'],
+[/요청을 받았다는 확인\(ACK\)은 12 ms 만에 왔습니다\. 네트워크 왕복은 빠르고, 응답을 만드는 데 오래 걸렸습니다\./g,'The server acknowledged the request (ACK) in 12 ms. The network round trip is fast; producing the response took long.'],
+[/TCP 연결은 됐지만 서버가 handshake_failure\(40\) 를 보내고 끊었습니다\. TLS 버전이나 암호 방식이 서로 맞지 않을 때 자주 나옵니다\./g,'TCP connected, but the server sent handshake_failure(40) and closed. Common when TLS versions or ciphers do not match.'],
+[/PC에서 나간 패킷 96개만 있고 돌아온 패킷이 없습니다\. 연결을 시작하는 부분도 캡처 전에 지나갔습니다\./g,'Only 96 outgoing packets were captured and none coming back. The connections also started before the capture.'],
+[/네트워크가 정상이라는 뜻은 아닙니다\. 18:00:00부터 20초 동안 이 지점을 지난 통신만 봤습니다\./g,'This does not mean the network is healthy. Only traffic passing this point for 20 seconds from 18:00:00 was checked.'],
+[/응답은 88 ms 만에 왔습니다\. 시간이 초과된 것은 아닙니다\./g,'The response came back in 88 ms, so this is not a timeout.'],
+[/이 요청의 전체 시간 4\.23초 중 4\.2초가 서버 응답을 기다린 시간입니다\. 나머지 23건은 모두 0\.2초 안에 끝났습니다\./g,'4.2 s of the 4.23 s total was spent waiting for the server. The other 23 requests all finished within 0.2 s.'],
+[/HAR는 브라우저가 적은 기록입니다\. 패킷이 없어 재전송, 연결 거부, 경로 문제는 볼 수 없습니다\./g,'A HAR file is a browser log. It has no packets, so retransmissions, refused connections and path problems cannot be seen.'],
+[/(\d+\.\d+\.\d+\.\d+)이 (\S+)에 접속하지 못했습니다/g,(m,a,d)=>a+' could not connect to '+d.replace('(',' (')],
+[/PC (\d+)대가 (\S+)에 접속하지 못했습니다/g,(m,a,d)=>a+' PCs could not connect to '+d.replace('(',' (')],
+[/(\S+) 서버가 첫 응답까지 3\.2초 걸렸습니다/g,(m,a)=>'Server '+a+' took 3.2 s to start responding'],
+[/pay\.example\.net 서버가 TLS 연결을 거절했습니다/g,'Server pay.example.net rejected the TLS connection'],
+[/shop\.example\.com\/api\/item\/11 요청에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for shop.example.com/api/item/11'],
+[/shop\.example\.com\/api\/item\/6 응답에 4\.2초 걸렸습니다/g,'shop.example.com/api/item/6 took 4.2 s to respond'],
+[/이 캡처로는 판단할 수 없습니다/g,'This capture is not enough to tell'],
+[/이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다/g,'No failed or slow traffic was found in this capture'],
+[/이 통신에서는 문제를 찾지 못했습니다/g,'No problem was found in this traffic'],
+[/“([^”]*)” 는 이 캡처에 없습니다/g,'“$1” is not in this capture'],
+[/신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간\((.+?\))\) 밖입니다\. 다른 결과를 이 신고의 원인으로 보지 마세요\./g,'The reported traffic did not pass this point, or happened outside the capture window ($1). Do not treat other results as the cause of this report.'],
+[/\. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간\((.+?\))\)에 들어 있는지 확인하세요\./g,'. If this is the reported address, check that the symptom happened within the capture window ($1).'],
+[/신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다\. 없다면 증상이 있을 때 다시 캡처합니다/g,'First check that the reported time and PC are in this capture. If not, capture again while the symptom is happening'],
+[/증상이 있을 때 이 주소만 골라 다시 캡처합니다/g,'Capture only this address again while the symptom is happening'],
+[/방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다 \(FortiGate, 끝나면 diagnose debug disable\)/g,'Check whether it passes the firewall and, if blocked, why (FortiGate; run diagnose debug disable when done)'],
+[/서버에 요청이 도착하는지 봅니다 \(서버에서\)/g,'Check whether the request reaches the server (run on the server)'],
+[/양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다 \(FortiGate\)/g,'Capture both directions: start the capture first, then reproduce the symptom (FortiGate)'],
+[/서버 담당에게 이 시각의 POST \/v1\/orders 처리 기록을 요청합니다\. 서버에서 응답 시각을 직접 볼 수도 있습니다/g,'Ask the server team for the POST /v1/orders logs at this time. You can also watch response times on the server'],
+[/같은 PC에서 TLS 버전을 바꿔 가며 접속해 봅니다/g,'Try different TLS versions from the same PC'],
+[/응답 머리글에서 누가 보냈는지 봅니다/g,'Check the response headers to see who sent it'],
+[/같은 요청을 다시 보내 항상 느린지 봅니다/g,'Send the same request again to see if it is always slow'],
+[/위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요\./g,'Please check whether this connection request passed the device at the time above and, if blocked, by which policy.'],
+[/위 시각 POST \/v1\/orders 의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of POST /v1/orders at the time above.'],
+[/위 시각의 TLS 거절 기록과, 서버가 허용하는 TLS 버전·암호 방식을 알려 주세요\./g,'Please share the TLS rejection logs at the time above and the TLS versions and ciphers the server allows.'],
+[/양방향이 보이는 지점에서, 접속을 시작하기 전부터 다시 캡처해 주세요\./g,'Please capture again at a point that sees both directions, starting before the connection is opened.'],
+[/위 시각 503 을 만든 장비와 이유를 확인해 주세요\./g,'Please check which device produced the 503 at the time above, and why.'],
+[/위 시각 \/api\/item\/6 의 처리 시간을 확인해 주세요\./g,'Please check the processing time of /api/item/6 at the time above.'],
+[/요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지/g,'Whether the request reached the server, or the reply was dropped on the way back'],
+[/서버 안에서 왜 늦었는지 \(DB, 프로그램, 부하\)/g,'Why it was slow inside the server (DB, application, load)'],
+[/서버가 거절한 정확한 이유/g,'The exact reason the server rejected it'],[/중간 장비가 서버 대신 보냈는지/g,'Whether a device in between sent it on behalf of the server'],
+[/실제로 응답이 없었는지, 캡처가 못 잡은 것인지/g,'Whether there was really no reply, or the capture missed it'],[/왕복 시간, 연결 성공 여부/g,'Round-trip time and whether the connections succeeded'],
+[/서버와 앞단 장비\(프록시\) 중 누가 503을 만들었는지/g,'Whether the server or a proxy in front of it produced the 503'],
+[/서버가 늦은 이유/g,'Why the server was slow'],[/패킷 손실이 있었는지 \(HAR에는 패킷이 없음\)/g,'Whether packets were lost (a HAR has no packets)'],
+[/캡처 전후에 있었던 문제/g,'Problems before or after the capture'],[/이 지점을 지나지 않은 통신/g,'Traffic that did not pass this point'],
+[/“무응답”은 확인됨\. 어디서 버려졌는지는 별개/g,'“No reply” is confirmed; where it was dropped is a separate question'],
+[/왕복 12 ms, 재전송 없음, 응답만 3\.2초/g,'round trip 12 ms, no retransmission, only the response took 3.2 s'],
+[/서버 주소에서 온 alert 패킷이 있음/g,'an alert packet came from the server address'],[/한쪽 방향만 캡처됨/g,'only one direction was captured'],[/503 응답이 기록됨/g,'a 503 response was recorded'],[/같은 서버의 다른 요청은 빠름/g,'other requests to the same server are fast'],
+[/DNS (\d+)건 모두 응답, 가장 느린 것 4 ms/g,'All $1 DNS queries answered, slowest 4 ms'],[/TCP 연결 (\d+)건 모두 성공, 재전송 0건/g,'All $1 TCP connections succeeded, 0 retransmissions'],[/TLS (\d+)건 모두 성공/g,'All $1 TLS handshakes succeeded'],[/첫 응답이 가장 늦은 것 42 ms/g,'Slowest first response 42 ms'],[/중간에 끊긴 연결 0건/g,'0 connections dropped midway'],
+[/DNS 응답: (\S+) = (\S+)/g,'DNS reply: $1 = $2'],[/첫 접속 요청\(SYN\)/g,'First connection request (SYN)'],[/1초 뒤 다시 요청\. 응답 없음/g,'Retried 1 s later. No reply'],[/15초 뒤 5번째 요청\. 응답 없음/g,'5th request, 15 s later. No reply'],
+[/서버가 요청을 받았다고 확인 \(12 ms\)/g,'Server acknowledged the request (12 ms)'],[/첫 응답 도착 \(3\.2초 뒤\)/g,'First response arrived (3.2 s later)'],[/PC가 TLS 시작: /g,'PC started TLS: '],[/서버가 alert: /g,'Server alert: '],[/서버가 연결 종료 \(FIN\)/g,'Server closed the connection (FIN)'],
+[/첫 패킷이 이미 데이터 전송 중/g,'First packet is already mid-transfer'],[/마지막 패킷\. 여기까지 받은 패킷 0개/g,'Last packet. 0 packets received up to here'],[/기다린 시간 4,200 ms/g,'waited 4,200 ms'],[/바로 앞 요청 (\S+) · 70 ms \(정상\)/g,'Previous request $1 · 70 ms (normal)'],
+[/실제 제품에서는 지금 있는 세션 화면\(Ladder, Packets\)이 (#\d+) 위치에서 열립니다\./g,'In the product, the existing session view (Ladder, Packets) opens at $1.'],
+[/문제 (\d+)건을 영향이 큰 순서로 보여 줍니다/g,(m,n)=>n=='1'?'1 problem found':n+' problems, largest impact first'],[/판단할 수 있는 연결 없음/g,'No connection can be judged'],[/문제를 찾지 못했습니다/g,'No problem found'],[/맞는 통신이 없습니다\./g,'No matching traffic.'],[/맞는 통신 없음/g,'No matching traffic'],[/(\d+)줄이 맞습니다/g,(m,n)=>c1(n,'match','matches')],
+[/([\d,]+)건 중 ([\d,]+)건 실패/g,'$2 of $1 failed'],[/([\d,]+)건 중 ([\d,]+)건 느림/g,'$2 of $1 slow'],[/([\d,]+)건 중 ([\d,]+)건/g,'$2 of $1'],[/연결 12건 모두/g,'All 12 connections'],[/([\d,]+)건 정상/g,'$1 OK'],
+[/연결 ([\d,]+)건/g,'$1 connections'],[/요청 (\d+)건/g,'$1 requests'],[/패킷 ([\d,]+)개/g,'$1 packets'],[/ 외 (\d+)대/g,' +$1'],[/ 외 (\d+)곳/g,' +$1'],[/PC (\d+)대/g,(m,n)=>c1(n,'PC','PCs')],[/목적지 (\d+)곳/g,'$1 destinations'],
+[/신고받은 주소나 이름/g,'Reported address or name'],[/예: 192\.0\.2\.10 또는/g,'e.g. 192.0.2.10 or'],[/신고한 PC 주소/g,'reporting PC address'],
+[/전체 패킷/g,'All packets'],[/전체 요청/g,'All requests'],[/통계와 도구/g,'Stats &amp; tools'],[/내보내기/g,'Export'],[/새 파일/g,'New file'],[/닫기/g,'Close'],
+[/누가 → 어디로/g,'Who → where'],[/TCP 연결/g,'TCP connect'],[/요청 보냄/g,'Send'],[/내려받기/g,'Download'],[/서버 응답/g,'Response'],[/DNS 서버/g,'DNS server'],[/나머지 요청/g,'Other requests'],[/브라우저/g,'Browser'],
+[/\[결론\]/g,'[Finding]'],[/\[근거\]/g,'[Basis]'],[/\[대상\]/g,'[Endpoints]'],[/\[시각\]/g,'[Time]'],[/\[확실한 정도\]/g,'[Confidence]'],[/\[어느 쪽\]/g,'[Which side]'],[/\[증거\]/g,'[Evidence]'],[/\[이 캡처로 알 수 없는 것\]/g,'[Cannot tell from this capture]'],[/\[요청\]/g,'[Request]'],
+[/이 캡처로 알 수 없는 것/g,'Cannot tell from this capture'],[/이 캡처로는 알 수 없음/g,'Cannot tell from this capture'],[/알 수 없음/g,'Unknown'],[/어느 쪽/g,'Which side'],[/확실한 정도/g,'Confidence'],[/확인됨/g,'Confirmed'],[/가능성 높음/g,'Likely'],[/판단 불가/g,'Inconclusive'],[/범위/g,'Scope'],[/시각 \(KST\)/g,'Time (KST)'],
+[/다음에 할 일/g,'What to do next'],[/확인한 것/g,'What was checked'],[/넘겨줄 내용 복사/g,'Copy handoff note'],[/(패킷|요청) 흐름 열기/g,(m,a)=>a=='패킷'?'Open packet flow':'Open request flow'],[/증거 패킷/g,'Evidence packets'],[/증거 요청/g,'Evidence requests'],[/누르면 그 위치가 열립니다/g,'Click to open at that point'],[/(패킷|요청) 보기/g,'View'],[/복사했습니다/g,'Copied'],[/복사/g,'Copy'],
+[/서버 쪽이 끊음/g,'Closed by server side'],[/서버 쪽/g,'Server side'],[/서버가 거절/g,'Rejected'],[/서버가 끊음/g,'Server closed'],[/무응답/g,'No reply'],[/시작 안 함/g,'Not started'],[/안 보임/g,'Not seen'],[/안 씀/g,'Not used'],[/시작 못 잡음/g,'Start missed'],[/받은 것 0개/g,'0 received'],[/다시 씀/g,'Reused'],[/0\.2초 안/g,'&lt; 0.2 s'],[/([\d.]+)초/g,'$1 s'],
+[/SYN 다시/g,'SYN retry'],[/TLS 시작/g,'TLS start'],[/거절: /g,'Rejected: '],[/서버가 종료 \(FIN\)/g,'Server closed (FIN)'],[/받았다는 확인 \(ACK\)/g,'Acknowledged (ACK)'],[/데이터 300 B/g,'Data 300 B'],[/응답 200|200 응답/g,'200 response'],[/503 응답/g,'503 response'],[/보냄/g,'Sent'],[/받음/g,'Received'],[/요청/g,'Request'],[/종료/g,'Close'],[/됨/g,'OK'],[/연결/g,'Connect']];
+const tr=h=>en&&v=='C'?EN.reduce((x,[a,b])=>x.replace(a,b),h):h;
 function draw(){const sw=document.getElementById('sw');
  sw.innerHTML=`<b>시안 비교용 막대 (제품 화면 아님)</b><div>시안 ${Object.keys(V).map(k=>`<button data-v="${k}" aria-pressed="${k==v}">${k}. ${V[k]}</button>`).join('')}</div><div>상태 ${Object.keys(S).map(k=>`<button data-s="${k}" aria-pressed="${k==s}">${S[k].label}</button>`).join('')}</div><div><button data-th>밝게/어둡게</button></div>`;
- document.getElementById('app').innerHTML=head()+({A,B,C}[v])();
+ document.getElementById('app').innerHTML=tr(head()+({A,B,C}[v])());document.documentElement.lang=en&&v=='C'?'en':'ko';
  const h='#'+v+'/'+s;if(location.hash!=h)history.replaceState(null,'',h)}
 function drawer(n){const f=S[s].f[sel],D=document.getElementById('dr');if(!f)return;const L=f.lad.steps;
- D.innerHTML=`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${f.lad.src} → ${f.lad.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${(L.some(x=>x[0]==n)?L:[f.ev.find(x=>x[0]==n)].map(x=>[x[0],x[1].slice(0,8),null,x[2]]).concat(L)).map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`;D.hidden=false;D.querySelector('[data-close]').focus()}
-let tm;function toast(x){const t=document.getElementById('toast');t.textContent=x;t.hidden=false;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,1600)}
+ D.innerHTML=tr(`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${f.lad.src} → ${f.lad.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${(L.some(x=>x[0]==n)?L:[f.ev.find(x=>x[0]==n)].map(x=>[x[0],x[1].slice(0,8),null,x[2]]).concat(L)).map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`);D.hidden=false;D.querySelector('[data-close]').focus()}
+let tm;function toast(x){const t=document.getElementById('toast');t.textContent=tr(x);t.hidden=false;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,1600)}
 async function copy(x){try{await navigator.clipboard.writeText(x)}catch(_){const a=document.createElement('textarea');a.value=x;document.body.append(a);a.select();document.execCommand('copy');a.remove()}toast('복사했습니다')}
-document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-copy],[data-pkt],[data-close],[data-sel]');if(!t)return;const d=t.dataset;
+document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-lang],[data-copy],[data-pkt],[data-close],[data-sel]');if(!t)return;const d=t.dataset;
  if(d.v)v=d.v,sel=0,q=raw='';else if(d.s)s=d.s,sel=0,q=raw='';else if('th'in d){const r=document.documentElement;r.dataset.theme=r.dataset.theme=='dark'?'light':'dark';return}
+ else if('lang'in d)en=!en;
  else if('copy'in d)return copy(d.copy);else if(d.pkt)return drawer(+d.pkt);else if('close'in d)return document.getElementById('dr').hidden=true;else if(d.sel){sel=+d.sel}
  document.getElementById('dr').hidden=true;draw();if(d.sel){const b=document.querySelector(`tr[data-sel="${sel}"] .who`);b&&b.focus({preventScroll:true})}});
 document.addEventListener('input',ev=>{if(ev.target.id!='ask')return;raw=ev.target.value.trim();q=raw.toLowerCase();sel=0;const p=ev.target.selectionStart;draw();const i=document.getElementById('ask');i.focus();i.setSelectionRange(p,p)});

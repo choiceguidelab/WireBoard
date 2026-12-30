@@ -1,8 +1,8 @@
 # 첫 화면 시안과 추천 (이슈 #2)
 
-상태: **시안 C로 확정** (2026-12-30, 제품 소유자 선택). 화면 언어와 기본 명령은 아직 정하지 않았다. v7.13.5 기준.
+상태: **시안 C로 확정** (2026-12-30, 제품 소유자 선택). 화면 언어는 **한국어와 영어 둘 다**(같은 날 결정). 기본 명령은 아직 정하지 않았다. v7.13.5 기준.
 
-- 시안 열기: [`mockups.html`](mockups.html)을 내려받아 브라우저로 연다. 위 노란 막대에서 시안 3개와 상태 6개를 바꿔 본다. 외부 자원은 쓰지 않는다.
+- 시안 열기: [`mockups.html`](mockups.html)을 내려받아 브라우저로 연다. 위 노란 막대에서 시안 3개와 상태 6개를 바꿔 본다. 시안 C는 오른쪽 위 단추로 영어 화면도 볼 수 있다. 외부 자원은 쓰지 않는다.
 - 만드는 방법: [`SPEC.md`](SPEC.md)
 
 ## 확정: C. 신고 대조표
@@ -24,10 +24,10 @@ A와 B에도 신고 주소 칸을 붙일 수는 있다. 하지만 여러 통신�
 
 | 상태 | A | B | C (확정) |
 | --- | --- | --- | --- |
-| 문제 있음 | [보기](img/A_problem.png) | [보기](img/B_problem.png) | [보기](img/C_problem.png) · [밝은 화면](img/C_problem_light.png) |
+| 문제 있음 | [보기](img/A_problem.png) | [보기](img/B_problem.png) | [보기](img/C_problem.png) · [밝은 화면](img/C_problem_light.png) · [영어](img/C_problem_en.png) |
 | 문제를 찾지 못함 | [보기](img/A_none.png) | [보기](img/B_none.png) | [보기](img/C_none.png) |
 | 판단 불가 | [보기](img/A_inconclusive.png) | [보기](img/B_inconclusive.png) | [보기](img/C_inconclusive.png) |
-| 여러 문제 | [보기](img/A_multi.png) | [보기](img/B_multi.png) | [보기](img/C_multi.png) |
+| 여러 문제 | [보기](img/A_multi.png) | [보기](img/B_multi.png) | [보기](img/C_multi.png) · [영어](img/C_multi_en.png) |
 | 대용량 | [보기](img/A_big.png) | [보기](img/B_big.png) | [보기](img/C_big.png) |
 | HAR | [보기](img/A_har.png) | [보기](img/B_har.png) | [보기](img/C_har.png) |
 | 신고 주소가 없음 | | | [보기](img/C_not_in_capture.png) |
@@ -110,7 +110,7 @@ A와 B에도 신고 주소 칸을 붙일 수는 있다. 하지만 여러 통신�
 ## 소유자가 정할 것
 
 1. ~~화면 방향~~ C로 정함 (2026-12-30).
-2. 화면 언어: 지금 앱은 영어, 시안은 한국어다. 한국어로 할지, 영어로 할지, 둘 다 할지.
+2. ~~화면 언어~~ 한국어와 영어 둘 다로 정함 (2026-12-30).
 3. 다음 할 일의 기본 명령: 시안은 FortiGate를 먼저, 서버의 tcpdump를 그다음에 둔다.
 
 ## 확인하지 못한 것
@@ -118,4 +118,5 @@ A와 B에도 신고 주소 칸을 붙일 수는 있다. 하지만 여러 통신�
 - 실제 운영자가 쓰는 모습. 추천은 합성 캡처와 화면 측정에 근거한 판단이다.
 - FortiGate 명령을 실제 장비에서 실행해 보지 않았다.
 - Windows EXE, 실제 대용량 캡처, 목적지가 수백 곳인 문제 목록.
+- 영어 문구는 영어를 쓰는 운영자에게 검토받지 않았다.
 - 시안의 답은 손으로 쓴 것이다. 앱이 이 답을 만들어 낼 수 있는지는 개발과 품질 검증이 확인해야 한다.
