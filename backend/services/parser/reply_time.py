@@ -18,6 +18,8 @@ _TIMERS = (20, 25, 30, 40, 45, 50, 55, 60, 90, 100, 110, 120, 180, 240, 300)
 # SQL Server, Oracle, MySQL, PostgreSQL, DB2, Firebird, Redis, Cassandra, MongoDB
 DB_PORTS = {1433, 1521, 3306, 5432, 5433, 6432, 50000, 3050, 6379, 9042, 27017, 27018, 27019}
 
+HELD_SHAPE = ("held.shape", {})
+
 METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"PATCH ", b"OPTIONS ")
 _SAYS_LONG_POLL = re.compile(rb"long-?poll|comet", re.I)
 _NAMED = re.compile(rb"[/?&_=.-]poll(ing)?(?=[/?&=\s])|[?&]watch=(1|true)\b"
@@ -158,8 +160,8 @@ class Waits:
         if self.worst is None or served > self.worst[0][0]:
             self.worst = (item, small, not path, kind == "hinted")
 
-    def judge(self, db: bool = False) -> tuple[tuple | None, str, bool]:
-        """(말할 답, 일부러 늦춘 것일 수 있는 이유, 이름만 비슷했는가). 이유가 비면 느린 서버로 볼 만하다.
+    def judge(self, db: bool = False) -> tuple[tuple | None, tuple[str, dict] | None, bool]:
+        """(말할 답, 일부러 늦춘 것일 수 있는 이유, 이름만 비슷했는가). 이유는 (문구 키, 값)이고, None 이면 느린 서버로 볼 만하다.
 
         db: 알려진 DB 포트. 늦은 답이 들쭉날쭉하면 느린 질의일 가능성이 크므로 규칙적인 되풀이만 기다림으로 본다.
         """
@@ -169,18 +171,18 @@ class Waits:
             worst = (self.named, True, False, True)
         if worst is None:
             waited = max((x for x in (self.held, self.named) if x), key=lambda x: x[0], default=None)
-            return waited, "요청이나 답의 내용이 새 소식을 기다리는 통신(롱 폴링, 이벤트 스트림, DB 알림 대기)의 모양입니다.", False
+            return waited, HELD_SHAPE, False
         item, small, opaque, hint = worst
         if self.n >= 3 and self.small and self.high >= 10 and self.high - self.low <= self.high * 0.02:
-            return item, f"{self.n}번 모두 {self.high:.0f}초쯤으로 같아 정해 둔 시간까지 기다렸다 답한 모양입니다.", hint
+            return item, ("held.equal", {"n": self.n, "seconds": self.high}), hint
         if not db and small:
             if self.n >= 3 and self.again >= self.n - 1 and self.small and self.same_path:
-                return item, f"늦은 답을 받자마자 같은 모양으로 다시 묻기를 {self.n}번 되풀이했습니다.", hint
+                return item, ("held.loop", {"n": self.n}), hint
             if any(abs(item[0] - x) <= 0.1 for x in _TIMERS):
-                return item, f"기다린 시간이 {item[0]:.0f}초로 딱 떨어져 정해 둔 시간까지 기다렸다 답한 모양입니다.", hint
+                return item, ("held.timer", {"seconds": item[0]}), hint
             if opaque and item[0] >= LONG_S:
-                return item, "내용이 보이지 않는 통신에서 이만큼 긴 대기는 새 소식을 기다리는 통신에서도 흔합니다.", hint
-        return item, "", hint
+                return item, ("held.opaque", {}), hint
+        return item, None, hint
 
     def is_holding(self, db: bool = False) -> bool:
         """이 통신이 답을 일부러 늦추는 것으로 보인 적이 있는가."""

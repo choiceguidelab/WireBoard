@@ -8,8 +8,9 @@ import struct
 from collections import defaultdict
 from dataclasses import dataclass, field
 
+from services.diagnosis.messages import say
 from services.diagnosis.model import DUP_WINDOW_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, payload
-from services.diagnosis.wording import clean
+from services.diagnosis.wording import captured
 from services.payload_extractor.dns_extractor import DNSExtractor
 
 _extractor = DNSExtractor()
@@ -84,7 +85,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
 
     for (client, name, qtype), qs in lookups.items():
         ok_elsewhere = name in good_names[client]
-        shown = clean(name)
+        shown = {"name": captured(name), "type": qtype}
         sent = sorted(((ts, q, idx) for q in qs for idx, ts in q.sent), key=lambda x: x[0])
         for server in dict.fromkeys(q.target.server for q in qs):
             mine = [q for q in qs if q.target.server == server]
@@ -102,13 +103,13 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                 retries = sum(1 for a, b in zip(asks, asks[1:]) if b[0] - a[0] > _RESEND_S)
                 waited = capture_end - asks[-1][0]
                 # 같은 패킷 목록 안의 번호만 증거로 연결할 수 있다
-                ev = [(idx, "답이 없는 DNS 질의") for _, q, idx in asks if q.session_id == rep.session_id][:4]
+                ev = [(idx, say("ev.dns_no_answer")) for _, q, idx in asks if q.session_id == rep.session_id][:4]
                 if retries:
-                    conf, why = "confirmed", f"{shown} ({qtype}) 를 {retries + 1}번 물었지만 답이 없습니다."
+                    conf, why = "confirmed", say("why.dns_no_answer", **shown, n=retries + 1)
                 elif waited >= WAIT_S:
-                    conf, why = "likely", f"{shown} ({qtype}) 를 묻고 {waited:.0f}초 동안 답이 없습니다."
+                    conf, why = "likely", say("why.dns_waited", **shown, seconds=waited)
                 else:
-                    conf, why = "inconclusive", f"{shown} ({qtype}) 질의 직후 캡처가 끝났습니다."
+                    conf, why = "inconclusive", say("why.dns_edge", **shown)
                 if conf != "inconclusive":
                     judged.update(q.session_id for q in mine)
                     if qtype not in _ADDRESS_TYPES or (ok_elsewhere and server_answers[server]):
@@ -126,28 +127,27 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
             last = answered[-1]
             idx, ts, rcode, _ = last.reply
             rep = last
-            ev = [(last.sent[0][0], "DNS 질의"), (idx, "DNS 답")]
+            ev = [(last.sent[0][0], say("ev.dns_query")), (idx, say("ev.dns_reply"))]
             if rcode in (2, 5) and not ok_elsewhere and qtype in _ADDRESS_TYPES:
-                code = "SERVFAIL" if rcode == 2 else "REFUSED"
-                add("dns_" + code.lower(), "confirmed", "server",
-                    [f"DNS 서버가 {shown} ({qtype}) 조회에 {code} 로 답했습니다."], ev)
+                kind = "dns_servfail" if rcode == 2 else "dns_refused"
+                add(kind, "confirmed", "server", [say(f"why.{kind}", **shown)], ev)
             elif rcode == 3 and qtype in _ADDRESS_TYPES and not _is_noise(name, good_names[client]):
                 busy = len(good_names[client]) >= 5 and len(asks) == 1
                 add("dns_nxdomain", "inconclusive" if busy else "confirmed", "unknown",
-                    [f"DNS 서버가 {shown} 은 없는 이름이라고 답했습니다(NXDOMAIN)."]
-                    + (["같은 PC 의 다른 조회는 모두 정상이라 배경 조회일 수 있습니다."] if busy else []), ev)
+                    [say("why.dns_nxdomain", name=shown["name"])]
+                    + ([say("why.dns_background")] if busy else []), ev)
             else:
                 rep, took, lost = max((_delay(q, mine) for q in answered), key=lambda x: x[1])
                 if took < SLOW_RESPONSE_S:
                     continue
                 idx, ts = rep.reply[:2]
-                ev = [(rep.sent[0][0], "DNS 질의"), (idx, "DNS 답")]
-                why = [f"{shown} ({qtype}) 조회에 {took:.1f}초 걸렸습니다."]
+                ev = [(rep.sent[0][0], say("ev.dns_query")), (idx, say("ev.dns_reply"))]
+                why = [say("why.dns_slow", **shown, seconds=took)]
                 if lost:
                     n, last_wait = lost
-                    why = [f"{shown} ({qtype}) 를 물은 질의 {n}개에 답이 없어 다시 물었습니다. 첫 질의부터 답까지 {took:.1f}초 걸렸습니다.",
-                           f"다시 물은 질의의 답은 {last_wait * 1000:.0f} ms 만에 왔습니다. DNS 서버가 느린 것보다 앞선 질의나 그 답이 사라진 것으로 보입니다."]
-                    ev = [(i, "답을 받지 못한 DNS 질의" if t < ts - last_wait - _RESEND_S / 2 else "다시 물은 DNS 질의")
+                    why = [say("why.dns_lost", **shown, n=n, seconds=took),
+                           say("why.dns_lost_quick", ms=last_wait * 1000)]
+                    ev = [(i, say("ev.dns_no_answer" if t < ts - last_wait - _RESEND_S / 2 else "ev.dns_again"))
                           for i, t in rep.sent][:4] + ev[1:]
                 add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0)
     return observations, resolved, judged, unjudged - judged

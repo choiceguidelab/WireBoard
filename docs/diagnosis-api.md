@@ -25,7 +25,8 @@
     "stages": [{"name": "dns", "result": "not_seen"}, {"name": "tcp", "result": "failed"}, {"name": "tls", "result": "not_seen"}, {"name": "response", "result": "not_seen"}, {"name": "teardown", "result": "not_seen"}],
     "evidence": [{"session_id": "…", "packet_index": 0, "note": "연결 요청"}],
     "cannot_tell": ["어디서 버려졌는지(방화벽, 경로, 서버). …"],
-    "next_steps": [{"text": "클라이언트(Windows)에서 같은 접속을 다시 확인", "command": "Test-NetConnection -ComputerName 198.51.100.20 -Port 443"}],
+    "next_steps": [{"text": "클라이언트에서 같은 접속을 다시 확인", "command": "Test-NetConnection -ComputerName 198.51.100.20 -Port 443",
+                    "command_status": "ok", "where": "windows", "stop_command": "", "notices": []}],
     "affected_sessions": 1
   }]
 }
@@ -45,9 +46,65 @@
 | `category` | `failure` = 장애. `security` = 공격 탐지기의 신호. 정상 업무와 구분할 근거가 없어 항상 `inconclusive` 이고 **`status` 를 바꾸지 않는다.** 그래서 `no_problem_found` 여도 들어 있을 수 있다. |
 | `coverage` | 판단한 세션과 근거가 모자란 세션 수. ICMP 와 원래 답이 없을 수 있는 UDP 는 둘 다에서 빠진다. |
 
+| `partial` | WireBoard 가 다 읽거나 판단하지 못한 부분이 있음(세션 수 상한, 저장하지 않은 뒷부분, 분석 중 오류). 이때 `status` 는 `no_problem_found` 가 되지 않는다. 캡처 자체의 사정(중복 제거, 캡처 전에 시작된 연결)은 여기에 들지 않는다. |
+| `limits` | `capture_limits` 와 같은 순서의 `{key, params, partial}` |
+| `capture` | `{start, end}` 캡처의 처음과 끝. UTC 초. 파일에 날짜가 없으면(상대 시각 로그 등) `null` |
+| `first_seen`, `last_seen` | 그 문제가 있던 처음과 끝. UTC 초 또는 `null`. 연결이 시작된 때가 아니라 일이 있던 때다. 응답 없음은 마지막 재시도까지다 |
+| `clients`, `servers` | 묶인 결론 안의 모든 출발지와 목적지. HAR 의 출발지처럼 모르는 것은 뺀다 |
+| 맨 바깥 `next_steps` | `status` 가 `problem` 이 아닐 때 다시 캡처하는 명령. HAR 은 빈 목록 |
+
 `kind`, `category`, `coverage` 는 제품 정의의 '진단 결과 약속'에 더한 것이다.
 
 순서: 장애(확인됨·가능성 높음) → 판단 불가 → 보안 신호. 장애 안에서는 아예 못 쓰는 문제, 쓰다가 실패한 문제, 느린 문제 순이고 같으면 영향받은 세션이 많은 순이다.
+
+## 두 언어 문구
+
+사람이 읽는 문장 옆에는 `<이름>_msg` 가 있다: `title_msg`, `why_msg[]`, `cannot_tell_msg[]`, `evidence[].note_msg`, `next_steps[].text_msg`, `notices_msg[]`, `limits[]`. 문장은 한국어이고, `_msg` 는 같은 문장의 문구 키와 값이다.
+
+```json
+{"key": "tcp_no_response.title", "params": {"path": {"key": "path.one", "params": {"client": "192.0.2.10", "to": "198.51.100.20:443"}}}}
+```
+
+문구는 `backend/services/diagnosis/messages/ko.py`, `en.py` 에 같은 키로 있다. 한쪽에 키나 자리가 없으면 시험이 실패한다. 코드 안에는 문장을 적지 않는다.
+
+| 틀 | 뜻 |
+| --- | --- |
+| `{n}` | 값 그대로. 값이 `{key, params}` 면 그 문구를 만들어 넣는다 |
+| `{n:.1}`, `{n:.0}` | 소수 첫째 자리까지, 정수로 |
+| `{n:,}`, `{n:%}` | 천 단위 쉼표, 비율을 소수 첫째 자리 퍼센트로 |
+| `{n|a|b}` | `n` 이 1 이면 a, 아니면 b |
+
+값이 `{"text": "..."}` 면 **캡처에서 온 이름**이다. 전달문에서는 따로 한 줄에 적어야 한다. 제어 문자와 보이지 않는 문자는 이미 `\u202e` 같은 표기로 바뀌었고 120자에서 잘려 `…` 가 붙는다. 탐지 규칙의 설명(`why.security` 의 `detail`)은 두 언어 모두 영어다.
+
+## 다음에 할 일과 명령
+
+명령은 `backend/services/diagnosis/commands.py` 의 함수 하나가 [명령 기준](security/SECURITY_REQUIREMENTS.md)에 따라 만든다. 화면은 그대로 보여 준다. FortiGate, 서버의 tcpdump, 그 밖의 확인 순이다.
+
+| 필드 | 뜻 |
+| --- | --- |
+| `command_status` | `ok` 명령 있음, `none` 원래 명령이 없는 일(로그 확인, HAR), `blocked` 주소나 포트를 확인하지 못해 만들지 않음 |
+| `where` | 실행할 곳: `fortigate`, `linux_server`(문제가 난 서버), `linux`, `windows`(PowerShell). 명령이 없는 일은 빈 값. 화면에 쓸 이름은 문구 `where.*` |
+| `stop_command` | 끄는 명령. debug flow 묶음에만 있다. 시작 명령과 따로 복사하게 한다 |
+| `notices` | 명령 바로 옆에 보여 줄 안내 |
+
+- 포트는 1~65535 만 받는다. 포트가 없는 통신에는 포트 자리가 없는 틀을 쓴다.
+- debug flow 묶음은 IPv4 에만 있다. IPv6 결론에서는 그 할 일을 빼고, 함수를 직접 부르면 `blocked` 다.
+
+## 신고 주소 찾기
+
+`GET /api/diagnosis/{upload_id}?q=` 에 주소, 이름, `주소:포트`, `[IPv6]:포트`, URL 을 넣으면 응답에 `search` 가 더해진다. 나머지 내용은 같다.
+
+| `search.result` | 뜻 |
+| --- | --- |
+| `finding` | 그 통신에서 찾은 결론이 있다. `search.findings` 는 `findings` 안의 순번. 50개 제한에 걸려 잘린 결론도 이때는 담는다 |
+| `no_problem` | 통신은 있고 판단했으며 문제를 찾지 못했다 |
+| `not_in_capture` | 이 캡처에 없다 |
+| `inconclusive` | 없다거나 문제없다고 할 수 없다: 판단하지 못한 통신이 더 많거나, 캡처를 다 읽지 못했거나, 찾는 이름이 없지만 이름이 안 보이는 통신이 있다 |
+
+- 주소는 정확히 같은 것만 찾는다. 이름은 전체가 같거나 앞부분만 적은 짧은 이름(`erp`)이면 찾는다. DNS 답, SNI, HTTP 의 Host, HAR 의 주소를 본다.
+- HAR 에서 경로까지 적으면 그 요청만 찾는다. `?` 뒤는 보지 않는다.
+- 보안 신호만 있으면 `no_problem` 이다.
+- 찾지 못했을 때의 `next_steps` 는 그 주소를 다시 캡처하는 명령이다. 넣은 글자가 주소가 아니면 `blocked` 다.
 
 ## 단정하지 않기 위한 규칙
 
@@ -131,6 +188,6 @@ PostgreSQL 의 `LISTEN` 은 답이 바로 오고, 알림은 나중에 요청 없
 - 캡처 지점과 상대 사이의 왕복을 잴 수 없고(중간부터 뜬 캡처) IP ID 도 쓸 수 없으면, 0.2초 안에 복구된 받는 방향 손실은 세지 못한다.
 - NAT 앞뒤가 함께 잡힌 캡처에서는 같은 실패가 주소가 다른 결론 두 개로 나온다.
 - 암호화된 뒤의 내용(HTTP 오류 코드, TLS 1.3 오류 이유)은 볼 수 없다.
-- 명령은 [명령 기준](security/SECURITY_REQUIREMENTS.md)을 따른다. 확인한 주소와 포트만 넣고, 확인하지 못하면 `command` 를 비운다. 이름이 필요한 자리는 `<도메인>` 으로 둔다.
+- debug flow 묶음과 tcpdump 명령은 실제 장비에서 실행해 보지 않았다.
 - HAR 의 `src` 는 늘 비어 있다. `dst` 는 기록의 `serverIPAddress` 가 순수한 IPv4/IPv6 일 때 그 값을, 아니면 URL 에 적힌 주소를 쓴다. Chrome 의 `[2001:db8::1]` 표기는 바깥 대괄호 한 쌍만 벗기고 똑같이 검사한다. 영역 표시(`%`)가 붙은 값은 버린다. 명령은 만들지 않는다.
 - 롱 폴링과 느린 서버를 늘 구분하지는 못한다. '느린 답과 기다리는 통신' 의 끝을 본다.

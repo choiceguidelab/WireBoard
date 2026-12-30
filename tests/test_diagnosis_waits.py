@@ -323,4 +323,4 @@ def test_commands_follow_the_screen_spec():
     assert command("nslookup", "192.0.2.53")["command"] == "nslookup '<도메인>' 192.0.2.53"
     for name in ("nslookup", "ping_big", "pathping", "connect"):
         for ip in ("192.0.2.1", "2001:db8::1"):
-            assert "Windows PowerShell" in command(name, ip, port=443)["text"], name
+            assert command(name, ip, port=443)["where"] == "windows", name

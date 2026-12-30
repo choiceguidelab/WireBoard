@@ -17,13 +17,16 @@ from services.attack_detector.dos_detector import DoSDetector
 from services.attack_detector.exfiltration_detector import ExfiltrationDetector
 from services.attack_detector.portscan_detector import PortScanDetector
 from services.diagnosis import wording
+from services.diagnosis.commands import command
 from services.diagnosis.dns_rules import analyze_dns
+from services.diagnosis.messages import Msg, say
 from services.diagnosis.model import (
     MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, payload,
 )
+from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, analyze_tcp
 from services.parser.har_parser import plain_ip
-from services.parser.reply_time import Waits, http_path
+from services.parser.reply_time import HELD_SHAPE, Waits, http_path
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +44,8 @@ _SECURITY_DETECTORS = (PortScanDetector, BeaconDetector, BruteForceDetector,
                        DDoSDetector, DoSDetector, ExfiltrationDetector)
 
 
-def diagnose(capture) -> dict:
+def diagnose(capture, query: str | None = None) -> dict:
+    """query: 신고받은 주소나 이름. 주면 그 통신에서 찾은 결과를 search 에 더한다."""
     sessions = capture.sessions
     packet_map = capture.packet_map or {}
     stats = getattr(capture, "capture_stats", None) or {}
@@ -100,7 +104,7 @@ def diagnose(capture) -> dict:
         kept = [o for o in observations if not (o.info.get("edge") and o.kind in ("tcp_no_response", "dns_no_response"))]
         edge = len(observations) - len(kept)
         observations = kept
-    findings = _group(observations, ok_targets, resolved)
+    findings = _group(observations, ok_targets, resolved, _Clock(sessions, packet_map))
     findings.sort(key=lambda f: f.pop("_order"))
     security = [] if capture.source_type == "har" else _security(sessions, packet_map, findings)
 
@@ -120,21 +124,104 @@ def diagnose(capture) -> dict:
 
     limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture)
     if judged == 0 and not ping_ok:
-        limits.append("판단할 만큼 양쪽이 다 보이는 통신이 없습니다.")
+        limits.append(say("limit.nothing_judged"))
     elif judged == 0:
-        limits.append("핑만 답을 받은 것을 확인했습니다. 서비스 접속이 되는지는 이 캡처로 알 수 없습니다.")
+        limits.append(say("limit.only_ping"))
     if edge:
-        limits.append(f"요청 {edge}개는 보낸 직후 캡처가 끝나 답이 있었는지 알 수 없습니다.")
+        limits.append(say("limit.edge", n=edge))
     findings += security
+    start, end = _capture_time(sessions, with_packets)
+    found = None
+    if query is not None:
+        found = search(query, capture, findings, flows, partial=bool(stats.get("dropped_flow_packets")))
     if len(findings) > MAX_FINDINGS:
-        limits.append(f"결론이 {len(findings)}개라 영향이 큰 {MAX_FINDINGS}개만 담았습니다.")
-        findings = findings[:MAX_FINDINGS]
-    return {
+        limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
+        # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
+        keep = list(range(MAX_FINDINGS)) + [i for i in (found or {}).get("findings", []) if i >= MAX_FINDINGS][:MAX_FINDINGS]
+        findings = [findings[i] for i in keep]
+        if found:
+            place = {old: new for new, old in enumerate(keep)}
+            found["findings"] = [place[i] for i in found["findings"] if i in place]
+    for f in findings:
+        del f["_sessions"]
+    out = {
         "status": status,
+        "partial": unclear,
+        "capture": {"start": start, "end": end},
         "capture_limits": limits,
+        "limits": [{**m.as_json(), "partial": m.key in _PARTIAL_LIMITS} for m in limits],
         "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged},
         "findings": findings,
+        "next_steps": [] if status == "problem" or capture.source_type == "har" else [command("recapture_blank")],
     }
+    if found:
+        out["search"] = found
+    return _with_messages(out)
+
+
+# WireBoard 가 다 읽거나 판단하지 못한 것. 나머지 한계는 캡처 자체의 사정이다
+_PARTIAL_LIMITS = {"limit.dropped", "limit.unclear", "limit.error"}
+_TEXT_FIELDS = ("title", "text", "note", "why", "cannot_tell", "notices")
+
+
+def _with_messages(value):
+    """한국어 문장 옆에 같은 뜻의 문구 키와 값을 <이름>_msg 로 붙인다."""
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            out[k] = _with_messages(v)
+            if k in _TEXT_FIELDS and isinstance(v, (Msg, list)):
+                out[k + "_msg"] = [m.as_json() for m in v] if isinstance(v, list) else v.as_json()
+        return out
+    if isinstance(value, list):
+        return [_with_messages(v) for v in value]
+    return value
+
+
+_KNOWN_TIME = 946_684_800.0     # 2000-01-01. 이보다 앞이면 날짜가 아니라 캡처 시작부터 센 초다
+
+
+def _real_time(ts: float) -> float | None:
+    return round(ts, 6) if ts >= _KNOWN_TIME else None
+
+
+def _capture_time(sessions, with_packets) -> tuple[float | None, float | None]:
+    """캡처의 처음과 끝(UTC 초). 자료에 날짜가 없으면 None."""
+    known = [s for s in with_packets if not (s.meta or {}).get("time_unknown")]
+    if not known or len(known) < len(with_packets):
+        return None, None
+    start, end = _real_time(min(s.start_ts for s in known)), _real_time(max(s.end_ts for s in known))
+    return (start, end) if start and end else (None, None)
+
+
+# 답이 없는 채 끝난 것은 마지막으로 다시 시도한 때까지가 그 일이 있던 시간이다
+_UNTIL_LAST_TRY = {"tcp_no_response", "client_wide", "many_hosts", "many_ports", "one_way", "udp_no_response", "icmp_blocked",
+                   "synack_not_acked"}
+
+
+class _Clock:
+    """관찰 하나가 있던 시각(UTC 초)."""
+
+    def __init__(self, sessions, packet_map):
+        self.sessions = {s.session_id: s for s in sessions}
+        self.packet_map = packet_map
+
+    def span(self, o: Obs) -> tuple[float, float] | None:
+        s = self.sessions.get(o.session_id)
+        if s is None or (s.meta or {}).get("time_unknown"):
+            return None
+        at = o.info.get("at")
+        if at is not None:              # 저장되지 않은 뒷부분의 일은 요약에 적힌 시각을 쓴다
+            return at, min(max(s.end_ts, at), at + (o.info.get("seconds") or 0.0))
+        pkts = self.packet_map.get(o.session_id) or []
+        times = [pkts[i].ts for i, _ in o.evidence if 0 <= i < len(pkts)] or [s.start_ts]
+        return min(times), max(max(times), s.end_ts if o.kind in _UNTIL_LAST_TRY else 0.0)
+
+    def seen(self, obs: list[Obs]) -> tuple[float | None, float | None]:
+        spans = [x for x in map(self.span, obs) if x]
+        if not spans:
+            return None, None
+        return _real_time(min(a for a, _ in spans)), _real_time(max(b for _, b in spans))
 
 
 # ── 세션 전체에서 미리 모으는 것 ─────────────────────────────────────────────
@@ -198,15 +285,19 @@ def _apply_icmp(r: FlowResult, icmp: dict) -> None:
         if o.kind == "tcp_no_response" and fwd and fwd["kind"] != "too_big":
             o.kind, o.confidence = "icmp_blocked", "confirmed"
             o.side = _icmp_side(fwd, t)
-            o.why.append(f"{fwd['from']} 이(가) ICMP 로 전달 불가를 알렸습니다: {wording.ICMP_TEXT[fwd['kind']]}.")
+            o.why.append(_icmp_why(fwd))
             o.info["icmp"] = fwd
             r.judged = True
         elif o.kind == "large_packet_stall":
             ev = fwd if o.info.get("direction") == "c" else rev
             if ev and ev["kind"] == "too_big":
                 o.confidence = "confirmed"
-                o.why.append(f"{ev['from']} 이(가) 패킷이 너무 크다고 ICMP 로 알렸지만 보내는 쪽이 크기를 줄이지 않았습니다.")
+                o.why.append(say("why.icmp_too_big", **{"from": ev["from"]}))
                 o.info["icmp"] = ev
+
+
+def _icmp_why(ev: dict) -> Msg:
+    return say("why.icmp", reason=wording.icmp_reason(ev["kind"]), **{"from": ev["from"]})
 
 
 def _icmp_side(ev: dict, t: Target) -> str:
@@ -235,8 +326,8 @@ def _analyze_udp(s, pkts, capture_end, icmp, dns_ok, dns_unknown) -> FlowResult 
         r.judged = True
         r.observations.append(Obs(
             "udp_icmp", t, s.session_id, "confirmed", _icmp_side(err, t), "dns" if t.dport == 53 else "response",
-            [f"{err['from']} 이(가) ICMP 로 전달 불가를 알렸습니다: {wording.ICMP_TEXT[err['kind']]}."],
-            [(0, "답을 받지 못한 UDP 요청")], info={"icmp": err}, ts=s.start_ts))
+            [_icmp_why(err)],
+            [(0, say("ev.udp_unanswered"))], info={"icmp": err}, ts=s.start_ts))
         return r
     if s.session_id in dns_ok or s.session_id in dns_unknown:
         return r
@@ -245,8 +336,8 @@ def _analyze_udp(s, pkts, capture_end, icmp, dns_ok, dns_unknown) -> FlowResult 
             r.judged = True
             r.observations.append(Obs(
                 "udp_no_response", t, s.session_id, "likely", "unknown", "response",
-                [f"답이 와야 하는 UDP {t.dport} 요청을 {len(pkts)}번 보냈지만 답이 없습니다."],
-                [(i, "답이 없는 요청") for i in range(min(3, len(pkts)))], ts=s.start_ts))
+                [say("why.udp_no_response", port=t.dport, n=len(pkts))],
+                [(i, say("ev.unanswered")) for i in range(min(3, len(pkts)))], ts=s.start_ts))
         return r
     return None
 
@@ -272,8 +363,8 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
         elif n >= 3:
             t = Target(s.src_ip, 0, s.dst_ip, 0, s.protocol)
             out.append(Obs("ping_no_reply", t, s.session_id, "inconclusive", "unknown", None,
-                           [f"핑 {len(asks)}번 중 {n}번 답이 없습니다."],
-                           [(i, "답이 없는 핑") for i in (missing or [asks[-1][0]])[:3]], ts=s.start_ts))
+                           [say("why.ping", total=len(asks), n=n)],
+                           [(i, say("ev.ping")) for i in (missing or [asks[-1][0]])[:3]], ts=s.start_ts))
     return out, answered
 
 
@@ -331,48 +422,48 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
     # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 dst_ip 는 파서가 채운 자리 값이다. 기록에 적힌 주소가 있으면 그것을 쓴다
     t = Target("", 0, plain_ip(meta.get("server_ip")) or ("" if s.confidence == "low" else s.dst_ip), s.dst_port, "TCP")
     r = FlowResult(target=t, judged=True)
-    host = wording.clean(meta.get("hostname") or t.server or "알 수 없는 서버")
+    host = wording.captured(meta.get("hostname") or t.server) if meta.get("hostname") or t.server else say("har.unknown_host")
     try:
         code = int(meta.get("status_code") or 0)
     except (TypeError, ValueError):
         code = 0
 
     def add(kind, conf, side, why, ev, **info):
-        r.observations.append(Obs(kind, t, s.session_id, conf, side, "response", [why], ev,
+        r.observations.append(Obs(kind, t, s.session_id, conf, side, "response", why, ev,
                                   info={"har": True, "host": host, **info}, ts=s.start_ts))
 
     if code == 0:
         r.judged = False
         add("har_no_status", "inconclusive", "unknown",
-            f"{host} 요청에 HTTP 상태가 기록되지 않았습니다. 접속 실패, 사용자 취소, 브라우저 차단이 모두 이렇게 남습니다.",
-            [(0, "상태가 없는 요청")])
+            [say("why.har_no_status", host=host)],
+            [(0, say("ev.har_no_status"))])
     elif 500 <= code < 600:
-        add("http_error", "confirmed", "server", f"{host} 서버가 HTTP {code} 오류로 답했습니다.",
-            [(0, "요청"), (1, f"HTTP {code} 응답")], code=str(code))
+        add("http_error", "confirmed", "server", [say("why.har_error", host=host, code=str(code))],
+            [(0, say("ev.request")), (1, say("ev.http", code=str(code)))], code=str(code))
     else:
         r.connected = True
         wait = _har_ms(s, "wait")
         if wait is not None and wait >= 1000:
             base = _har_base(s, baselines)
-            seconds, ev = wait / 1000, [(0, "요청"), (1, "첫 답")]
-            text = f"{host} 이(가) 요청을 받고 첫 답까지 {seconds:.1f}초 걸렸습니다."
+            seconds, ev = wait / 1000, [(0, say("ev.request")), (1, say("ev.reply"))]
+            text = say("why.har_wait", host=host, seconds=seconds)
             request, reply = _har_text(s)
             same = waits[(meta.get("hostname"), http_path(request))]
             _, held, _ = same.judge()
             shape = Waits.kind(seconds - (base or 0) / 1000, request, reply, _har_size(s))
             if shape == "held" or shape in ("named", "limited") and same.repeated:
-                held = Waits().judge()[1]
+                held = HELD_SHAPE
             elif same.worst is None:
-                held = ""
+                held = None
             hint = shape != "plain"
             if base is None and not held:
-                add("slow_response", "inconclusive", "unknown", text + " 비교할 다른 요청이나 연결 시간이 없습니다.",
+                add("slow_response", "inconclusive", "unknown", [text, say("why.har_alone")],
                     ev, seconds=seconds)
             elif held:
-                add("slow_response", "inconclusive", "unknown", f"{text} {held}", ev, seconds=seconds, held=True)
+                add("slow_response", "inconclusive", "unknown", [text, say(held[0], **held[1])], ev, seconds=seconds, held=True)
             elif wait - base >= 1000:
                 add("slow_response", "likely", "server",
-                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 입니다." + (f" {HINT}" if hint else ""), ev, hint=hint, seconds=seconds, fastest=base)
+                    [text, say("why.har_fastest", ms=base)] + ([HINT] if hint else []), ev, hint=hint, seconds=seconds, fastest=base)
     return r
 
 
@@ -399,25 +490,25 @@ def _loss(flows, observations) -> list[Obs]:
         syn = sum(r.syn_resent for _, r in items)
         late = [(sid, r) for sid, r in items if r.syn_resent]
         worst = max((r.connect_delay for _, r in late), default=0.0)
-        syn_text = f"연결 요청(SYN) {syn}개가 답을 받지 못해 다시 보냈고, 그 때문에 연결 {len(late)}개가 늦어졌습니다. 가장 늦은 것은 {worst:.1f}초입니다."
+        syn_text = say("why.syn_lost", n=syn, connections=len(late), seconds=worst)
         if not _is_lossy(resent - syn, total - syn):
             # 비율을 넘긴 것은 SYN 이다. 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
             for sid, r in late:
                 if sid not in slow_connects:
                     out.append(Obs(
                         "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text],
-                        [(i, "다시 보낸 연결 요청") for i in sorted(r.retransmits)[:r.syn_resent][:4]],
+                        [(i, say("ev.syn_again")) for i in sorted(r.retransmits)[:r.syn_resent][:4]],
                         {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_resent}, 0.0))
             continue
         for sid, r in items:
             if r.retransmits or r.tail_resent:
-                stored = [(i, "다시 보낸 패킷") for i in sorted(r.retransmits)[:3]]
+                stored = [(i, say("ev.resent")) for i in sorted(r.retransmits)[:3]]
                 out.append(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
-                    [f"데이터 패킷 {total}개 중 {resent}개({resent / total:.1%})가 다시 보낸 것입니다."]
+                    [say("why.loss", total=total, n=resent, rate=resent / total)]
                     + ([syn_text] if syn else [])
-                    + ([f"그중 {tail}개는 저장되지 않은 뒷부분에서 센 것이라 패킷을 열어 볼 수 없습니다."] if tail else []),
-                    stored or [(r.last_index, "저장된 마지막 패킷. 다시 보낸 패킷은 이 뒤에 있음")],
+                    + ([say("why.loss_tail", n=tail)] if tail else []),
+                    stored or [(r.last_index, say("ev.last_stored_loss"))],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total}, 0.0))
     return out
 
@@ -472,7 +563,7 @@ def _group_key(o: Obs) -> tuple:
     return o.kind, t.server, o.info.get("host"), t.dport, t.proto, extra, o.side, o.confidence == "inconclusive"
 
 
-def _group(observations: list[Obs], ok_targets: dict, resolved: set) -> list[dict]:
+def _group(observations: list[Obs], ok_targets: dict, resolved: set, clock: _Clock) -> list[dict]:
     groups: dict[tuple, list[Obs]] = defaultdict(list)
     for o in observations:
         groups[_group_key(o)].append(o)
@@ -484,33 +575,36 @@ def _group(observations: list[Obs], ok_targets: dict, resolved: set) -> list[dic
         rep = obs[0]
         if rep.kind == "dns_no_response" and rep.target.server in icmp_dns:
             continue
-        out.append(_finding(rep, obs, ok_targets, resolved))
+        out.append(_finding(rep, obs, ok_targets, resolved, clock))
     return out
 
 
-def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set) -> dict:
+def _addresses(values) -> list[str]:
+    return sorted({v for v in values if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
+
+
+def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set, clock: _Clock) -> dict:
     t = rep.target
     affected = len({o.session_id for o in obs})
     clients = {o.target.client for o in obs}
     names = list(dict.fromkeys(wording.clean(o.info["name"]) for o in obs if o.info.get("name")))
-    text = wording.describe(rep, affected=affected, clients=len(clients), names=names)
+    text = wording.describe(rep, clients=len(clients), names=names)
 
     why = list(rep.why)
     if affected > 1 and rep.kind != "packet_loss":
-        why.append(f"같은 모양이 세션 {affected}개에서 보입니다.")
+        why.append(say("why.same_shape", n=affected))
     ok = ok_targets.get((t.server, t.dport), 0)
     if rep.stage == "tcp" and ok and rep.kind not in ("many_ports", "client_wide", "many_hosts"):
-        why.append(f"같은 서버와 포트로 성공한 연결도 {ok}개 있어 항상 실패하는 것은 아닙니다.")
+        why.append(say("why.sometimes_ok", n=ok))
     if rep.kind == "dns_no_response" and rep.info.get("ok_elsewhere"):
         late = rep.info.get("seconds")
-        why.append(f"다른 질의가 답을 받아 이름은 결국 해석됐지만, 첫 질의부터 {late:.1f}초 늦어졌습니다." if late else
-                   "다른 질의가 답을 받아 이름은 결국 해석됐습니다.")
+        why.append(say("why.dns_elsewhere_late", seconds=late) if late else say("why.dns_elsewhere"))
 
     evidence = [{"session_id": rep.session_id, "packet_index": i, "note": n} for i, n in rep.evidence]
     if rep.info.get("icmp"):
         ev = rep.info["icmp"]
         evidence.append({"session_id": ev["session_id"], "packet_index": ev["idx"],
-                         "note": f"ICMP: {wording.ICMP_TEXT[ev['kind']]}"})
+                         "note": say("ev.icmp", reason=wording.icmp_reason(ev["kind"]))})
     seen = {rep.session_id}
     for o in obs[1:]:                       # 남는 자리는 다른 세션의 첫 증거로 채운다
         if len(evidence) >= MAX_EVIDENCE:
@@ -518,7 +612,7 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set) -> dict:
         if o.session_id not in seen and o.evidence:
             seen.add(o.session_id)
             evidence.append({"session_id": o.session_id, "packet_index": o.evidence[0][0],
-                             "note": o.evidence[0][1] + " (다른 세션)"})
+                             "note": say("ev.other_session", note=o.evidence[0][1])})
 
     stages = {name: "not_seen" for name in STAGES}
     if (t.client, t.server) in resolved:
@@ -526,6 +620,7 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set) -> dict:
     stages.update(rep.stages)
     if rep.stage:
         stages[rep.stage] = "failed"
+    first, last = clock.seen(obs)
     same_port = len({o.target.sport for o in obs}) == 1
     return {
         "kind": rep.kind,
@@ -543,6 +638,11 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set) -> dict:
         "cannot_tell": text["cannot_tell"],
         "next_steps": text["next_steps"],
         "affected_sessions": affected,
+        "clients": _addresses(o.target.client for o in obs),
+        "servers": _addresses(o.target.server for o in obs),
+        "first_seen": first,
+        "last_seen": last,
+        "_sessions": {o.session_id for o in obs},
         # 확실한 것 먼저, 그 안에서는 못 쓰는 문제 > 느린 문제, 그다음 영향 세션 수
         "_order": (rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected,
                    _CONF_RANK[rep.confidence], rep.ts),
@@ -571,53 +671,55 @@ def _security(sessions, packet_map, findings) -> list[dict]:
             "category": "security",
             "title": text["title"],
             "failed_stage": None, "side": "unknown", "confidence": "inconclusive",
-            "why": [f"탐지 규칙 {res.attack_type}: {res.description}"],
+            "why": [say("why.security", rule=res.attack_type, detail=res.description)],
             "endpoints": {"src": res.src_ip, "sport": 0, "dst": "", "dport": 0,
                           "proto": first.protocol if first else ""},
             "stages": [{"name": n, "result": "unknown"} for n in STAGES],
-            "evidence": [{"session_id": s.session_id, "packet_index": 0, "note": "이 주소가 시작한 통신"}
+            "evidence": [{"session_id": s.session_id, "packet_index": 0, "note": say("ev.security")}
                          for s in related if packet_map.get(s.session_id)][:3],
             "cannot_tell": text["cannot_tell"], "next_steps": text["next_steps"],
             "affected_sessions": len(related),
+            "clients": [res.src_ip] if res.src_ip else [], "servers": [],
+            "first_seen": _real_time(min((s.start_ts for s in related), default=0.0)),
+            "last_seen": _real_time(max((s.end_ts for s in related), default=0.0)),
+            "_sessions": {s.session_id for s in related},
         })
     return out
 
 
 # ── 캡처 한계 ────────────────────────────────────────────────────────────────
 
-def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> list[str]:
+def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> list[Msg]:
     rs = list(flows.values())
-    out: list[str] = []
+    out: list[Msg] = []
 
     def count(pred):
         return sum(1 for r in rs if pred(r))
 
     if capture.source_type == "har":
-        return ["브라우저 기록(HAR)이라 패킷이 없습니다. 재전송, 왕복 시간, 연결 거부는 볼 수 없습니다."]
+        return [say("limit.har")]
     if no_packets:
-        out.append(f"세션 {no_packets}개는 패킷 내용이 없는 요약 로그라 판단하지 못했습니다. "
-                   "FortiGate 는 verbose 3 이상(16진수 포함)으로 뜨면 볼 수 있습니다.")
+        out.append(say("limit.no_packets", n=no_packets))
     if n := count(lambda r: r.error):
-        out.append(f"TCP 연결 {n}개는 분석 중 오류가 나 판단하지 못했습니다.")
+        out.append(say("limit.error", n=n))
     if n := count(lambda r: r.mid_capture):
-        out.append(f"TCP 연결 {n}개는 캡처 전에 시작돼 연결 과정과 왕복 시간을 볼 수 없습니다.")
+        out.append(say("limit.mid_capture", n=n))
     if n := count(lambda r: r.one_way):
-        out.append(f"TCP 연결 {n}개는 한쪽 방향만 보입니다. 반대쪽 패킷이 다른 경로로 갔거나 캡처 필터에서 빠졌습니다.")
+        out.append(say("limit.one_way", n=n))
     if n := count(lambda r: r.truncated):
-        out.append(f"긴 TCP 연결 {n}개는 앞 200개 패킷만 저장됩니다. 그 뒤는 손실, 멈춤, 끊긴 모습을 요약해 판정했고 "
-                   "패킷을 열어 볼 수는 없습니다.")
+        out.append(say("limit.truncated", n=n))
     if n := count(lambda r: r.unclear):
-        out.append(f"TCP 연결 {n}개는 저장되지 않은 뒷부분에서 같은 포트로 새 연결이 시작돼 판단하지 못했습니다.")
+        out.append(say("limit.unclear", n=n))
     if n := count(lambda r: r.capture_loss):
-        out.append(f"TCP 연결 {n}개에서 상대가 받았다고 한 데이터가 캡처에 없습니다. 캡처 장비가 패킷을 놓쳤습니다.")
+        out.append(say("limit.capture_loss", n=n))
     if n := sum(r.duplicates for r in rs):
-        out.append(f"같은 패킷이 두 번 잡힌 것 {n}개를 빼고 판단했습니다(미러링 또는 any 인터페이스 캡처).")
+        out.append(say("limit.duplicates", n=n))
     if n := stats.get("truncated_packets"):
-        out.append(f"패킷 {n}개는 뒷부분이 잘려 저장됐습니다(snaplen). TLS·DNS·HTTP 내용을 다 읽지 못했을 수 있습니다.")
+        out.append(say("limit.snaplen", n=n))
     if n := stats.get("dropped_flow_packets"):
-        out.append(f"세션 수가 상한(5만 개)을 넘어 패킷 {n}개를 읽지 않았습니다.")
+        out.append(say("limit.dropped", n=n))
     if udp_silent:
-        out.append(f"UDP 통신 {udp_silent}개는 답이 없지만, 원래 답이 없는 통신일 수 있어 문제로 세지 않았습니다.")
+        out.append(say("limit.udp_silent", n=udp_silent))
     if judged and unjudged > judged:
-        out.append(f"세션 {judged + unjudged}개 중 {unjudged}개는 근거가 모자라 판단하지 못했습니다.")
+        out.append(say("limit.mostly_unjudged", total=judged + unjudged, n=unjudged))
     return out

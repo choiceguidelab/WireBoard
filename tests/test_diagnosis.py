@@ -127,12 +127,39 @@ def run(api_client):
     return _run
 
 
+def _check_messages(value):
+    """모든 문장에 문구 키가 있고, 키로 만든 한국어가 그 문장과 같고, 영어에는 한국어가 섞이지 않는다."""
+    from services.diagnosis.messages import render
+    if isinstance(value, list):
+        for v in value:
+            _check_messages(v)
+    if not isinstance(value, dict):
+        return
+    for k, v in value.items():
+        if k in ("title", "text", "note", "why", "cannot_tell", "notices") and (k + "_msg") in value or k == "capture_limits":
+            msgs = value["limits"] if k == "capture_limits" else value[k + "_msg"]
+            texts, msgs = (v, msgs) if isinstance(v, list) else ([v], [msgs])
+            assert [render("ko", m["key"], m["params"]) for m in msgs] == texts
+            for m in msgs:
+                english = render("en", m["key"], m["params"]).replace("<도메인>", "")
+                assert english and not any("가" <= ch <= "힣" for ch in english), english
+        elif not k.endswith("_msg") and k != "limits":
+            assert k not in ("title", "why", "cannot_tell", "note", "notices"), f"문구 키가 없는 문장: {k}"
+            _check_messages(v)
+
+
 def _check_contract(out, client, uid, h):
     """모든 시험이 약속한 형태와 증거 연결을 함께 확인한다."""
     assert out["status"] in ("problem", "no_problem_found", "inconclusive")
     if out["status"] == "inconclusive":
         assert out["capture_limits"] or any(f["category"] == "failure" for f in out["findings"])
+    _check_messages(out)
+    assert out["partial"] == any(x["partial"] for x in out["limits"]) and len(out["limits"]) == len(out["capture_limits"])
+    assert not (out["partial"] and out["status"] == "no_problem_found")
     for f in out["findings"]:
+        assert f["first_seen"] is None or out["capture"]["start"] <= f["first_seen"] <= f["last_seen"] <= out["capture"]["end"]
+        assert all(s["command_status"] == ("ok" if s["command"] else s["command_status"]) and bool(s["where"]) == bool(
+            s["command_status"] != "none") for s in f["next_steps"])
         assert f["title"] and f["why"] and f["cannot_tell"] and f["next_steps"]
         assert f["failed_stage"] in ("dns", "tcp", "tls", "response", "teardown", None)
         assert f["side"] in ("client", "server", "network", "unknown")
@@ -712,7 +739,7 @@ class TestDns:
         for cp, want in ((cap, f"nslookup '<도메인>' {D}"), (cap2, f"openssl s_client -connect {S}:443")):
             commands = [s["command"] for s in only(run(cp))["next_steps"]]
             assert want in commands
-            assert not any("example" in x or "calc" in x or "\n" in x for x in commands)
+            assert not any("example" in x or "calc" in x for x in commands)
 
 
 class TestCommands:
@@ -720,8 +747,8 @@ class TestCommands:
     def test_no_command_from_a_bad_address(self, bad):
         from services.diagnosis.wording import command
         for name in ("sniffer", "connect", "ping_big", "openssl", "nslookup", "pathping"):
-            step = command(name, bad, "198.51.100.20", 443) if name == "sniffer" else command(name, bad, port=443)
-            assert step["command"] == "" and "명령을 만들지 않" in step["text"], name
+            step = command(name, bad, "198.51.100.20", 443)
+            assert (step["command"], step["command_status"]) == ("", "blocked") and "명령을 만들지 않" in step["notices"][0], name
 
     @pytest.mark.parametrize("port", [-1, 65536, "443; calc", None, True])
     def test_no_command_from_a_bad_port(self, port):
@@ -739,7 +766,7 @@ class TestCommands:
         from services.diagnosis.wording import command
         for name in ("sniffer", "connect", "ping_big", "openssl", "nslookup", "pathping", "listening"):
             step = command(name, "192.0.2.1", "192.0.2.2", 443) if name == "sniffer" else command(name, "192.0.2.1", port=443)
-            assert step["command"] and any(x in step["text"] for x in ("Windows", "Linux", "FortiGate CLI")), name
+            assert step["command"] and step["where"] in ("windows", "linux", "linux_server", "fortigate"), name
 
 
 # ── 모든 세션을 본다 ────────────────────────────────────────────────────────

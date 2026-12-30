@@ -110,6 +110,7 @@ class HarParser:
 
                 server_ip = plain_ip(entry.get("serverIPAddress"))
                 started = entry.get("startedDateTime", "") or ""
+                time_unknown = False        # 기록에 시각이 없어 지금 시각으로 채웠음
                 try:
                     time_ms = float(entry.get("time") or 0)
                 except (TypeError, ValueError):
@@ -119,6 +120,7 @@ class HarParser:
                     start_ts = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
                 except (ValueError, AttributeError):
                     start_ts = datetime.now().timestamp() + i * 0.001
+                    time_unknown = True
                 end_ts = start_ts + max(0.0, time_ms) / 1000.0
 
                 resp = entry.get("response") or {}
@@ -167,6 +169,7 @@ class HarParser:
                         "timings": timings,
                         **({"server_ip": server_ip} if server_ip else {}),
                         **({"content_size": size} if size else {}),
+                        **({"time_unknown": True} if time_unknown else {}),
                     },
                 ))
             except Exception as exc:  # 개별 엔트리 실패는 건너뛰고 계속
