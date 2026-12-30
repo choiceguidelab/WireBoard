@@ -1,4 +1,4 @@
-"""확인용 1~3차를 진단 API 로 채점한다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~6차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -7,21 +7,26 @@ from __future__ import annotations
 
 import argparse
 import copy
+import ipaddress
 import json
 import re
 import sys
 import tempfile
 from collections import Counter
 from pathlib import Path
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import holdout1  # noqa: E402
 import holdout2  # noqa: E402
 import holdout3  # noqa: E402
+import holdout4  # noqa: E402
+import holdout5  # noqa: E402
+import holdout6  # noqa: E402
 import score  # noqa: E402
 
-SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3}
+SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
 
 
@@ -36,6 +41,10 @@ def write(mod, out: Path, only=()) -> dict[str, Path]:
             mod.H[i](cap)
             files[i] = out / f"{i}.pcap"
             cap.write(files[i])
+        elif i in getattr(mod, "FILES", {}):
+            data, ext = mod.FILES[i]
+            files[i] = out / (i + ext)
+            files[i].write_bytes(data)
         else:
             files[i] = out / f"{i}.har"
             files[i].write_text(json.dumps(mod.HAR[i]))
@@ -49,6 +58,10 @@ def grade(t: dict, d: dict) -> dict:
     ep = f.get("endpoints") or {}
     if isinstance(ep.get("dst"), str):
         ep["dst"] = ep["dst"].strip("[]")
+        try:
+            ep["dst"] = str(ipaddress.ip_address(ep["dst"]))  # 표기만 다른 같은 주소
+        except ValueError:
+            pass
     if "dst_any" in t and d["status"] == "problem":
         if ep.get("dst") not in t["dst_any"]:
             return dict(grade=score.WRONG, reason=f"IP 를 모르는데 대상이 {ep.get('dst')}")
@@ -62,6 +75,37 @@ def grade(t: dict, d: dict) -> dict:
     if t.get("must_say_wait") and g["grade"] == score.RIGHT and d["status"] == "problem" and not WAIT.search(said):
         return dict(grade=score.WRONG, reason="일부러 기다린 통신일 수 있다고 적지 않음")
     return g
+
+
+def grade_file(t: dict, d: dict, code: int | None) -> dict:
+    """깨지거나 잘린 파일과 멀쩡한 파일. code 는 업로드를 거절한 HTTP 코드."""
+    if code:
+        ok = t.get("reject_ok") and 400 <= code < 500
+        return dict(grade=score.RIGHT if ok else score.WRONG, reason=f"업로드 HTTP {code}")
+    if d.get("partial") is not t["partial"]:
+        return dict(grade=score.WRONG, reason=f"partial {d.get('partial')} (정답 {t['partial']}), 상태 {d['status']}")
+    return grade(t, d)
+
+
+def grade_search(want: list, s: dict, sure: bool) -> tuple[str, str]:
+    """want: [찾는 글자, 받는 result 목록, (확실한 결론이 없을 때 제목에 나오면 안 되는 말)]"""
+    r = s.get("result")
+    if len(want) > 2 and not sure and re.search(want[2], s.get("title", "")):
+        return score.WRONG, f"{r}: {s['title']}"
+    return (score.RIGHT if r in want[1] else score.WRONG), f"{r} (정답 {'/'.join(want[1])})"
+
+
+def side_notes(t: dict, d: dict) -> list[str]:
+    """점수에 넣지 않는 것: 문장과 시각."""
+    f = (d.get("findings") or [{}])[0]
+    if d["status"] != "problem" or not f:
+        return []
+    out, said = [], f.get("title", "") + " " + " ".join(f.get("why", []))
+    if "say" in t and not re.search(t["say"], said):
+        out.append("문장: 꼭 할 말이 없음")
+    if "seen_after" in t and (f.get("first_seen") or 0) < holdout1.b.BASE + t["seen_after"] - 0.01:
+        out.append(f"시각: {f.get('first_seen')} (정답 시작 {t['seen_after']}초 이후)")
+    return out
 
 
 def main() -> int:
@@ -78,20 +122,40 @@ def main() -> int:
         return 0
     client = score.Client(a.base_url)
     for name, mod in SETS.items():
-        total = Counter()
+        total, found = Counter(), Counter()
         with tempfile.TemporaryDirectory() as tmp:
             for i, f in write(mod, Path(tmp), a.only).items():
-                t = mod.TRUTH[i]
-                client.load(f)
-                client.analyze()
-                d = client.get(a.path)
-                g = grade(t, d)
+                t, d, code = mod.TRUTH[i], {"status": "거절", "findings": []}, None
+                with open(f, "rb") as fh:
+                    r = client.http.post("/api/upload", files={"file": (f.name, fh)})
+                if r.status_code >= 400:
+                    code = r.status_code
+                else:
+                    client.up = r.json()
+                    client.head = {"X-Upload-Token": client.up["capture_token"]}
+                    client.analyze()
+                    d = client.get(a.path)
+                if "partial" in t:
+                    g = grade_file(t, d, code)
+                else:
+                    g = dict(grade=score.WRONG, reason=f"업로드 HTTP {code}") if code else grade(t, d)
                 if t["scored"]:
                     total[g["grade"]] += 1
-                print(f"{'(제외) ' if not t['scored'] else ''}{g['grade']:6} {i:24} {d['status']:17} {g['reason']}")
+                notes = [g["reason"], *side_notes(t, d)]
+                for w in t.get("search", []) if not code else []:
+                    s = client.get(a.path + "?q=" + quote(w[0], safe="")).get("search") or {}
+                    sure = any(d["findings"][k]["confidence"] != "inconclusive" for k in s.get("findings", []))
+                    ok, why = grade_search(w, s, sure)
+                    found[ok] += 1
+                    if ok != score.RIGHT:
+                        notes.append(f"찾기 {w[0]!r}: {why}")
+                print(f"{'(제외) ' if not t['scored'] else ''}{g['grade']:6} {i:24} {d['status']:17} "
+                      + "; ".join(n for n in notes if n))
                 if a.show:
                     print(json.dumps(d, ensure_ascii=False, indent=2))
-        print(f"{name}: " + ", ".join(f"{k} {total[k]}" for k in (score.RIGHT, score.WRONG, score.NONE)))
+        kinds = (score.RIGHT, score.WRONG, score.NONE)
+        print(f"{name}: " + ", ".join(f"{k} {total[k]}" for k in kinds)
+              + (f" | 찾기 맞음 {found[score.RIGHT]}, 틀림 {found[score.WRONG]}" if found else ""))
     return 0
 
 

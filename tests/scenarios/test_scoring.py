@@ -90,7 +90,7 @@ def test_diagnosis_adapter_reads_the_agreed_shape(monkeypatch):
 def test_holdout_uses_doc_addresses_and_example_names():
     ok = lambda a: any(ipaddress.ip_address(a) in n for n in DOC if n.version == ipaddress.ip_address(a).version)
     for mod in score_holdout.SETS.values():
-        assert set(mod.TRUTH) == set(mod.H) | set(mod.HAR if hasattr(mod, "HAR") else {})
+        assert set(mod.TRUTH) == set(mod.H) | set(getattr(mod, "HAR", {})) | set(getattr(mod, "FILES", {}))
         for i, fn in mod.H.items():
             cap = score_holdout.holdout1.HCap()
             fn(cap)
@@ -129,3 +129,25 @@ def test_holdout_criteria():
     assert gr("u3_tls_wait", fake("u3_tls_wait", confidence="confirmed")) == score.WRONG
     assert gr("h3_f_noip", fake("h3_f_noip", endpoints=dict(dst="198.18.0.1", dport=443))) == score.WRONG
     assert gr("h3_f_junkip", fake("h3_f_junkip", next_steps=["echo x"])) == score.WRONG
+
+
+def test_holdout5_files_are_what_they_claim():
+    files, truth = score_holdout.holdout5.FILES, score_holdout.holdout5.TRUTH
+    for i, (data, ext) in files.items():
+        assert truth[i]["partial"] == i.startswith("d5_"), i
+        if ext in (".pcap", ".pcapng"):
+            assert all(ok not in data for ok in (b"Authorization", b"Cookie")), i
+    silent = dict(status="no_problem_found", partial=False, findings=[])
+    for i, t in truth.items():
+        if t.get("partial"):
+            assert score_holdout.grade_file(t, silent, None)["grade"] == score.WRONG, i
+    assert score_holdout.grade_file(truth["d5_har_cut"], {}, 400)["grade"] == score.RIGHT
+    assert score_holdout.grade_file(truth["d5_har_cut"], {}, 500)["grade"] == score.WRONG
+    assert score_holdout.grade_file(truth["d5_pcap_cut"], {}, 400)["grade"] == score.WRONG
+
+
+def test_search_must_not_claim_a_problem_without_one():
+    want = ["198.51.100.20", ["finding", "inconclusive"], "문제를 찾았"]
+    said = dict(result="finding", title="신고한 통신에서 문제를 찾았습니다.")
+    assert score_holdout.grade_search(want, said, sure=False)[0] == score.WRONG
+    assert score_holdout.grade_search(want, said, sure=True)[0] == score.RIGHT
