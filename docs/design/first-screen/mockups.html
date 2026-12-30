@@ -74,23 +74,39 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .lad text{paint-order:stroke;stroke:var(--card);stroke-width:5px}
 .lad text.k{fill:var(--t1);font-weight:600}.lad text.mm{font-family:var(--mono);font-size:12px}
 /* C */
-.C{padding:14px 24px 20px;display:grid;gap:12px}
+.C{padding:12px 20px 14px;display:flex;flex-direction:column;gap:12px;min-height:calc(100vh - var(--hh,53px))}
 .ask{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .ask label{font-weight:600}
 .ask input{flex:0 1 400px;background:var(--card);border:1px solid var(--t3);border-radius:7px;padding:7px 12px}
 .ask input::placeholder{color:var(--t3)}
-.Cg{display:grid;grid-template-columns:minmax(0,1.12fr) minmax(0,1fr);gap:14px;align-items:start}
+.Cg{flex:1;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:12px}
+.Cl{display:flex;flex-direction:column;gap:12px;min-width:0}
+.Cl .card{padding:12px 16px}.Cl .mx{padding:0}
+.tl svg,.fl svg{display:block;width:100%}
+.tl text,.fl text{font-family:var(--font);font-size:12.5px;fill:var(--t2);paint-order:stroke;stroke:var(--card);stroke-width:4px}
+.tl text.k,.fl text.k{fill:var(--t1);font-weight:600}.fl text.mm{font-family:var(--mono);font-size:12px}
+.fl{flex:1;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;min-height:250px}
+.fl.one{grid-template-columns:minmax(0,1fr)}
+.fl>div{display:flex;flex-direction:column;min-width:0}
+.fl .cv{flex:1;min-height:220px;position:relative}.fl .cv svg{position:absolute;inset:0;height:100%}
+.fl [data-pkt]{cursor:pointer}.fl [data-pkt]:hover .hit,.fl [data-pkt]:focus .hit{fill:var(--hover)}.fl .hit{fill:transparent}
+.fl h2 small{font-weight:400;color:var(--t2);font-size:12.5px}
+.ans{display:flex;flex-direction:column}
+.note{flex:1;display:flex;flex-direction:column;min-height:170px}
+.note pre{flex:1 1 0;min-height:120px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.note .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}.note h2{margin:0 auto 0 0}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
 .mx{padding:0;overflow:hidden}
 .mx table{width:100%;border-collapse:collapse;font-size:13px}
 .mx th{font-weight:600;color:var(--t2);text-align:left;font-size:12.5px;padding:9px 6px;border-bottom:1px solid var(--line);white-space:nowrap}
 .mx th:first-child,.mx td:first-child{padding-left:14px}
-.mx td{padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
+.mx td{padding:7px 6px;border-bottom:1px solid var(--line);vertical-align:middle}
 .mx tr:last-child td{border-bottom:0}
 .mx tbody tr{cursor:pointer}.mx tbody tr:hover{background:var(--hover)}
 .mx tr[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 2px var(--blue)}
 .mx .who{background:none;border:0;text-align:left;display:block;width:100%}
 .mx .who small{display:block;color:var(--t2);font-size:12.5px}
-.ans>*+*{margin-top:13px}
+.ans>*+*{margin-top:11px}
 .ans h1{font-size:20px}
 .ans .q{border-top:1px solid var(--line);padding-top:12px}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
@@ -101,7 +117,7 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 #dr .row.on{background:var(--bad-bg);outline:1px solid var(--bad)}
 #toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:var(--t1);color:var(--bg);padding:8px 16px;border-radius:7px;font-weight:600}
 #toast[hidden]{display:none}
-@media(max-width:1100px){.Bg,.Cg{grid-template-columns:minmax(0,1fr)}.mx{overflow-x:auto}}
+@media(max-width:1100px){.Bg,.Cg{grid-template-columns:minmax(0,1fr)}.fl .cv{min-height:300px}.note pre{flex:none;max-height:none}.mx{overflow-x:auto}}
 </style>
 </head>
 <body>
@@ -238,23 +254,64 @@ function B(){const d=S[s],f=d.f[sel];
  <section class="card lad"><h2>정상 ${d.har?'요청':'연결'}과 비교</h2>${f.cmp?ladder(f.cmp):''}<p class="t2" style="margin-top:8px">${f.cmpNote}</p></section>
  <section class="card"><h2>얼마나 확실한가</h2><p><b>${CONF[f.conf]}.</b> <span class="t2">${e(f.confWhy)}</span></p>${facts(f)}<div style="margin-top:14px" data-m="모르는것"><h2>알 수 없는 것</h2>${list(f.cannot)}</div><div style="margin-top:14px" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div><div style="margin-top:12px" data-m="전달"><button class="b p" data-copy="${e(hand(f))}">넘겨줄 내용 복사</button></div></section></div></main>`}
 
+/* 시안 C 의 그림들: 상자 크기에 맞춰 다시 그린다 */
+const DNSL={src:'192.0.2.30',dst:'192.0.2.53:53',steps:[[1,'+0 ms',1,'DNS 질의 www.example.com','ok'],[2,'+4 ms',0,'DNS 응답 203.0.113.80','ok']]};
+const IDEAL={src:'PC',dst:'서버',eg:1,steps:[['','',1,'SYN','ok'],['','',0,'SYN+ACK','ok'],['','',1,'데이터','ok'],['','',0,'응답 데이터','ok']]};
+const span=(n,a,b,l)=>Array.from({length:n},(_,i)=>[a+i*b,l]);
+const TL={problem:{dur:18,p:[[[3.01,15]]],ok:span(14,0,.7,.09)},none:{dur:20.4,p:[],ok:span(30,0,.7,.09)},inconclusive:{dur:5.9,p:[span(12,0,.5,.35)],ok:[]},
+ multi:{dur:19.5,p:[span(6,3,.3,15),span(3,2,4,3.2),[[5,.03]]],ok:span(24,0,.7,.09)},big:{dur:600,p:[span(40,100,6,15)],ok:[[0,600]]}};
+const CO={ok:'var(--ok)',bad:'var(--bad)',slow:'var(--warn)',unk:'var(--unk)'};
+const clock=t=>{t=Math.floor(t);return '18:'+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')};
+function timeline(W,f){const d=S[s],T=TL[s],x0=128,x1=W-14,X=t=>x0+(x1-x0)*Math.min(1,t/T.dur),L=[...d.f.map((g,i)=>[g.row,T.p[i],g.sev,i]),...(T.ok.length?[['정상',T.ok,'ok',-1]]:[])],h=20;let o='';
+ L.forEach(([n,a,k,i],j)=>{const y=j*h+4;if(f&&d.f[i]==f&&d.f.length>1)o+=`<rect x="0" y="${y-2}" width="${W}" height="${h-1}" rx="4" fill="var(--hover)"/>`;
+  o+=`<text class="${f&&d.f[i]==f?'k':''}" x="6" y="${y+12}">${n}</text><line x1="${x0}" x2="${x1}" y1="${y+8}" y2="${y+8}" stroke="var(--line)"/>`;
+  a.forEach(([t,l],q)=>{const m=a.length>1&&l>1&&k=='bad'?(q%3)*4:3;const hh=a.length>1&&l>1&&k=='bad'?3:9;o+=`<rect x="${X(t)}" y="${y+m}" width="${Math.max(3,X(t+l)-X(t))}" height="${hh}" rx="1.5" fill="${CO[k]}"/>`})});
+ const y=L.length*h+16;[0,.25,.5,.75,1].forEach(q=>o+=`<text x="${x0+(x1-x0)*q}" y="${y}" text-anchor="${q?q==1?'end':'middle':'start'}">${clock(T.dur*q)}</text>`);
+ return `<svg viewBox="0 0 ${W} ${y+5}" height="${y+5}" role="img" aria-label="문제와 정상 통신이 일어난 시각">${o}</svg>`}
+function flow(l,W,H){const tx=l.eg?20:70,x1=tx+6,x2=W-(l.eg?26:58),n=l.steps.length,fix=30+(l.pre?30:0)+(l.start?32:0)+(l.gap?46:0)+(l.end?24:0),rh=Math.max(25,Math.min(96,(H-fix-6)/n));let y=30,o='';
+ const pk=(num,g)=>num===''?g:`<g data-pkt="${num}" tabindex="0" role="button" aria-label="#${num} 패킷 보기">${g}</g>`;
+ if(l.pre){o+=pk(l.pre[0],`<rect class="hit" x="0" y="${y-4}" width="${W}" height="26"/><text class="mm" x="${W}" y="${y+13}" text-anchor="end">#${l.pre[0]}</text><text x="${x1+8}" y="${y+13}"><tspan fill="var(--ok)">✓</tspan> ${e(l.pre[1])}</text>`);y+=30}
+ if(l.start){o+=`<rect x="${x1}" y="${y}" width="${x2-x1}" height="24" fill="var(--unk-bg)"/><text class="k" style="stroke:none" x="${(x1+x2)/2}" y="${y+16}" text-anchor="middle">${l.start}</text>`;y+=32}
+ l.steps.forEach(([num,t,fw,x,k],i)=>{if(l.gap&&l.gap[0]==i){o+=`<rect x="${x1}" y="${y+4}" width="${x2-x1}" height="36" fill="var(--warn-bg)"/><text class="k" style="stroke:none" x="${(x1+x2)/2}" y="${y+26}" text-anchor="middle">${l.gap[1]}</text>`;y+=46}
+  const yy=y+rh-9,lost=k=='bad'&&fw,A=fw?x1:x2,B=lost?x1+(x2-x1)*.74:(fw?x2:x1),D=fw?1:-1,c=CO[k];
+  o+=pk(num,`<rect class="hit" x="0" y="${y+2}" width="${W}" height="${rh-2}"/><text class="mm" x="${x1-8}" y="${yy+4}" text-anchor="end">${t}</text><text class="${k=='ok'?'':'k'}" x="${(A+B)/2}" y="${yy-6}" text-anchor="middle">${e(x)}</text><line x1="${A}" x2="${B-(lost?0:8*D)}" y1="${yy}" y2="${yy}" stroke="${c}" stroke-width="2" ${k=='bad'?'stroke-dasharray="6 4"':''}/>${lost?`<text x="${B+8}" y="${yy+5}" style="fill:${c};font-weight:700;font-size:15px">?</text>`:`<path d="M${B} ${yy}l${-9*D} -5v10z" fill="${c}"/>`}${num===''?'':`<text class="mm" x="${W}" y="${yy+4}" text-anchor="end">#${num}</text>`}`);y+=rh});
+ const end=y+(l.end?24:4);if(l.end)o+=`<text class="k" x="${x2}" y="${y+18}" text-anchor="end" style="fill:var(--bad)">${l.end}</text>`;
+ return `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="${e(l.src)}와 ${e(l.dst)} 사이 패킷 순서"><line x1="${x1}" x2="${x1}" y1="24" y2="${end}" stroke="var(--line)" stroke-width="2"/><line x1="${x2}" x2="${x2}" y1="24" y2="${l.end?y:end}" stroke="var(--line)" stroke-width="2"/><text class="k mm" x="${x1-(l.eg?6:0)}" y="13">${l.src}</text><text class="k mm" x="${Math.min(W,x2+(l.eg?6:40))}" y="13" text-anchor="end">${l.dst}</text>${o}</svg>`}
+function fall(W,H){const x0=132,x1=W-74,n=24,h=(H-20)/n,X=t=>x0+(x1-x0)*t/4950;let o='';
+ for(let i=0;i<n;i++){const w=(i==6?4200:55+i*3)+30,k=i==6?'slow':i==11?'bad':'ok',y=i*h,on=S[s].f[sel]&&S[s].f[sel].name=='/api/item/'+i;
+  o+=`<g data-pkt="${i+1}" tabindex="0" role="button" aria-label="/api/item/${i}"><rect class="hit" x="0" y="${y}" width="${W}" height="${h}" ${on?'style="fill:var(--hover)"':''}/><text class="mm ${on?'k':''}" x="4" y="${y+h/2+4}">/api/item/${i}</text><rect x="${X(i*120)}" y="${y+h*.2}" width="${Math.max(3,X(i*120+w)-X(i*120))}" height="${h*.6}" rx="2" fill="${CO[k]}"/><text class="${k=='ok'?'':'k'}" x="${W}" y="${y+h/2+4}" text-anchor="end">${i==11?'503 · ':''}${w>=1000?'4.2초':w+' ms'}</text></g>`}
+ [0,1,2,3,4].forEach(q=>o+=`<text x="${X(q*1000)}" y="${H-3}" text-anchor="middle">+${q}초</text>`);
+ return `<svg viewBox="0 0 ${W} ${H}" role="group" aria-label="요청 24건의 시간">${o}</svg>`}
+const PRE={problem:[62,'DNS erp.example.com = 198.51.100.20'],multi:[67,'DNS erp.example.com = 198.51.100.20']};
+let curF=null;
+function paint(){const q=x=>document.querySelector(x),d=S[s],f=curF;const h=q('header');if(!h||v!='C')return;let hh=h.offsetHeight+(q('.limit')?q('.limit').offsetHeight:0);if(!document.body.classList.contains('shot'))hh+=q('#sw').offsetHeight;document.documentElement.style.setProperty('--hh',hh+'px');
+ const t=q('#tl');if(t)t.innerHTML=tr(timeline(t.clientWidth,f));
+ const put=(id,fn)=>{const x=q(id);if(x){x.innerHTML='';const w=x.clientWidth,H=x.clientHeight;x.innerHTML=tr(fn(w,H))}};
+ if(d.har)return put('#f1',fall);
+ const main=!f?null:f.normal?(f.dst.endsWith(':53')?DNSL:d.f[0]&&d.f[0].cmp||WEB):{...f.lad,pre:sel==0?PRE[s]:null};
+ if(main)put('#f1',(w,H)=>flow(main,w,H));
+ if(f&&!f.normal)put('#f2',(w,H)=>flow(f.cmp||IDEAL,w,H))}
+const noteBox=t=>`<div class="note q" data-m="전달"><div class="top"><h2>넘겨줄 내용</h2><button class="b p" data-copy="${e(t)}">복사</button></div><pre tabindex="0">${e(t)}</pre></div>`;
+const okNote=(t,basis)=>`[결론] ${t}\n[근거] ${basis}\n[시각] 2026-12-01 ${S[s].span}\n[증거] ${S[s].file}\n[이 캡처로 알 수 없는 것] ${NONE.cannot.join(' / ')}\n[요청] 증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.`;
 function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
- const vis=rows.map((r,i)=>[r,i]).filter(([r])=>hit(r));
- let cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];
- const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${cell(x)}</td>`).join('')}</tr>`;
+ const all=rows.map((r,i)=>[r,i]),vis=all.filter(([r])=>hit(r)),miss=q&&!vis.length;
+ const cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];curF=f;
+ const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${cell(x)}</td>`).join('')}</tr>`;
  let ans;
- if(!f)ans=`<h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p><div class="q"><h2>다음에 할 일</h2>증상이 있을 때 이 주소만 골라 다시 캡처합니다${cmd("diagnose sniffer packet any 'host "+raw.replace(/[^\w.:-]/g,'')+"' 6 0 l")}</div>`;
- else if(f.normal&&d.f.length)ans=`<h1>이 통신에서는 문제를 찾지 못했습니다</h1><p class="t2">${f.src} → ${f.dst} ${e(f.name)} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.</p>`;
- else if(f.normal)ans=`<div data-m="결론"><h1>${NONE.title}</h1><p class="t2" style="margin-top:4px">${NONE.sub}</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div><div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div><div class="q" data-m="모르는것"><h2>이 캡처로 알 수 없는 것</h2>${list(NONE.cannot)}</div>`;
+ if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>증상이 있을 때 이 주소만 골라 다시 캡처합니다${cmd("diagnose sniffer packet any 'host "+raw.replace(/[^\w.:-]/g,'')+"' 6 0 l")}</div>${noteBox(okNote(`“${raw}” 는 이 캡처에 없습니다`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
+ else if(f.normal){const none=!d.f.length&&!q,t=none?NONE.title:'이 통신에서는 문제를 찾지 못했습니다',sub=none?NONE.sub:`${f.src} → ${f.dst} ${f.name} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.`;
+  ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div><div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${NONE.cannot.join('. ')}</div>${none?`<div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div>${noteBox(okNote(t,none?NONE.checked.join(' / '):`${f.src} → ${f.dst} ${f.name} · ${f.n}`))}`}
  else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p>${facts(f,1)}</div>
  <div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${f.cannot.map(e).join('. ')}</div>
- <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}${f.next[1]?`<details style="margin-top:8px"><summary class="t2">${e(f.next[1][0])}</summary>${cmd(f.next[1][1])}</details>`:''}</div>
- <div class="acts" data-m="전달"><button class="b p" data-copy="${e(hand(f))}">넘겨줄 내용 복사</button><button class="b" data-pkt="${f.ev[0][0]}">${d.har?'요청':'패킷'} 흐름 열기</button></div>
- <div class="q" data-m="증거"><h2>증거 ${d.har?'요청':'패킷'} <span class="t3">누르면 그 위치가 열립니다</span></h2>${evT(f)}</div>
-`;
- const cnt=d.f.filter(x=>x.sev!='unk').length;
- return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(vis.length?`${vis.length}줄이 맞습니다`:'맞는 통신 없음'):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
- <div class="Cg"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${vis.map(row).join('')||`<tr><td colspan="6">맞는 통신이 없습니다.</td></tr>`}</tbody></table>${d.f.length>1?'<i data-m="다른문제"></i>':''}</section><section class="card ans">${ans}</section></div></main>`}
+ <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next)}</div>${noteBox(hand(f))}`;
+ const cnt=d.f.filter(x=>x.sev!='unk').length,ips=[...new Set(rows.flatMap(r=>r.srcs||[]))];
+ const pic=miss?`<section class="card" style="flex:1"><h2>이 캡처에 있는 PC 주소 ${ips.length}개</h2><div class="chips">${ips.slice(0,40).map(x=>`<button class="b m" data-ask="${x}">${x}</button>`).join('')}</div></section>`
+  :d.har?`<section class="card fl one" data-m="증거"><div><h2>요청 24건의 전체 시간 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
+  :f.normal?`<section class="card fl one" data-m="증거"><div><h2>정상 연결의 흐름 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
+  :`<section class="card fl" data-m="증거"><div><h2>${f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.cmp?'정상 연결과 비교':'제대로 잡혔다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
+ return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
+ <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${(miss?all:vis).map(row).join('')}</tbody></table></section>
+ ${d.har?'':`<section class="card tl" data-m="언제"><h2>언제 일어났나</h2><div id="tl"></div></section>`}${pic}</div><section class="card ans">${ans}</section></div></main>`}
 
 /* 영어 화면 (시안 C만). 시안이라 그려진 문장을 규칙으로 바꾼다. 제품은 문구 키를 쓴다 (SPEC.md). */
 let en=location.search.includes('en');
@@ -297,6 +354,9 @@ const EN=[
 [/양방향이 보이는 지점에서, 접속을 시작하기 전부터 다시 캡처해 주세요\./g,'Please capture again at a point that sees both directions, starting before the connection is opened.'],
 [/위 시각 503 을 만든 장비와 이유를 확인해 주세요\./g,'Please check which device produced the 503 at the time above, and why.'],
 [/위 시각 \/api\/item\/6 의 처리 시간을 확인해 주세요\./g,'Please check the processing time of /api/item/6 at the time above.'],
+[/이 지점을 지난 통신에서 이 주소를 찾지 못했습니다\./g,'This address was not found in the traffic passing this point.'],[/증상이 있었던 정확한 시각과 PC 주소를 알려 주세요\./g,'Please share the exact time of the symptom and the PC address.'],
+[/언제 일어났나/g,'When it happened'],[/어디서 멈췄나/g,'Where it stopped'],[/제대로 잡혔다면 \(예시\)/g,'If captured properly (example)'],[/잡힌 패킷/g,'Captured packets'],[/정상 연결과 비교/g,'Compared with a normal connection'],[/정상 연결의 흐름/g,'Flow of a normal connection'],[/요청 24건의 전체 시간|요청 24건의 시간/g,'Total time of 24 requests'],[/이 캡처에 있는 PC 주소 (\d+)개/g,'$1 PC addresses in this capture'],
+[/접속 실패/g,'No connection'],[/서버 응답 느림/g,'Slow server'],[/TLS 거절/g,'TLS rejected'],[/3\.2초 동안 응답 없음/g,'No response for 3.2 s'],[/연결 시작 부분 없음/g,'Connection start missing'],[/응답 0개/g,'0 replies'],[/정상 종료 \(FIN\)/g,'Normal close (FIN)'],[/TLS 시작 78 B/g,'TLS start 78 B'],[/서버 응답 49 B/g,'Response 49 B'],[/DNS 질의/g,'DNS query'],[/DNS 응답 (\S+)/g,'DNS reply $1'],[/응답 데이터/g,'Response data'],[/문제와 정상 통신이 일어난 시각/g,'When problems and normal traffic happened'],[/(\S+)와 (\S+) 사이 패킷 순서/g,'Packet order between $1 and $2'],
 [/요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지/g,'Whether the request reached the server, or the reply was dropped on the way back'],
 [/서버 안에서 왜 늦었는지 \(DB, 프로그램, 부하\)/g,'Why it was slow inside the server (DB, application, load)'],
 [/서버가 거절한 정확한 이유/g,'The exact reason the server rejected it'],[/중간 장비가 서버 대신 보냈는지/g,'Whether a device in between sent it on behalf of the server'],
@@ -310,7 +370,7 @@ const EN=[
 [/DNS (\d+)건 모두 응답, 가장 느린 것 4 ms/g,'All $1 DNS queries answered, slowest 4 ms'],[/TCP 연결 (\d+)건 모두 성공, 재전송 0건/g,'All $1 TCP connections succeeded, 0 retransmissions'],[/TLS (\d+)건 모두 성공/g,'All $1 TLS handshakes succeeded'],[/첫 응답이 가장 늦은 것 42 ms/g,'Slowest first response 42 ms'],[/중간에 끊긴 연결 0건/g,'0 connections dropped midway'],
 [/DNS 응답: (\S+) = (\S+)/g,'DNS reply: $1 = $2'],[/첫 접속 요청\(SYN\)/g,'First connection request (SYN)'],[/1초 뒤 다시 요청\. 응답 없음/g,'Retried 1 s later. No reply'],[/15초 뒤 5번째 요청\. 응답 없음/g,'5th request, 15 s later. No reply'],
 [/서버가 요청을 받았다고 확인 \(12 ms\)/g,'Server acknowledged the request (12 ms)'],[/첫 응답 도착 \(3\.2초 뒤\)/g,'First response arrived (3.2 s later)'],[/PC가 TLS 시작: /g,'PC started TLS: '],[/서버가 alert: /g,'Server alert: '],[/서버가 연결 종료 \(FIN\)/g,'Server closed the connection (FIN)'],
-[/첫 패킷이 이미 데이터 전송 중/g,'First packet is already mid-transfer'],[/마지막 패킷\. 여기까지 받은 패킷 0개/g,'Last packet. 0 packets received up to here'],[/기다린 시간 4,200 ms/g,'waited 4,200 ms'],[/바로 앞 요청 (\S+) · 70 ms \(정상\)/g,'Previous request $1 · 70 ms (normal)'],
+[/첫 패킷이 이미 데이터 전송 중/g,'First packet is already mid-transfer'],[/마지막 패킷\. 여기까지 받은 패킷 0개/g,'Last packet. 0 packets received up to here'],[/받은 패킷 0개/g,'0 packets received'],[/기다린 시간 4,200 ms/g,'waited 4,200 ms'],[/바로 앞 요청 (\S+) · 70 ms \(정상\)/g,'Previous request $1 · 70 ms (normal)'],
 [/실제 제품에서는 지금 있는 세션 화면\(Ladder, Packets\)이 (#\d+) 위치에서 열립니다\./g,'In the product, the existing session view (Ladder, Packets) opens at $1.'],
 [/문제 (\d+)건을 영향이 큰 순서로 보여 줍니다/g,(m,n)=>n=='1'?'1 problem found':n+' problems, largest impact first'],[/판단할 수 있는 연결 없음/g,'No connection can be judged'],[/문제를 찾지 못했습니다/g,'No problem found'],[/맞는 통신이 없습니다\./g,'No matching traffic.'],[/맞는 통신 없음/g,'No matching traffic'],[/(\d+)줄이 맞습니다/g,(m,n)=>c1(n,'match','matches')],
 [/([\d,]+)건 중 ([\d,]+)건 실패/g,'$2 of $1 failed'],[/([\d,]+)건 중 ([\d,]+)건 느림/g,'$2 of $1 slow'],[/([\d,]+)건 중 ([\d,]+)건/g,'$2 of $1'],[/연결 12건 모두/g,'All 12 connections'],[/([\d,]+)건 정상/g,'$1 OK'],
@@ -320,29 +380,34 @@ const EN=[
 [/누가 → 어디로/g,'Who → where'],[/TCP 연결/g,'TCP connect'],[/요청 보냄/g,'Send'],[/내려받기/g,'Download'],[/서버 응답/g,'Response'],[/DNS 서버/g,'DNS server'],[/나머지 요청/g,'Other requests'],[/브라우저/g,'Browser'],
 [/\[결론\]/g,'[Finding]'],[/\[근거\]/g,'[Basis]'],[/\[대상\]/g,'[Endpoints]'],[/\[시각\]/g,'[Time]'],[/\[확실한 정도\]/g,'[Confidence]'],[/\[어느 쪽\]/g,'[Which side]'],[/\[증거\]/g,'[Evidence]'],[/\[이 캡처로 알 수 없는 것\]/g,'[Cannot tell from this capture]'],[/\[요청\]/g,'[Request]'],
 [/이 캡처로 알 수 없는 것/g,'Cannot tell from this capture'],[/이 캡처로는 알 수 없음/g,'Cannot tell from this capture'],[/알 수 없음/g,'Unknown'],[/어느 쪽/g,'Which side'],[/확실한 정도/g,'Confidence'],[/확인됨/g,'Confirmed'],[/가능성 높음/g,'Likely'],[/판단 불가/g,'Inconclusive'],[/범위/g,'Scope'],[/시각 \(KST\)/g,'Time (KST)'],
-[/다음에 할 일/g,'What to do next'],[/확인한 것/g,'What was checked'],[/넘겨줄 내용 복사/g,'Copy handoff note'],[/(패킷|요청) 흐름 열기/g,(m,a)=>a=='패킷'?'Open packet flow':'Open request flow'],[/증거 패킷/g,'Evidence packets'],[/증거 요청/g,'Evidence requests'],[/누르면 그 위치가 열립니다/g,'Click to open at that point'],[/(패킷|요청) 보기/g,'View'],[/복사했습니다/g,'Copied'],[/복사/g,'Copy'],
+[/다음에 할 일/g,'What to do next'],[/확인한 것/g,'What was checked'],[/넘겨줄 내용 복사/g,'Copy'],[/넘겨줄 내용/g,'Handoff note'],[/(패킷|요청) 흐름 열기/g,(m,a)=>a=='패킷'?'Open packet flow':'Open request flow'],[/증거 패킷/g,'Evidence packets'],[/증거 요청/g,'Evidence requests'],[/누르면 그 위치가 열립니다/g,'Click to open at that point'],[/(패킷|요청) 보기/g,'View'],[/복사했습니다/g,'Copied'],[/복사/g,'Copy'],
 [/서버 쪽이 끊음/g,'Closed by server side'],[/서버 쪽/g,'Server side'],[/서버가 거절/g,'Rejected'],[/서버가 끊음/g,'Server closed'],[/무응답/g,'No reply'],[/시작 안 함/g,'Not started'],[/안 보임/g,'Not seen'],[/안 씀/g,'Not used'],[/시작 못 잡음/g,'Start missed'],[/받은 것 0개/g,'0 received'],[/다시 씀/g,'Reused'],[/0\.2초 안/g,'&lt; 0.2 s'],[/([\d.]+)초/g,'$1 s'],
-[/SYN 다시/g,'SYN retry'],[/TLS 시작/g,'TLS start'],[/거절: /g,'Rejected: '],[/서버가 종료 \(FIN\)/g,'Server closed (FIN)'],[/받았다는 확인 \(ACK\)/g,'Acknowledged (ACK)'],[/데이터 300 B/g,'Data 300 B'],[/응답 200|200 응답/g,'200 response'],[/503 응답/g,'503 response'],[/보냄/g,'Sent'],[/받음/g,'Received'],[/요청/g,'Request'],[/종료/g,'Close'],[/됨/g,'OK'],[/연결/g,'Connect']];
+[/SYN 다시/g,'SYN retry'],[/TLS 시작/g,'TLS start'],[/거절: /g,'Rejected: '],[/서버가 종료 \(FIN\)/g,'Server closed (FIN)'],[/받았다는 확인 \(ACK\)/g,'Acknowledged (ACK)'],[/데이터 300 B/g,'Data 300 B'],[/응답 200|200 응답/g,'200 response'],[/503 응답/g,'503 response'],[/보냄/g,'Sent'],[/받음/g,'Received'],[/ 패킷 보기/g,' view'],[/데이터/g,'Data'],[/서버/g,'Server'],[/정상/g,'Normal'],[/요청/g,'Request'],[/종료/g,'Close'],[/됨/g,'OK'],[/연결/g,'Connect']];
 const tr=h=>en&&v=='C'?EN.reduce((x,[a,b])=>x.replace(a,b),h):h;
 function draw(){const sw=document.getElementById('sw');
  sw.innerHTML=`<b>시안 비교용 막대 (제품 화면 아님)</b><div>시안 ${Object.keys(V).map(k=>`<button data-v="${k}" aria-pressed="${k==v}">${k}. ${V[k]}</button>`).join('')}</div><div>상태 ${Object.keys(S).map(k=>`<button data-s="${k}" aria-pressed="${k==s}">${S[k].label}</button>`).join('')}</div><div><button data-th>밝게/어둡게</button></div>`;
  document.getElementById('app').innerHTML=tr(head()+({A,B,C}[v])());document.documentElement.lang=en&&v=='C'?'en':'ko';
+ if(v=='C')paint();
  const h='#'+v+'/'+s;if(location.hash!=h)history.replaceState(null,'',h)}
-function drawer(n){const f=S[s].f[sel],D=document.getElementById('dr');if(!f)return;const L=f.lad.steps;
- D.innerHTML=tr(`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${f.lad.src} → ${f.lad.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${(L.some(x=>x[0]==n)?L:[f.ev.find(x=>x[0]==n)].map(x=>[x[0],x[1].slice(0,8),null,x[2]]).concat(L)).map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`);D.hidden=false;D.querySelector('[data-close]').focus()}
+function drawer(n){const d=S[s],f=curF&&v=='C'?curF:d.f[sel],D=document.getElementById('dr');if(!f)return;
+ const has=l=>l&&l.steps.some(x=>x[0]==n);let l=!f.normal&&has(f.lad)?f.lad:!f.normal&&has(f.cmp)?f.cmp:has(DNSL)?DNSL:[d.f[0]&&d.f[0].cmp,WEB].find(has);
+ if(d.har&&v=='C'){const i=n-1,w=i==6?4200:55+i*3;l={src:'브라우저',dst:'shop.example.com',steps:[[n,'+0 ms',1,'GET /api/item/'+i],[n,'+'+(w+3)+' ms',0,(i==11?503:200)+' 응답']]}}
+ let L=l?l.steps:f.lad.steps;const x=!f.normal&&f.ev.find(x=>x[0]==n);if(!L.some(y=>y[0]==n)&&x)L=[[x[0],x[1].slice(0,8),null,x[2]],...L];l=l||f.lad;
+ D.innerHTML=tr(`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${l.src} → ${l.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${L.map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`);D.hidden=false;D.querySelector('[data-close]').focus()}
 let tm;function toast(x){const t=document.getElementById('toast');t.textContent=tr(x);t.hidden=false;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,1600)}
 async function copy(x){try{await navigator.clipboard.writeText(x)}catch(_){const a=document.createElement('textarea');a.value=x;document.body.append(a);a.select();document.execCommand('copy');a.remove()}toast('복사했습니다')}
-document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-lang],[data-copy],[data-pkt],[data-close],[data-sel]');if(!t)return;const d=t.dataset;
+document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-lang],[data-ask],[data-copy],[data-pkt],[data-close],[data-sel]');if(!t)return;const d=t.dataset;
  if(d.v)v=d.v,sel=0,q=raw='';else if(d.s)s=d.s,sel=0,q=raw='';else if('th'in d){const r=document.documentElement;r.dataset.theme=r.dataset.theme=='dark'?'light':'dark';return}
  else if('lang'in d)en=!en;
+ else if(d.ask)raw=q=d.ask,sel=0;
  else if('copy'in d)return copy(d.copy);else if(d.pkt)return drawer(+d.pkt);else if('close'in d)return document.getElementById('dr').hidden=true;else if(d.sel){sel=+d.sel}
  document.getElementById('dr').hidden=true;draw();if(d.sel){const b=document.querySelector(`tr[data-sel="${sel}"] .who`);b&&b.focus({preventScroll:true})}});
 document.addEventListener('input',ev=>{if(ev.target.id!='ask')return;raw=ev.target.value.trim();q=raw.toLowerCase();sel=0;const p=ev.target.selectionStart;draw();const i=document.getElementById('ask');i.focus();i.setSelectionRange(p,p)});
-document.addEventListener('keydown',ev=>{if(ev.key=='Escape')document.getElementById('dr').hidden=true});
+document.addEventListener('keydown',ev=>{if(ev.key=='Escape')document.getElementById('dr').hidden=true;if((ev.key=='Enter'||ev.key==' ')&&ev.target.matches('g[data-pkt]')){ev.preventDefault();drawer(+ev.target.dataset.pkt)}});
 function route(){const[a,b]=location.hash.slice(1).split('/');if(V[a])v=a;if(S[b])s=b;sel=0;draw()}
 if(location.search.includes('shot'))document.body.classList.add('shot');
 if(location.search.includes('light'))document.documentElement.dataset.theme='light';
-addEventListener('hashchange',route);route();
+addEventListener('hashchange',route);addEventListener('resize',()=>{if(v=='C')paint()});route();
 </script>
 </body>
 </html>
