@@ -1,6 +1,6 @@
 # 시안 C 구현 명세
 
-상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료는 `docs/diagnosis-api.md`(PR #21, `c9c63e0`에서 확인)의 응답을 쓴다.
+상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료는 `docs/diagnosis-api.md`(PR #21, `ef5dc55`에서 확인)의 응답을 쓴다.
 
 | 결정 | 내용 | 결정한 사람 |
 | --- | --- | --- |
@@ -75,7 +75,24 @@
 - **문제 줄:** 20줄까지 보이고 나머지는 "더 보기 (n건)".
 - **판단 불가 결론:** 장애 줄 아래에 회색 `?`로 둔다. 문제 건수에 넣지 않는다.
 - **보안 신호 (`category: security`):** 표 맨 아래에 접힌 한 줄 "보안 신호 n건 · 장애 판정에는 넣지 않음"으로 둔다. 펼치면 제목이 보인다. 빨간색을 쓰지 않고, 단계 칸은 비우고, 자동으로 고르지 않는다. `status`가 `no_problem_found`여도 나올 수 있다.
-- **HAR:** API의 주소(`127.0.0.1`, `198.18.x.x`)는 자리만 채운 값이다. 화면과 전달문에 쓰지 않고 "브라우저 → 호스트 이름"으로 적는다.
+- **HAR과 빈 주소:** [주소가 비었을 때](#주소가-비었을-때)를 따른다.
+
+### 주소가 비었을 때
+
+API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, 자리만 채운 주소를 보이지 않는다.
+
+| 경우 | 누가 | 어디로 |
+| --- | --- | --- |
+| HAR, `dst` 없음 | 브라우저 / Browser | `evidence`의 `session_id`로 `/api/har`의 `host`를 찾아 쓴다. 못 찾으면 "주소 기록 없음" / "Address not recorded" |
+| HAR, `dst` 있음 | 브라우저 / Browser | 주소와 포트 |
+| 보안 신호, `dst` 없음 | 주소 | 여러 곳 / Multiple destinations |
+| 보안 신호, `src` 없음 | 여러 주소 / Multiple addresses | 주소 |
+| 그 밖에 비어 있음 | 알 수 없음 / Unknown | 알 수 없음 / Unknown |
+
+- `dst`가 비면 `dport`도 쓰지 않는다. 이름이 있을 때만 `이름:포트`로 쓰고 443과 80은 뺀다.
+- HAR에는 명령이 없다. 다음 할 일은 글자만 보이고, "명령을 만들 수 없음" 문구를 쓰지 않는다. 확인에 실패한 것이 아니라 원래 없는 것이다.
+- 신고 칸은 HAR에서 이름과 URL만 찾는다. 이름표는 "신고받은 이름이나 주소(URL)" / "Reported name or URL".
+- 전달문의 `[대상]`은 "브라우저 → 서버 (HAR에 적힌 주소)"로 쓰고, 이름은 `[캡처에 적힌 이름]` 줄에만 넣는다.
 
 ### 단계 칸 채우는 법
 
@@ -89,7 +106,7 @@
 | `not_seen`이고 `failed_stage`보다 뒤 | `–` (시작 안 함) |
 | `not_seen`, `unknown` | `?` 안 보임 |
 
-느린 종류: `slow_response`, `dns_slow`, `high_latency`, `packet_loss`, `zero_window`. API는 느림도 `failed`로 주므로 화면이 `kind`로 나눈다. `failed_stage`가 비어 있는 종류(`packet_loss` 등)는 단계 칸을 `failed`로 칠하지 않고 이름 아래 작은 글씨에 표시한다.
+느린 종류: `slow_response`, `slow_connect`, `dns_slow`, `high_latency`, `packet_loss`, `loss_stall`, `zero_window`. API는 느림도 `failed`로 주므로 화면이 `kind`로 나눈다. `failed_stage`가 비어 있는 종류(`packet_loss` 등)는 단계 칸을 `failed`로 칠하지 않고 이름 아래 작은 글씨에 표시한다.
 
 ### 종류별 짧은 글자
 
@@ -127,6 +144,10 @@
 | `slow_response` | 응답 느림 | Slow response |
 | `packet_loss` | 패킷 손실 | Packet loss |
 | `high_latency` | 왕복 느림 | High latency |
+| `slow_connect` | 연결 느림 | Slow connect |
+| `loss_stall` | 손실로 멈춤 | Stalled by loss |
+| `peer_silent` | 답이 끊김 | Peer went silent |
+| `transfer_halted` | 전송이 조용해짐 | Transfer went quiet |
 | `many_ports` | 여러 포트 실패 | Many ports failed |
 | `many_hosts` | 여러 서버 무응답 | Many hosts silent |
 | `one_way` | 한쪽만 보임 | One direction only |
@@ -169,10 +190,14 @@
 
 - **순서:** FortiGate 명령, 서버의 tcpdump, 그 밖의 확인 순. FortiGate 명령이 뜻이 없는 문제(HTTP 오류, 서버 응답 느림 등)는 있는 것부터 보여 준다.
 - **명령이 없는 할 일**(예: "서버 로그 확인")은 글자만 보여 준다. 빈 명령 상자나 오류 문구를 보이지 않는다.
-- **명령마다 실행할 곳을 적는다:** FortiGate CLI, Linux 서버, OpenSSL 같은 작은 표시.
-- **넣을 수 있는 값은 확인된 IP와 포트뿐이다.** 도메인과 URL은 `'<도메인>'`, `'<URL>'` 빈칸으로 두고 "직접 채웁니다"라고 쓴다. 빈칸은 따옴표로 감싸 그대로 붙여 넣어도 셸이 다르게 읽지 않게 한다.
+- **명령마다 실행할 곳을 적는다:** FortiGate CLI, Linux 서버, Linux, Windows PowerShell. OpenSSL 같은 프로그램 이름은 실행할 곳이 아니다. Windows 명령은 모두 **PowerShell** 기준이고 명령 프롬프트(cmd)용은 만들지 않는다.
+- **넣을 수 있는 값은 확인된 IP와 포트뿐이다.** PC 주소, 서버 주소, 포트를 알면 셋 다 필터에 넣는다. 도메인은 빈칸으로 두고 옆의 글에 무엇을 채우는지 쓴다.
+- **빈칸**은 작은따옴표로 감싼다: `nslookup '<도메인>' 198.51.100.53`. PowerShell과 Linux에서는 채우지 않고 붙여 넣어도 글자로만 읽힌다. **명령 프롬프트에서는 작은따옴표가 보호해 주지 않으므로** 실행할 곳에 PowerShell이라고 적는다.
 - **확인에 실패하면** 명령 자리에 "주소를 확인할 수 없어 명령을 만들지 않음"을 쓰고 복사 단추를 없앤다. 나쁜 글자만 지워서 만들지 않는다. 신고 칸에 넣은 글자도 같다.
-- **개수를 제한한다:** tcpdump는 100개, 다시 캡처하는 sniffer는 1000개. sniffer 1000은 증상이 잡힐 만큼 두려는 디자인 제안이라 보안 담당의 확인이 필요하다.
+- **개수를 제한한다:** tcpdump는 100개, 다시 캡처하는 sniffer는 1000개. 보안 담당이 확인한 값이며 더 늘리지 않는다.
+- **캡처 명령 옆의 안내** (sniffer와 tcpdump 모두, 명령 바로 위): "멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다." / "Ctrl+C to stop. Run when traffic is low. Output includes traffic content."
+- **서버에서 하는 tcpdump**에는 한 문장을 더한다: "NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다." / "With NAT the PC address differs." 필터에 PC 주소가 들어가므로, 아무것도 안 보인다고 요청이 도착하지 않았다고 결론 내리면 안 된다.
+- **sniffer의 시각은 `a`(UTC)로 뜬다:** `diagnose sniffer packet any 'host 192.0.2.40 and host 203.0.113.120 and port 443' 6 1000 a`. WireBoard는 로그의 시각을 기본으로 UTC로 읽는다. `l`(장비 시각)로 뜨면 시간대만큼 어긋난다.
 - 화면에 보이는 글자와 복사되는 글자는 같고 끝에 줄바꿈이 없다.
 
 ### FortiGate debug flow 묶음
@@ -206,7 +231,7 @@
 - 문구는 `ko`, `en` 두 파일에 같은 키로 둔다. 한쪽에 키가 없으면 테스트가 실패해야 한다.
 - 문장을 조각으로 이어 붙이지 않는다. 어순과 단수·복수(1 PC, 3 PCs)가 다르다. 시안의 문장 치환 방식은 보기용이니 가져다 쓰지 않는다.
 - **번역하지 않는 것:** 주소, 이름, 명령, 패킷 번호, SYN·ACK·RST·TLS·DNS 같은 용어.
-- **전달문:** 화면 언어를 따른다. 명령과 증거 번호는 두 언어에서 같다. 빈칸 이름(`<도메인>`, `<domain>`)만 다르다.
+- **전달문:** 화면 언어를 따른다. 증거 번호는 두 언어에서 같다. **명령은 서버가 만든 글자를 그대로 보여 준다.** 빈칸 이름도 화면에서 바꾸지 않고, 옆의 글에서 설명한다 (예: "Replace <도메인> with the domain name").
 - **범위:** 새 첫 화면부터 두 언어로 만든다. "통계와 도구"로 옮긴 기존 패널은 영어로 두고 나중에 번역한다. PDF 보고서도 이번 범위가 아니다.
 - **확실한 정도의 영어:** 확인됨 Confirmed, 가능성 높음 Likely, 판단 불가 Inconclusive.
 
@@ -219,7 +244,7 @@
 | 분석 실패 | API 오류 | 분석하지 못했습니다 | 이유 코드와 "다시 시도" |
 | 문제 있음 | `problem` | 첫 결론의 `title` | `why`의 첫 두 문장 |
 | 판단 불가 | `inconclusive` | 이 캡처로는 판단할 수 없습니다 | `capture_limits`. 비었으면 첫 판단 불가 결론의 `title` |
-| 찾지 못함, 일부만 분석 | `no_problem_found`이고 분석하지 못한 부분이 있음 | 본 범위에서는 문제를 찾지 못했습니다 | 일부만 분석함 문구 |
+| 판단 불가 (한도) | `no_problem_found`이지만 한도에 걸려 일부만 분석함 | 이 캡처로는 판단할 수 없습니다 | 일부만 분석함 표시와 이유 |
 | 문제를 찾지 못함 | `no_problem_found` | 이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다 | 네트워크가 정상이라는 뜻은 아닙니다. … |
 
 | 쓰는 곳 | 한국어 | English |
@@ -231,7 +256,6 @@
 | 판단 불가, 결론 | 이 캡처로는 판단할 수 없습니다 | This capture is not enough to tell |
 | 설명 | 부족한 점: {한계} | What is missing: {limits} |
 | 다음 할 일 | 양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다 | Capture both directions: start the capture first, then reproduce the symptom |
-| 일부만 분석, 결론 (문제를 못 찾았을 때) | 본 범위에서는 문제를 찾지 못했습니다 | No problem was found in the part that was checked |
 | 일부만 분석, 표시 (모든 상태) | 일부만 분석함: 통신 {전체}개 중 {판단}개를 판단했습니다. | Partly analyzed: {judged} of {total} sessions could be judged. |
 | 일부만 분석, 이유 | 보지 못한 부분에 문제가 있을 수 있습니다. {한계} | There may be problems in the part that was not checked. {limits} |
 | 명령을 만들 수 없음 | 주소를 확인할 수 없어 명령을 만들지 않음 | Command not created: the address could not be verified |
@@ -242,12 +266,14 @@
 | 분석 실패 | 분석하지 못했습니다. 문제가 없다는 뜻이 아닙니다. | Analysis failed. This does not mean there is no problem. |
 
 - "일부만 분석함" 표시는 결론 바로 아래에 노란 바탕으로 둔다. 문제가 있어도 붙인다.
-- 보안 요구 사항 S5는 일부만 봤을 때 "문제를 찾지 못함"을 쓰지 말라고 한다. 그래서 위의 다른 결론을 쓰고 초록색을 쓰지 않는다. API가 이때 `inconclusive`를 주면 판단 불가 문구를 쓴다 (이슈 #26).
+- **S5:** 한도에 걸려 일부만 분석했으면 "문제를 찾지 못함"을 쓰지 않고 "판단 불가"를 쓴다. 초록색도 쓰지 않는다. **이미 찾은 문제는 그대로 보인다.** `problem`이면 결론을 바꾸지 않고 "일부만 분석함" 표시만 붙인다.
+- "한도"는 WireBoard가 다 읽지 못한 것이다: 세션 수 상한, 저장하지 않은 뒷부분을 판단하지 못함, 분석 중 오류. API가 이 경우 이미 `inconclusive`를 준다.
+- 캡처 자체의 사정(캡처 전에 시작된 연결, 중복 제거, 원래 답이 없는 UDP)은 한도가 아니다. `status`를 그대로 쓰고 `capture_limits`를 결론 아래에 보여 준다.
 - 문제가 있을 때 전달문에는 한계를 `[한계]` 줄로 모두 넣는다.
 
 ## API에 있는 것과 없는 것
 
-PR #21의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
+PR #21(`ef5dc55`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. 필수 항목은 PR #21이 병합된 뒤 후속 PR에서 더한다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
 
 ### 그대로 쓸 수 있는 것
 
@@ -261,10 +287,10 @@ PR #21의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확�
 | 2 | FortiGate 먼저, 6줄 묶음 | 접속 실패에서 `Test-NetConnection`이 먼저. debug flow 없음 | 순서를 서버가 정하고, 묶음은 `command`(시작), `stop_command`, `notice_key`로 준다 | 화면에서 명령을 조립하지 않는다 (C10). sniffer 한 줄만 보인다 |
 | 3 | 실행할 곳 | `text`에 "(Windows)"처럼 섞여 있음 | `next_steps[].where`: `fortigate`, `linux`, `windows`, `openssl` | 이 값 없이 명령을 내보내지 않는다 (C6) |
 | 4 | 명령을 만들지 못한 이유 | `command: ""` 하나로 "원래 없음"과 "확인 실패"가 같음 | `command_status`: `ok`, `none`, `blocked` | 글자만 보인다. 확인 실패 문구를 쓸 수 없다 |
-| 5 | 명령에 캡처의 이름을 넣지 않기 | `nslookup`과 `openssl -servername`에 캡처의 도메인이 들어감 | 빈칸 `'<도메인>'`으로 (보안 요구 사항 C9, 값의 등급 "나") | 해당 명령을 보이지 않는다 |
+| 5 | 명령에 캡처의 이름을 넣지 않기 | **끝남** (`ef5dc55`). 빈칸에 따옴표가 없고 sniffer 시각이 `l`인 것이 남음 | `nslookup '<도메인>' …`, `4 100 a`, 실행할 곳은 Windows PowerShell | 서버가 준 그대로 보인다 |
 | 6 | 신고 주소 찾기 | 결론에 대표 출발지 하나만. 나머지는 "외 2곳" 문장 | `findings[].clients[]`(전부)와 `GET /api/diagnosis/{id}?q=` → `finding`, `no_problem`, `not_in_capture` | 신고 칸을 숨긴다. 일부만 뒤져 "없음"이라고 하면 틀린 답이 된다 |
 | 7 | 시각 | 없음 | `capture: {start, end}`, `findings[].first_seen`, `last_seen` (UTC 초) | 고른 줄은 `/api/flow`의 `ts`로 "증거 시각"을 적는다. 캡처 전체 시각은 비운다 |
-| 8 | 일부만 분석했는지 | `capture_limits` 문장뿐. 중복 제거 같은 안내와 섞여 있음 | `capture_limits[]`에 `key`와 `partial: true/false` | `not_judged`가 0보다 크거나 `capture_limits`가 비어 있지 않으면 일부만 분석한 것으로 다룬다. 지나치게 조심스러운 쪽이 낫다 |
+| 8 | 일부만 분석했는지 | `capture_limits` 문장뿐. 중복 제거 같은 안내와 섞여 있음 | `capture_limits[]`에 `key`와 `partial: true/false` | `status`를 그대로 믿고 `capture_limits`를 모두 보여 준다. `not_judged`가 0보다 크면 "일부만 분석함" 표시를 붙인다 |
 
 ### 권장
 
@@ -292,14 +318,9 @@ PR #21의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확�
 
 "어느 쪽"의 글자: `server` 서버 쪽 / Server side, `client` 클라이언트 쪽 / Client side, `network` 중간 구간 / Network path, `unknown` 이 캡처로는 알 수 없음 / Cannot tell from this capture. TLS 거절(`tls_alert`)의 `side`는 거절을 보낸 쪽이므로 "서버 쪽이 거절" / "Rejected by server side"처럼 쓴다.
 
-### 진단이 빠뜨린 것 (개발에 전달)
+### 합성 캡처로 확인한 결과
 
-첫 화면이 "문제를 찾지 못함"이라고 할 수 있는 경우라 화면만으로는 막지 못한다.
-
-| 캡처 | 지금 결과 | 기대 |
-| --- | --- | --- |
-| `q3_drop` (답을 한 번 받고 300초 쉰 뒤 보낸 요청에 RST, 포트 1433, 3건) | `no_problem_found` | 요청 뒤 끊김. HTTP나 TLS가 아닌 두 번째 이후 요청은 `reset_on_request` 조건에서 빠진다 |
-| `slow.har` (연결을 다시 쓴 요청의 대기 4.2초) | 503만 나옴 | 응답 느림. `connect` 값이 없으면 비교하지 않는다 |
+`ef5dc55`에서 장애 캡처 7개가 모두 `problem`, `normal`은 `no_problem_found`, `partial`은 `inconclusive`로 나온다. `slow.har`는 503과 4.2초 지연을 둘 다 찾는다. 앞서 빠졌던 `q3_drop`(쉰 뒤의 RST)도 나온다.
 
 ## 접근성과 글자
 
@@ -309,8 +330,10 @@ PR #21의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확�
 
 ## 다 됐다고 보는 기준
 
-- `tools/make_captures.py`의 장애 캡처 7개에서 첫 화면이 "문제를 찾지 못함"이라고 하지 않는다. 지금 API로는 `q3_drop`이 통과하지 못한다.
+- `tools/make_captures.py`의 장애 캡처 7개에서 첫 화면이 "문제를 찾지 못함"이라고 하지 않는다.
 - 1280×720에서 "작은 화면에서 먼저 보일 순서"의 1~7이 스크롤 없이 보인다.
+- `src`와 `dst`가 빈 HAR 결론에서 빈칸, `:443`, `undefined`가 보이지 않는다.
+- 화면의 명령, 복사한 글자, API의 `command`가 두 언어 모두에서 같다.
 - 표에 없는 `kind`, 빈 `findings`, 50개의 `findings`에서 화면이 멈추지 않는다.
 - `normal`에서 문제 0건, 재전송 0건. `partial`은 "판단 불가".
 - 1440×900에서 모든 칸이 스크롤 없이 보인다 (`multi` 기준. 전달문 상자 안쪽 스크롤은 괜찮다).

@@ -47,6 +47,7 @@ header nav{margin-left:auto;display:flex;gap:6px}
 .cmd pre{flex:1;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .cmd .b,.dbg .b{padding:2px 9px;background:var(--card)}
 .step+.step{margin-top:9px}.where{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 6px;font-size:12px;color:var(--t2);white-space:nowrap}
+.cap{display:block;font-size:12.5px;line-height:1.45;color:var(--t2)}
 .nocmd{margin-top:6px;padding:8px 12px;border:1px dashed var(--t3);border-radius:7px;color:var(--t2)}
 .dbg{display:flex;flex-wrap:wrap;gap:0;background:var(--bg);border:1px solid var(--line);border-radius:7px;margin-top:6px}
 .dbg pre{font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
@@ -99,8 +100,8 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .fl [data-pkt]{cursor:pointer}.fl [data-pkt]:hover .hit,.fl [data-pkt]:focus .hit{fill:var(--hover)}.fl .hit{fill:transparent}
 .fl h2 small{font-weight:400;color:var(--t2);font-size:12.5px}
 .ans{display:flex;flex-direction:column}
-.note{flex:1;display:flex;flex-direction:column;min-height:120px}
-.note pre{flex:1 1 0;min-height:74px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.note{flex:1;display:flex;flex-direction:column;min-height:110px}
+.note pre{flex:1 1 0;min-height:64px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .note .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}.note h2{margin:0 auto 0 0}
 /* 낮은 창: 첫 명령 다음에 전달문을 먼저 보이고 둘째 명령은 아래로 */
 @media(max-width:1340px) and (min-width:1101px){.Cg{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.C{padding:10px 12px}.ans{padding:12px 14px}.dbg>pre{flex-basis:318px;padding:8px 6px 8px 10px}.dbg .side{flex-basis:200px;padding:8px}.mx td{padding-left:4px;padding-right:4px}.mx .tag{padding:1px 6px;gap:4px}}
@@ -118,7 +119,7 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .mx tr[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 2px var(--blue)}
 .mx .who{background:none;border:0;text-align:left;display:block;width:100%}
 .mx .who small{display:block;color:var(--t2);font-size:12.5px}
-.ans>*+*{margin-top:11px}
+.ans>*+*{margin-top:9px}
 .ans h1{font-size:20px}
 .ans .q{border-top:1px solid var(--line);padding-top:12px}
 .acts{display:flex;gap:8px;flex-wrap:wrap}
@@ -149,8 +150,10 @@ const ip4=x=>{const m=/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(x);ret
 const port=x=>Number.isInteger(x)&&x>=0&&x<=65535?String(x):null;
 const mk=(f,...v)=>v.every(x=>x!==null)?f(...v):null;
 const pol=(d,p)=>mk((a,b)=>({start:`diagnose debug disable\ndiagnose debug flow filter clear\ndiagnose debug flow filter addr ${a}\ndiagnose debug flow filter port ${b}\ndiagnose debug flow trace start 100\ndiagnose debug enable`,stop:'diagnose debug flow trace stop\ndiagnose debug disable'}),ip4(d),port(p));
-const sniff=(d,p)=>p===undefined?mk(a=>`diagnose sniffer packet any 'host ${a}' 6 1000 l`,ip4(d)):mk((a,b)=>`diagnose sniffer packet any 'host ${a} and port ${b}' 6 1000 l`,ip4(d),port(p));
-const dump=(d,p,o='')=>mk((a,b)=>`tcpdump ${o}-c 100 -ni any host ${a} and tcp port ${b}`,ip4(d),port(p));
+const sniff=(c,d,p)=>mk((x,a,b)=>`diagnose sniffer packet any 'host ${x} and host ${a} and port ${b}' 6 1000 a`,ip4(c),ip4(d),port(p));
+const sniff1=c=>mk(x=>`diagnose sniffer packet any 'host ${x}' 6 1000 a`,ip4(c));
+const dump=(c,d,p,o='')=>mk((x,a,b)=>`tcpdump ${o}-c 100 -ni any host ${x} and host ${a} and tcp port ${b}`,ip4(c),ip4(d),port(p));
+const CAPN='멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 출력에 통신 내용이 들어갑니다.',NATN=CAPN+' NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다.';
 
 function synF(o){return{sev:'bad',row:'접속 실패',
  title:`${o.who} erp.example.com(198.51.100.20:443)에 접속하지 못했습니다`,
@@ -161,7 +164,7 @@ function synF(o){return{sev:'bad',row:'접속 실패',
  affected:o.aff,when:o.when,
  ev:o.ev,
  cannot:['요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지'],
- next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.20',443),'FortiGate CLI'],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10',443),'Linux 서버']],
+ next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.20',443),'FortiGate CLI'],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10','198.51.100.20',443),'Linux 서버',NATN]],
  ask:'위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.',
  lad:{src:'192.0.2.10',dst:'198.51.100.20:443',steps:o.lad,end:'응답 0개'},cmp:o.cmp||WEB,cmpNote:'같은 캡처의 정상 연결. 받은 패킷도 보이므로 캡처 자체는 양쪽 방향을 잡고 있습니다.'}}
 const Q1=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 연결 1건 중 1건이 실패했습니다.',aff:'1건 중 1건 실패 · PC 1대',when:'18:00:03 ~ 18:00:18',
@@ -182,7 +185,7 @@ const M2={sev:'slow',row:'서버 응답 느림',title:'203.0.113.90:80 서버가
  side:'서버 쪽',conf:'l',confWhy:'왕복 12 ms, 재전송 없음, 응답만 3.2초',affected:'3건 중 3건 느림 · PC 1대',when:'18:00:02 ~ 18:00:13',
  ev:[[40,'18:00:02.013','요청: POST /v1/orders'],[41,'18:00:02.025','서버가 요청을 받았다고 확인 (12 ms)'],[122,'18:00:05.225','첫 응답 도착 (3.2초 뒤)']],
  cannot:['서버 안에서 왜 늦었는지 (DB, 프로그램, 부하)'],
- next:[['서버 담당에게 이 시각의 POST /v1/orders 처리 기록을 요청합니다. 서버에서 응답 시각을 직접 볼 수도 있습니다',dump('192.0.2.15',80,'-ttt '),'Linux 서버']],
+ next:[['서버 담당에게 이 시각의 POST /v1/orders 처리 기록을 요청합니다. 서버에서 응답 시각을 직접 볼 수도 있습니다',dump('192.0.2.15','203.0.113.90',80,'-ttt '),'Linux 서버',NATN]],
  ask:'위 시각 POST /v1/orders 의 처리 시간과 DB 대기 시간을 확인해 주세요.',
  lad:{src:'192.0.2.15',dst:'203.0.113.90:80',steps:[[37,'+0 ms',1,'SYN','ok'],[38,'+12 ms',0,'SYN+ACK','ok'],[40,'+13 ms',1,'요청 POST /v1/orders','ok'],[41,'+25 ms',0,'받았다는 확인 (ACK)','ok'],[122,'+3225 ms',0,'응답 200','slow']],gap:[4,'3.2초 동안 응답 없음']},cmp:M1.cmp,cmpNote:'다른 서버의 정상 연결. 첫 응답까지 42 ms 입니다.'};
 const M3={sev:'bad',row:'TLS 거절',title:'pay.example.net 서버가 TLS 연결을 거절했습니다',
@@ -191,7 +194,7 @@ const M3={sev:'bad',row:'TLS 거절',title:'pay.example.net 서버가 TLS 연결
  side:'서버 쪽이 끊음',conf:'c',confWhy:'서버 주소에서 온 alert 패킷이 있음',affected:'1건 중 1건 실패 · PC 1대',when:'18:00:05',
  ev:[[117,'18:00:05.013','PC가 TLS 시작: pay.example.net'],[118,'18:00:05.026','서버가 alert: handshake_failure(40)'],[119,'18:00:05.027','서버가 연결 종료 (FIN)']],
  cannot:['서버가 거절한 정확한 이유','중간 장비가 서버 대신 보냈는지'],
- next:[['같은 PC에서 TLS 버전을 바꿔 가며 접속해 봅니다. &lt;도메인&gt;은 직접 채웁니다'.replace(/&lt;/g,'<').replace(/&gt;/g,'>'),"openssl s_client -connect 198.51.100.44:443 -servername '<도메인>' -tls1_2",'OpenSSL']],
+ next:[['TLS 협상을 직접 해 봅니다. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙입니다','openssl s_client -connect 198.51.100.44:443 -tls1_2','Linux']],
  ask:'위 시각의 TLS 거절 기록과, 서버가 허용하는 TLS 버전·암호 방식을 알려 주세요.',
  lad:{src:'192.0.2.18',dst:'198.51.100.44:443',steps:[[114,'+0 ms',1,'SYN','ok'],[115,'+12 ms',0,'SYN+ACK','ok'],[117,'+13 ms',1,'TLS 시작','ok'],[118,'+26 ms',0,'거절: handshake_failure','bad'],[119,'+27 ms',0,'서버가 종료 (FIN)','bad']]},cmp:M1.cmp,cmpNote:'다른 서버의 정상 TLS 연결. 같은 자리에서 서버가 응답했습니다.'};
 const P1={sev:'unk',row:'판단 불가',title:'이 캡처로는 판단할 수 없습니다',
@@ -200,17 +203,17 @@ const P1={sev:'unk',row:'판단 불가',title:'이 캡처로는 판단할 수 �
  side:'알 수 없음',conf:'i',confWhy:'한쪽 방향만 캡처됨',affected:'연결 12건 모두 · PC 4대',when:'18:00:00 ~ 18:00:05',
  ev:[[1,'18:00:00.000','첫 패킷이 이미 데이터 전송 중'],[96,'18:00:05.850','마지막 패킷. 여기까지 받은 패킷 0개']],
  cannot:['실제로 응답이 없었는지, 캡처가 못 잡은 것인지','왕복 시간, 연결 성공 여부'],
- next:[['양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다',sniff('203.0.113.120',443),'FortiGate CLI']],
+ next:[['양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다',sniff('192.0.2.40','203.0.113.120',443),'FortiGate CLI',CAPN]],
  ask:'양방향이 보이는 지점에서, 접속을 시작하기 전부터 다시 캡처해 주세요.',
  lad:{src:'192.0.2.40',dst:'203.0.113.120:443',steps:[[1,'+0 ms',1,'데이터 300 B','unk'],[2,'+50 ms',1,'데이터 300 B','unk'],[3,'+100 ms',1,'데이터 300 B','unk'],[4,'+150 ms',1,'데이터 300 B','unk']],end:'받은 패킷 0개',start:'연결 시작 부분 없음'},cmp:null,cmpNote:'비교할 정상 연결이 이 캡처에 없습니다.'};
 const H1={sev:'slow',row:'서버 응답 느림',title:'shop.example.com/api/item/6 응답에 4.2초 걸렸습니다',sub:'이 요청의 전체 시간 4.23초 중 4.2초가 서버 응답을 기다린 시간입니다. 나머지 23건은 모두 0.2초 안에 끝났습니다.',
  src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/6',stages:[unk('다시 씀'),ok('1 ms'),slow('4.2초'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'l',confWhy:'같은 서버의 다른 요청은 빠름',affected:'24건 중 1건',when:'18:00:00.720',
  ev:[[7,'18:00:00.720','GET /api/item/6 · 기다린 시간 4,200 ms'],[6,'18:00:00.600','바로 앞 요청 /api/item/5 · 70 ms (정상)']],cannot:['서버가 늦은 이유','패킷 손실이 있었는지 (HAR에는 패킷이 없음)'],
- next:[['같은 요청을 다시 보내 항상 느린지 봅니다. <URL>은 직접 채웁니다',"curl -s -o /dev/null -w '%{time_starttransfer}\\n' '<URL>'",'Linux, macOS']],ask:'위 시각 /api/item/6 의 처리 시간을 확인해 주세요.',
+ next:[['서버 로그에서 이 요청의 시각을 확인합니다'],['같은 상황에서 패킷 캡처(pcap)를 함께 뜹니다']],ask:'위 시각 /api/item/6 의 처리 시간을 확인해 주세요.',
  lad:{src:'브라우저',dst:'shop.example.com',steps:[[7,'+0 ms',1,'GET /api/item/6','ok'],[7,'+4203 ms',0,'200 응답','slow']],gap:[1,'4.2초 동안 응답 없음']},cmp:{src:'브라우저',dst:'shop.example.com',steps:[[6,'+0 ms',1,'GET /api/item/5','ok'],[6,'+73 ms',0,'200 응답','ok']]},cmpNote:'바로 앞 요청은 70 ms 만에 응답이 왔습니다.'};
 const H2={sev:'bad',row:'서버 오류 503',title:'shop.example.com/api/item/11 요청에 서버가 503 오류를 돌려줬습니다',sub:'응답은 88 ms 만에 왔습니다. 시간이 초과된 것은 아닙니다.',
  src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/11',stages:[unk('다시 씀'),ok('1 ms'),bad('503'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'c',confWhy:'503 응답이 기록됨',affected:'24건 중 1건',when:'18:00:01.320',
- ev:[[12,'18:00:01.320','GET /api/item/11 · 503']],cannot:['서버와 앞단 장비(프록시) 중 누가 503을 만들었는지'],next:[['응답 머리글에서 누가 보냈는지 봅니다. <URL>은 직접 채웁니다',"curl -sI '<URL>'",'Linux, macOS']],ask:'위 시각 503 을 만든 장비와 이유를 확인해 주세요.',
+ ev:[[12,'18:00:01.320','GET /api/item/11 · 503']],cannot:['서버와 앞단 장비(프록시) 중 누가 503을 만들었는지'],next:[['서버 로그에서 이 요청의 시각을 확인합니다'],['같은 상황에서 패킷 캡처(pcap)를 함께 뜹니다']],ask:'위 시각 503 을 만든 장비와 이유를 확인해 주세요.',
  lad:{src:'브라우저',dst:'shop.example.com',steps:[[12,'+0 ms',1,'GET /api/item/11','ok'],[12,'+91 ms',0,'503 응답','bad']]},cmp:H1.cmp,cmpNote:'정상 요청은 200 을 받았습니다.'};
 const R=(a,b)=>Array.from({length:b-a+1},(_,i)=>'192.0.2.'+(a+i));
 const N=(src,dst,name,n,stages)=>({normal:1,src,dst,name,n,stages,srcs:src=='PC 200대'?R(20,219):src=='PC 10대'?['192.0.2.10',...R(30,38)]:src=='PC 9대'?R(30,38):[],dsts:dst=='목적지 40곳'?Array.from({length:40},(_,i)=>'203.0.113.'+(80+i)):[]});
@@ -224,7 +227,7 @@ const S={
  har:{label:'HAR',file:'slow.har',span:'18:00:00 ~ 18:00:05 (KST)',size:'요청 24건',har:1,limit:'HAR는 브라우저가 적은 기록입니다. 패킷이 없어 재전송, 연결 거부, 경로 문제는 볼 수 없습니다.',f:[H2,H1],n:[N('브라우저','shop.example.com','나머지 요청','22건 정상',[ok(),ok('1 ms'),ok('0.2초 안'),ok('10 ms')])]}};
 const NONE={title:'이 캡처에서는 실패하거나 느린 통신을 찾지 못했습니다',sub:'네트워크가 정상이라는 뜻은 아닙니다. 18:00:00부터 20초 동안 이 지점을 지난 통신만 봤습니다.',
  checked:['DNS 30건 모두 응답, 가장 느린 것 4 ms','TCP 연결 30건 모두 성공, 재전송 0건','TLS 15건 모두 성공','첫 응답이 가장 늦은 것 42 ms','중간에 끊긴 연결 0건'],
- next:[['신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다. 없다면 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <신고한 PC 주소>' 6 1000 l",'FortiGate CLI']],cannot:['캡처 전후에 있었던 문제','이 지점을 지나지 않은 통신']};
+ next:[['신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다. 없다면 <PC IP>를 채워 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]],cannot:['캡처 전후에 있었던 문제','이 지점을 지나지 않은 통신']};
 
 const HO=new Map(),NM='캡처에 적힌 이름',RQ='캡처에 적힌 요청';
 HO.set(Q1,{t:'192.0.2.10이 198.51.100.20:443에 접속하지 못했습니다',cap:[[NM,'erp.example.com']],ev:{0:'DNS 응답 = 198.51.100.20'}});
@@ -245,7 +248,7 @@ const list=a=>`<ul class="pl">${a.map(x=>`<li>${e(x)}</li>`).join('')}</ul>`;
 const facts=(f,c)=>`<dl class="facts"><div><dt>어느 쪽</dt><dd>${f.side}</dd></div>${c?`<div><dt>확실한 정도</dt><dd>${CONF[f.conf]}</dd></div>`:''}<div><dt>범위</dt><dd>${f.affected}</dd></div><div><dt>시각 (KST)</dt><dd class="m">${f.when}</dd></div></dl>`;
 const nocmd='<p class="nocmd">주소를 확인할 수 없어 명령을 만들지 않음</p>';
 const dbg=c=>`<div class="dbg"><pre>${e(c.start)}</pre><div class="side"><div><button class="b" data-copy="${e(c.start)}">시작 명령 복사</button><p>붙여 넣으면 마지막 줄 전까지 바로 실행됩니다. 필터 줄에 오류가 나오면 Enter를 누르지 마세요. 진행 중인 디버그 설정이 바뀔 수 있습니다.</p></div><div class="stop"><div><b>끄는 명령</b><button class="b" data-copy="${e(c.stop)}">복사</button></div><pre>${e(c.stop)}</pre></div></div></div>`;
-const nx=(a,n)=>a.slice(0,n||9).map(([t,c,w],i)=>`<div class="step">${e(t)} <span class="where">${w}</span>${c===null?nocmd:c.start?dbg(c):cmd(c)}</div>`).join('');
+const nx=(a,n)=>a.slice(0,n||9).map(([t,c,w,z])=>`<div class="step">${e(t)}${c===undefined?'':` <span class="where">${w}</span>${z&&c!==null?`<small class="cap">${z}</small>`:''}${c===null?nocmd:c.start?dbg(c):cmd(c)}`}</div>`).join('');
 /* 전달문: 결론과 근거에는 주소만. 캡처에 적힌 글자는 따옴표를 붙여 따로 한 줄 (H2~H5) */
 const vis=x=>{let o='';for(const c of String(x)){const n=c.codePointAt(0);o+=n<32||(n>=127&&n<160)||(n>=0x200b&&n<=0x200f)||(n>=0x2028&&n<=0x202e)||(n>=0x2060&&n<=0x206f)||n==0xfeff?'\\u'+n.toString(16).padStart(4,'0'):c}const a=[...o];return a.length>120?a.slice(0,120).join('')+'…(잘림)':o};
 const defang=x=>vis(String(x).replace(/[?#].*$/,'').replace(/\/\/[^/@]*@/,'//')).replace(/\.(?=[a-z])/gi,'[.]');
@@ -328,7 +331,7 @@ function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[])
  const cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];curF=f;
  const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${cell(x)}</td>`).join('')}</tr>`;
  let ans;
- if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx([['증상이 있을 때 이 주소만 골라 다시 캡처합니다',sniff(raw),'FortiGate CLI']])}</div>${noteBox(okNote(`“${defang(raw)}” 는 이 캡처에 없습니다`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
+ if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” 는 이 캡처에 없습니다</h1><p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p></div><div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx([['증상이 있을 때 이 주소만 골라 다시 캡처합니다',sniff1(raw),'FortiGate CLI',CAPN]])}</div>${noteBox(okNote(`“${defang(raw)}” 는 이 캡처에 없습니다`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
  else if(f.normal){const none=!d.f.length&&!q,t=none?NONE.title:'이 통신에서는 문제를 찾지 못했습니다',sub=none?NONE.sub:`${f.src} → ${f.dst} ${f.name} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.`;
   ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div><div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${NONE.cannot.join('. ')}</div>${none?`<div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div>${noteBox(okNote(t,none?NONE.checked.join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
  else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p>${facts(f,1)}</div>
@@ -339,7 +342,7 @@ function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[])
   :d.har?`<section class="card fl one" data-m="증거"><div><h2>요청 24건의 전체 시간 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
   :f.normal?`<section class="card fl one" data-m="증거"><div><h2>정상 연결의 흐름 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
   :`<section class="card fl" data-m="증거"><div><h2>${f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.cmp?'정상 연결과 비교':'제대로 됐다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
- return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
+ return `<main class="C"><div class="ask"><label for="ask">${d.har?'신고받은 이름이나 주소(URL)':'신고받은 주소나 이름'}</label><input id="ask" value="${e(raw)}" placeholder="${d.har?'예: shop.example.com 또는 /api/item/6':'예: 192.0.2.10 또는 erp.example.com'}"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
  <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${(miss?all:vis).map(row).join('')}</tbody></table></section>
  ${d.har?'':`<section class="card tl" data-m="언제"><h2>언제 일어났나</h2><div id="tl"></div></section>`}${pic}</div><section class="card ans">${ans}</section></div></main>`}
 
@@ -369,15 +372,15 @@ const EN=[
 [/“([^”]*)” 는 이 캡처에 없습니다/g,'“$1” is not in this capture'],
 [/신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간\((.+?\))\) 밖입니다\. 다른 결과를 이 신고의 원인으로 보지 마세요\./g,'The reported traffic did not pass this point, or happened outside the capture window ($1). Do not treat other results as the cause of this report.'],
 [/\. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간\((.+?\))\)에 들어 있는지 확인하세요\./g,'. If this is the reported address, check that the symptom happened within the capture window ($1).'],
-[/신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다\. 없다면 증상이 있을 때 다시 캡처합니다/g,'First check that the reported time and PC are in this capture. If not, capture again while the symptom is happening'],
+[/신고받은 시각과 PC가 이 캡처에 들어 있는지 먼저 봅니다\. 없다면 &lt;PC IP&gt;를 채워 증상이 있을 때 다시 캡처합니다/g,'First check that the reported time and PC are in this capture. If not, fill in &lt;PC IP&gt; and capture again while the symptom is happening'],
 [/증상이 있을 때 이 주소만 골라 다시 캡처합니다/g,'Capture only this address again while the symptom is happening'],
-[/방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다/g,'Check whether it passes the firewall and, if blocked, why'],[/붙여 넣으면 마지막 줄 전까지 바로 실행됩니다\. 필터 줄에 오류가 나오면 Enter를 누르지 마세요\. 진행 중인 디버그 설정이 바뀔 수 있습니다\./g,'Pasting runs every line except the last. If a filter line shows an error, do not press Enter. Debug settings already in use may change.'],[/시작 명령 복사/g,'Copy start commands'],[/끄는 명령/g,'Stop commands'],[/주소를 확인할 수 없어 명령을 만들지 않음/g,'Command not created: the address could not be verified'],[/Linux 서버/g,'Linux server'],[/\. &lt;도메인&gt;은 직접 채웁니다/g,'. Fill in &lt;domain&gt; yourself'],[/\. &lt;URL&gt;은 직접 채웁니다/g,'. Fill in &lt;URL&gt; yourself'],[/&lt;도메인&gt;/g,'&lt;domain&gt;'],[/\[캡처에 적힌 이름\]/g,'[Name in capture]'],[/\[캡처에 적힌 요청\]/g,'[Request in capture]'],[/\[한계\]/g,'[Limits]'],[/서버 \(HAR에 적힌 주소\)/g,'server (address in the HAR)'],[/\[증거\] 파일 /g,'[Evidence] file '],[/…\(잘림\)/g,'…(cut)'],[/DNS 응답 = /g,'DNS reply = '],[/위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of this request at the time above.'],[/위 시각 이 요청의 처리 시간을 확인해 주세요\./g,'Please check the processing time of this request at the time above.'],[/요청 1건의 응답에 4\.2초 걸렸습니다/g,'One request took 4.2 s to get a response'],[/요청 1건에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for one request'],[/바로 앞 요청 70 ms \(정상\)/g,'Previous request 70 ms (normal)'],[/(\d[\d.:]+) 서버가 TLS 연결을 거절했습니다/g,'Server $1 rejected the TLS connection'],[/(#40 \S+) 요청 보냄/g,'$1 Request sent'],[/PC가 TLS 시작(?!:)/g,'PC started TLS'],
+[/방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다/g,'Check whether it passes the firewall and, if blocked, why'],[/붙여 넣으면 마지막 줄 전까지 바로 실행됩니다\. 필터 줄에 오류가 나오면 Enter를 누르지 마세요\. 진행 중인 디버그 설정이 바뀔 수 있습니다\./g,'Pasting runs every line except the last. If a filter line shows an error, do not press Enter. Debug settings already in use may change.'],[/멈추려면 Ctrl\+C\. 통신이 적을 때 실행하세요\. 출력에 통신 내용이 들어갑니다\./g,'Ctrl+C to stop. Run when traffic is low. Output includes traffic content.'],[/NAT를 지나면 PC 주소가 달라 안 보일 수 있습니다\./g,'With NAT the PC address differs.'],[/시작 명령 복사/g,'Copy start commands'],[/끄는 명령/g,'Stop commands'],[/주소를 확인할 수 없어 명령을 만들지 않음/g,'Command not created: the address could not be verified'],[/Linux 서버/g,'Linux server'],[/\[캡처에 적힌 이름\]/g,'[Name in capture]'],[/\[캡처에 적힌 요청\]/g,'[Request in capture]'],[/\[한계\]/g,'[Limits]'],[/서버 \(HAR에 적힌 주소\)/g,'server (address in the HAR)'],[/\[증거\] 파일 /g,'[Evidence] file '],[/…\(잘림\)/g,'…(cut)'],[/DNS 응답 = /g,'DNS reply = '],[/위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of this request at the time above.'],[/위 시각 이 요청의 처리 시간을 확인해 주세요\./g,'Please check the processing time of this request at the time above.'],[/요청 1건의 응답에 4\.2초 걸렸습니다/g,'One request took 4.2 s to get a response'],[/요청 1건에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for one request'],[/바로 앞 요청 70 ms \(정상\)/g,'Previous request 70 ms (normal)'],[/(\d[\d.:]+) 서버가 TLS 연결을 거절했습니다/g,'Server $1 rejected the TLS connection'],[/(#40 \S+) 요청 보냄/g,'$1 Request sent'],[/PC가 TLS 시작(?!:)/g,'PC started TLS'],
 [/서버에 요청이 도착하는지 봅니다/g,'Check whether the request reaches the server'],
 [/양쪽 방향을 모두 잡고, 캡처를 먼저 켠 뒤 증상을 다시 만듭니다/g,'Capture both directions: start the capture first, then reproduce the symptom'],
 [/서버 담당에게 이 시각의 POST \/v1\/orders 처리 기록을 요청합니다\. 서버에서 응답 시각을 직접 볼 수도 있습니다/g,'Ask the server team for the POST /v1/orders logs at this time. You can also watch response times on the server'],
-[/같은 PC에서 TLS 버전을 바꿔 가며 접속해 봅니다/g,'Try different TLS versions from the same PC'],
-[/응답 머리글에서 누가 보냈는지 봅니다/g,'Check the response headers to see who sent it'],
-[/같은 요청을 다시 보내 항상 느린지 봅니다/g,'Send the same request again to see if it is always slow'],
+[/TLS 협상을 직접 해 봅니다\. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙입니다/g,'Try the TLS handshake yourself. If the server has per-domain settings, append -servername and the domain'],
+[/서버 로그에서 이 요청의 시각을 확인합니다/g,'Check the server log at the time of this request'],
+[/같은 상황에서 패킷 캡처\(pcap\)를 함께 뜹니다/g,'Take a packet capture (pcap) in the same situation'],
 [/위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요\./g,'Please check whether this connection request passed the device at the time above and, if blocked, by which policy.'],
 [/위 시각 POST \/v1\/orders 의 처리 시간과 DB 대기 시간을 확인해 주세요\./g,'Please check the processing time and DB wait time of POST /v1/orders at the time above.'],
 [/위 시각의 TLS 거절 기록과, 서버가 허용하는 TLS 버전·암호 방식을 알려 주세요\./g,'Please share the TLS rejection logs at the time above and the TLS versions and ciphers the server allows.'],
@@ -405,7 +408,7 @@ const EN=[
 [/문제 (\d+)건을 영향이 큰 순서로 보여 줍니다/g,(m,n)=>n=='1'?'1 problem found':n+' problems, largest impact first'],[/판단할 수 있는 연결 없음/g,'No connection can be judged'],[/문제를 찾지 못했습니다/g,'No problem found'],[/맞는 통신이 없습니다\./g,'No matching traffic.'],[/맞는 통신 없음/g,'No matching traffic'],[/(\d+)줄이 맞습니다/g,(m,n)=>c1(n,'match','matches')],
 [/([\d,]+)건 중 ([\d,]+)건 실패/g,'$2 of $1 failed'],[/([\d,]+)건 중 ([\d,]+)건 느림/g,'$2 of $1 slow'],[/([\d,]+)건 중 ([\d,]+)건/g,'$2 of $1'],[/연결 12건 모두/g,'All 12 connections'],[/([\d,]+)건 정상/g,'$1 OK'],
 [/연결 ([\d,]+)건/g,'$1 connections'],[/요청 (\d+)건/g,'$1 requests'],[/패킷 ([\d,]+)개/g,'$1 packets'],[/ 외 (\d+)대/g,' +$1'],[/ 외 (\d+)곳/g,' +$1'],[/PC (\d+)대/g,(m,n)=>c1(n,'PC','PCs')],[/목적지 (\d+)곳/g,'$1 destinations'],
-[/신고받은 주소나 이름/g,'Reported address or name'],[/예: 192\.0\.2\.10 또는/g,'e.g. 192.0.2.10 or'],[/신고한 PC 주소/g,'reporting PC address'],
+[/신고받은 이름이나 주소\(URL\)/g,'Reported name or URL'],[/예: shop\.example\.com 또는/g,'e.g. shop.example.com or'],[/신고받은 주소나 이름/g,'Reported address or name'],[/예: 192\.0\.2\.10 또는/g,'e.g. 192.0.2.10 or'],
 [/전체 패킷/g,'All packets'],[/전체 요청/g,'All requests'],[/통계와 도구/g,'Stats &amp; tools'],[/내보내기/g,'Export'],[/새 파일/g,'New file'],[/닫기/g,'Close'],
 [/누가 → 어디로/g,'Who → where'],[/TCP 연결/g,'TCP connect'],[/요청 보냄/g,'Send'],[/내려받기/g,'Download'],[/서버 응답/g,'Response'],[/DNS 서버/g,'DNS server'],[/나머지 요청/g,'Other requests'],[/브라우저/g,'Browser'],
 [/\[결론\]/g,'[Finding]'],[/\[근거\]/g,'[Basis]'],[/\[대상\]/g,'[Endpoints]'],[/\[시각\]/g,'[Time]'],[/\[확실한 정도\]/g,'[Confidence]'],[/\[어느 쪽\]/g,'[Which side]'],[/\[증거\]/g,'[Evidence]'],[/\[이 캡처로 알 수 없는 것\]/g,'[Cannot tell from this capture]'],[/\[요청\]/g,'[Request]'],
