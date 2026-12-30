@@ -7,7 +7,6 @@ from __future__ import annotations
 import ipaddress
 import logging
 from collections import defaultdict
-from urllib.parse import urlsplit
 
 from services.analytics.network_health import _is_one_way_by_design
 from services.attack_detector.beacon_detector import BeaconDetector
@@ -27,6 +26,7 @@ from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, analyze_tcp
 from services.parser.har_parser import plain_ip
 from services.parser.reply_time import HELD_SHAPE, Waits, http_path
+from utils.urls import split_url
 
 logger = logging.getLogger(__name__)
 
@@ -410,7 +410,7 @@ def _har_size(s) -> int:
 def _har_text(s) -> tuple[bytes, bytes]:
     """패킷과 같은 규칙으로 보도록 요청과 답의 첫 줄 모양을 만든다."""
     meta = s.meta or {}
-    url = urlsplit(str(meta.get("url") or ""))
+    url = split_url(str(meta.get("url") or ""))
     path = (url.path or "/") + (f"?{url.query}" if url.query else "")
     return (f"{meta.get('method') or 'GET'} {path} HTTP/1.1".encode("utf-8", "replace")[:512],
             f"HTTP/1.1 {meta.get('status_code')} \r\ncontent-type: {meta.get('mime') or ''}".encode("utf-8", "replace")[:256])

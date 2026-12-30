@@ -5,13 +5,13 @@
 from __future__ import annotations
 
 import re
-from urllib.parse import urlsplit
 
 from services.diagnosis.commands import address, command
 from services.diagnosis.messages import say
 from services.diagnosis.model import payload
 from services.diagnosis.wording import captured
 from services.payload_extractor.dns_extractor import DNSExtractor
+from utils.urls import split_url
 
 _dns = DNSExtractor()
 _HOST_RE = re.compile(rb"\r\nhost: *([^\r\n:]+)(?::\d+)?\r\n", re.I)
@@ -24,7 +24,7 @@ def parse_query(text: str) -> tuple[str | None, str, int, str]:
     if ip := address(text):
         return ip, "", 0, ""
     try:
-        url = urlsplit(text if "://" in text else "//" + text)
+        url = split_url(text if "://" in text else "//" + text)
         host, port = url.hostname or "", url.port or 0
     except ValueError:
         return None, text.lower(), 0, ""
@@ -43,7 +43,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, partial: bool
 
     if path and capture.source_type == "har":       # 기록에는 전체 주소가 있으므로 그 요청만 본다
         hit = {s.session_id for s in sessions if s.session_id in hit
-               and urlsplit(str((s.meta or {}).get("url") or "")).path.rstrip("/") == path}
+               and split_url(str((s.meta or {}).get("url") or "")).path.rstrip("/") == path}
 
     def related(f: dict) -> bool:
         if f["category"] != "failure":      # 보안 신호는 장애 판정에 넣지 않는다

@@ -6,10 +6,10 @@ import random
 import re
 import uuid
 from datetime import datetime
-from urllib.parse import urlparse
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from utils.urls import split_url
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +93,7 @@ class HarParser:
                     skipped += 1
                     continue
                 method = req.get("method", "GET")
-                parsed = urlparse(url)
+                parsed = split_url(url)
 
                 host = parsed.hostname or ""
                 scheme = parsed.scheme or "http"
