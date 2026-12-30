@@ -102,6 +102,7 @@ def test_holdout_uses_doc_addresses_and_example_names():
         for i, har in getattr(mod, "HAR", {}).items():
             for e in har["log"]["entries"]:
                 assert re.match(r"https://[a-z]+\.example\.com/", e["request"]["url"]), i
+                assert e["response"]["status"] not in (204, 304) or not e["response"]["content"]["size"], i
                 try:
                     addr = ipaddress.ip_address(e.get("serverIPAddress", "").strip("[]"))
                 except ValueError:

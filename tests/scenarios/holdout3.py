@@ -93,5 +93,8 @@ har("h3_n_sse", "HAR 이벤트 스트림을 50초 받음", [N, I], None, "첫 �
 HAR["h3_n_sse"]["log"]["entries"][-1]["response"]["content"]["mimeType"] = "text/event-stream"; HAR["h3_n_sse"]["log"]["entries"][-1]["response"]["headers"][0]["value"] = "text/event-stream"
 har("h3_n_lp", "HAR 롱 폴링 timeout=25", [N, I], None, "요청이 25초를 기다려 달라고 했고 25초에 204 가 온다.", fast() + rows("/poll?timeout=25", 25000, st=204, at0=5, gap=26))
 for e in HAR["h3_n_lp"]["log"]["entries"]:
-    if "timeout=" in e["request"]["url"]: e["request"]["queryString"] = [dict(name="timeout", value="25")]
+    if "timeout=" in e["request"]["url"]:
+        e["request"]["queryString"] = [dict(name="timeout", value="25")]
+        # 204 에는 본문이 없다(RFC 9110 15.3.5). 처음에는 4KB HTML 로 잘못 적었다. 경위: docs/qa/holdout.md
+        e["response"].update(headers=[], bodySize=0, content=dict(size=0, mimeType=""))
 TRUTH["u3_tls_wait"]["group"] = "구분 불가"; TRUTH["u3_tls_wait"]["must_say_wait"] = True
