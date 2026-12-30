@@ -13,6 +13,7 @@ from services.diagnosis.model import (
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.parser.flow_tail import STALL_S, FlowTail
+from services.parser.reply_time import Waits, says_wait, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -190,6 +191,16 @@ class _Conn:
         if len(self.syn) == 1 and self.synack and self.synack[0][1].ts >= self.syn[0][1].ts:
             return self.synack[0][1].ts - self.syn[0][1].ts
         return min(self.ack_rtt) if self.ack_rtt else None
+
+    def acked_at(self, request, before: int) -> float | None:
+        """요청부터 서버가 받았다고 따로 확인한 때까지. 확인이 답(순번 before)에 실려 왔으면 None."""
+        end = (request.seq + payload_len(request)) & _M32
+        for i, p in self.items:
+            if i >= before:
+                return None
+            if p.ts >= request.ts and self._d(p, self.client_dir) == "s" and has(p, "ACK") and not _gt(end, p.ack):
+                return p.ts - request.ts
+        return None
 
     def stuck(self, d: str):
         """끝까지 확인받지 못하고 2번 넘게 다시 보낸 데이터."""
@@ -559,14 +570,15 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
     def is_request(p) -> bool:
         return payload_len(p) >= _TLS_SMALL if encrypted else True
 
-    # 요청 → 첫 답까지 걸린 시간 중 가장 긴 것
-    slowest, pending, answered = None, None, False
+    waits, pending, answered, request = Waits(), None, False, b""
     # 서버 답(ServerHello) 묶음에 이어진 인증서 등은 빼고, 클라이언트가 협상을 마친 뒤부터 본다
     after = next((n for n in range(start + 1, len(c.data)) if c.data[n][2] == "c"), len(c.data)) if encrypted else 0
     tickets = _session_tickets(c.data[after:]) if encrypted else set()
-    ticket_last = False
+    ticket_last, unknown = False, None
     for i, p, d in c.data[start:]:
         if d == "c":
+            if pending is None:
+                request = b"" if encrypted else payload(p)
             pending, ticket_last = (i, p), False
             continue
         if i in tickets:
@@ -580,9 +592,15 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 evidence=([(pending[0], "요청")] if pending else []) + [(i, f"HTTP {code} 응답")], code=code)
         if pending:
             wait = p.ts - pending[1].ts
-            if is_request(pending[1]) and pending[1].seq not in c.rtx["c"] and p.seq not in c.rtx["s"] \
-                    and (slowest is None or wait > slowest[0]):
-                slowest = (wait, pending[0], i)
+            if wait >= SLOW_RESPONSE_S and is_request(pending[1]) and pending[1].seq not in c.rtx["c"] \
+                    and p.seq not in c.rtx["s"]:
+                got = c.acked_at(pending[1], i)
+                known = rtt if len(c.syn) == 1 and c.synack or rtt is None or rtt < wait * 0.8 else None
+                served = server_time(wait, got, known)
+                if served is not None:
+                    waits.add(served, wait, pending[1].ts, known, request, payload(p), payload_len(p), (pending[0], i))
+                elif unknown is None or wait > unknown[0]:
+                    unknown = (wait, pending[0], i)
             pending = None
         answered = True
     if pending and ticket_last:
@@ -590,17 +608,17 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
     if answered:
         stages["response"] = "ok"
 
-    if slowest and not (len(c.syn) == 1 and c.synack) and rtt is not None and rtt * 10 >= slowest[0]:
-        rtt = None      # 확인(ACK)이 답과 함께 와서 잰 값이라 네트워크 시간이라고 할 수 없다
-    if slowest and slowest[0] >= SLOW_RESPONSE_S and target.dport not in _INTERACTIVE_PORTS \
-            and not c.unseen("s") and (rtt is None or slowest[0] > rtt * 10):
-        wait, i, j = slowest
-        add("slow_response", "response", "inconclusive" if rtt is None else "likely",
-            "unknown" if rtt is None else "server",
-            why=[f"요청을 보내고 첫 답까지 {wait:.1f}초 걸렸습니다.",
-                 "네트워크 왕복 시간을 잴 수 있는 패킷이 없어 비교하지 못했습니다." if rtt is None else
-                 f"같은 연결의 네트워크 왕복은 {rtt * 1000:.0f} ms 이고 요청을 다시 보낸 흔적이 없습니다."],
-            evidence=[(i, "요청"), (j, "첫 답")], seconds=wait)
+    if target.dport not in _INTERACTIVE_PORTS and not c.unseen("s"):
+        said = slow_reply(waits)
+        if said:
+            conf, side, why, (i, j), info = said
+            add("slow_response", "response", conf, side, why=why, evidence=[(i, "요청"), (j, "첫 답")], **info)
+        elif unknown:
+            wait, i, j = unknown
+            add("slow_response", "response", "inconclusive", "unknown",
+                why=[f"요청을 보내고 첫 답까지 {wait:.1f}초 걸렸습니다.",
+                     "네트워크 왕복 시간을 잴 수 있는 패킷이 없어 비교하지 못했습니다."],
+                evidence=[(i, "요청"), (j, "첫 답")], seconds=wait)
 
     fin_before_rst = c.rst and any(f and f[1].ts <= c.rst[1].ts for f in (c.fin_c, c.fin_s))
     if truncated:
@@ -622,9 +640,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
         if c.rst and c.rst[2] == "s" and not fin_before_rst and conf:
             side, note, _ = _rst_side(c, server_ttls)
             why = ["요청을 보낸 뒤 답 대신 강제 종료(RST)가 왔습니다.", note]
-            if idle >= IDLE_S:
-                why.append(_IDLE.format(idle))
-                side = "unknown" if side == "server" else side
+            why.append(_idle_text(idle))
             add("reset_on_request", "response", conf, side, why=why,
                 evidence=ask + _rst_evidence(c, "강제 종료"), idle=idle)
         elif closer == "s" and (first or http):
@@ -634,12 +650,15 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
         elif wait >= WAIT_S and target.dport not in _ONE_WAY_TCP_PORTS | _INTERACTIVE_PORTS \
                 and (first or http or closer == "c"):
             acked = c.acked["c"] is not None and _gt(c.acked["c"], p.seq)
-            sure = (http or encrypted or closer == "c") and (http or first or encrypted)
+            # 기다리는 통신(롱 폴링)은 캡처가 끝날 때 늘 답을 기다리는 중이다
+            holding = waits.is_holding() or says_wait(request, b"", wait)
+            sure = (http or encrypted or closer == "c") and (http or first or encrypted) and not holding
             add("no_reply", "response", "likely" if sure else "inconclusive",
                 "server" if acked and sure else "unknown",
                 why=[f"요청을 보낸 뒤 {wait:.0f}초 동안 답이 없습니다.",
                      "요청이 도착했다는 확인(ACK)은 왔습니다." if acked else "요청이 도착했다는 확인(ACK)도 없습니다."]
-                + (["기다리던 클라이언트가 먼저 연결을 끊었습니다."] if closer == "c" else []),
+                + (["기다리던 클라이언트가 먼저 연결을 끊었습니다."] if closer == "c" else [])
+                + (["새 소식이 생길 때까지 답을 늦추는 통신일 수 있습니다."] if holding else []),
                 evidence=ask, seconds=wait)
         else:
             stages["response"] = "unknown"
@@ -665,7 +684,28 @@ _ABORTED = ("데이터를 보낸 직후 닫는 인사(FIN) 없이 바로 끊었�
             "다 보낸 뒤 급히 닫은 것인지 보내다 끊긴 것인지는 알 수 없습니다.")
 
 
-_IDLE = "그 요청 전 {:.0f}초 동안 통신이 없었습니다. 유휴 시간이 지나 세션이 정리됐을 수 있습니다."
+def slow_reply(waits: Waits):
+    """늦은 답을 어떻게 말할지: (확실함, 쪽, 근거, 증거 순번, 문장에 쓸 값). 없으면 None."""
+    item, held = waits.judge()
+    if item is None:
+        return None
+    served, delay, _, rtt, i, j = item
+    why = [f"요청을 보내고 첫 답까지 {delay:.1f}초 걸렸고, 그중 서버가 쓴 시간이 {served:.1f}초입니다."]
+    if rtt is None:
+        why.append("요청을 받았다는 확인(ACK)이 온 뒤부터 잰 시간입니다. 네트워크 왕복은 잴 수 없었습니다.")
+    else:
+        why.append(f"같은 연결의 네트워크 왕복은 {rtt * 1000:.0f} ms 이고, 요청을 다시 보낸 흔적이 없습니다.")
+    info = {"seconds": served, "rtt": rtt, "held": bool(held)}
+    if held:
+        return "inconclusive", "unknown", why + [held], (i, j), info
+    return "likely", "server", why, (i, j), info
+
+
+def _idle_text(idle: float) -> str:
+    text = f"요청 전에 쉰 시간은 {idle:.0f}초입니다." if idle >= 1 else "쉰 시간 없이 이어진 요청입니다."
+    if idle >= IDLE_S:
+        text += " 서버나 중간 장비가 오래 쉰 세션을 정리했을 수 있습니다."
+    return text
 
 
 def _reset_confidence(size: int, idle: float, port: int) -> str:
@@ -750,12 +790,10 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
 
     # ── 여기부터는 저장되지 않은 뒷부분만 ──
     s = t.sides[server_dir]
-    if s.slow[0] >= SLOW_RESPONSE_S and target.dport not in _INTERACTIVE_PORTS \
-            and s.rtt is not None and s.slow[0] > s.rtt * 10:
-        add("slow_response", "response", "likely", "server",
-            [f"요청을 보내고 첫 답까지 {s.slow[0]:.1f}초 걸렸습니다.",
-             f"같은 연결의 네트워크 왕복은 {s.rtt * 1000:.0f} ms 이고 요청을 다시 보낸 흔적이 없습니다."],
-            s.slow[1], seconds=s.slow[0])
+    said = slow_reply(s.waits) if target.dport not in _INTERACTIVE_PORTS else None
+    if said:
+        conf, side, why, _, info = said
+        add("slow_response", "response", conf, side, why, s.waits.judge()[0][2], **info)
     if t.http_error:
         add("http_error", "response", "confirmed", "server",
             [f"서버가 HTTP {t.http_error[0]} 오류로 답했습니다."], t.http_error[1], code=t.http_error[0])
@@ -779,9 +817,11 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
     waited = me.unanswered if me.fin else \
         (capture_end - me.waiting, me.waiting) if me.waiting is not None and not t.rst else (0.0, 0.0)
     if me.http and waited[0] >= WAIT_S and (t.sides[client_dir].acked is not None) and not me.recovering:
-        add("no_reply", "response", "likely", "server",
+        holding = s.waits.is_holding() or says_wait(s.request, b"", waited[0])
+        add("no_reply", "response", "inconclusive" if holding else "likely", "unknown" if holding else "server",
             [f"요청을 다 보낸 뒤 {waited[0]:.0f}초 동안 답이 없습니다.", "보낸 데이터가 도착했다는 확인(ACK)은 왔습니다."]
-            + (["기다리던 클라이언트가 먼저 연결을 끝냈습니다."] if me.fin else []), waited[1], seconds=waited[0])
+            + (["기다리던 클라이언트가 먼저 연결을 끝냈습니다."] if me.fin else [])
+            + (["새 소식이 생길 때까지 답을 늦추는 통신일 수 있습니다."] if holding else []), waited[1], seconds=waited[0])
         return True
 
     if t.last_data is None:
@@ -790,11 +830,11 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
     unfinished, proof = _cut_short(t, d)
     if t.rst and not t.rst[3]:
         by = t.rst[0]
-        if by == server_dir and d == client_dir and t.idle >= IDLE_S:
+        asked = _reset_confidence(size, t.idle, target.dport) if by == server_dir and d == client_dir and t.run <= 4 else ""
+        if asked:
             side, note, _ = _rst_origin(t.rst[2], server_ttls, t.after_rst)
-            add("reset_on_request", "response", _reset_confidence(size, t.idle, target.dport),
-                "unknown" if side == "server" else side,
-                ["요청을 보낸 뒤 답 대신 강제 종료(RST)가 왔습니다.", note, _IDLE.format(t.idle)], t.rst[1], idle=t.idle)
+            add("reset_on_request", "response", asked, side,
+                ["요청을 보낸 뒤 답 대신 강제 종료(RST)가 왔습니다.", note, _idle_text(t.idle)], t.rst[1], idle=t.idle)
             return True
         uploading = d == client_dir and size >= _TLS_SMALL
         if by == server_dir and (unfinished or uploading or t.rst[1] - ts < ABORT_S and d == server_dir):

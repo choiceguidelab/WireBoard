@@ -3,6 +3,7 @@ import ipaddress
 import json
 import logging
 import random
+import re
 import uuid
 from datetime import datetime
 from urllib.parse import urlparse
@@ -19,6 +20,19 @@ _PLACEHOLDER_MAX = 131070  # /15 대역 크기 한도
 _PAYLOAD_CAP = 1024        # 합성 패킷 페이로드 ASCII 최대 바이트
 # HAR timings 단계 (워터폴 표시용). -1 은 HAR 표준상 '해당 없음'
 _TIMING_PHASES = ("blocked", "dns", "ssl", "connect", "send", "wait", "receive")
+
+
+_PLAIN_IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
+
+
+def plain_ip(value) -> str:
+    """파일에 적힌 주소. 순수한 IPv4/IPv6 만 표준 표기로 돌려주고, 영역 표시(%)나 괄호 등이 있으면 빈 값."""
+    if not isinstance(value, str) or not _PLAIN_IP_RE.fullmatch(value):
+        return ""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return ""
 
 
 class HarParser:
@@ -86,6 +100,7 @@ class HarParser:
                     dst_ip = self._placeholder_ip(host or url, host_ip)
                     unresolved = True
 
+                server_ip = plain_ip(entry.get("serverIPAddress"))
                 started = entry.get("startedDateTime", "") or ""
                 try:
                     time_ms = float(entry.get("time") or 0)
@@ -140,6 +155,7 @@ class HarParser:
                         "resp_size": resp_body,
                         "mime": mime,
                         "timings": timings,
+                        **({"server_ip": server_ip} if server_ip else {}),
                     },
                 ))
             except Exception as exc:  # 개별 엔트리 실패는 건너뛰고 계속

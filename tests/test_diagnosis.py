@@ -390,8 +390,8 @@ class TestAfterConnect:
         cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); c.s(.05, OK200)
         c.c(3700, GET, ack=False); c.s(3700.01, flags=RST)
         f = only(run(cap))
-        expect(f, "reset_on_request", "response", "unknown", "likely")
-        assert any("유휴" in w for w in f["why"])
+        expect(f, "reset_on_request", "response", "server", "likely")   # 쉰 시간은 쪽을 바꾸지 않는다
+        assert any("쉰" in w for w in f["why"])
 
     def db_pair(self, cap, idle, ask=60, end="reset", sp=50000, before=1):
         """HTTP 도 TLS 도 아닌 통신: 답을 받고 쉰 뒤 다시 요청."""
@@ -415,8 +415,8 @@ class TestAfterConnect:
         cap = Cap(); self.db_pair(cap, idle, before=before)
         out = run(cap); f = only(out)
         assert out["status"] == "problem"
-        expect(f, "reset_on_request", "response", "unknown", "likely")
-        assert any(f"{idle}초 동안" in w and "유휴" in w for w in f["why"])
+        expect(f, "reset_on_request", "response", "server", "likely")   # 쉰 시간은 쪽을 바꾸지 않는다
+        assert any(f"{idle}초" in w and "쉰" in w for w in f["why"])
 
     @pytest.mark.parametrize("before", [1, 100])
     @pytest.mark.parametrize("kind", ["reply", "bye"])
@@ -709,7 +709,7 @@ class TestDns:
         """명령에는 확인된 주소와 포트만. 이름이 필요한 자리는 사용자가 채운다."""
         cap = Cap(); self.ask(cap, name, n=3)
         cap2 = Cap(); c = Conn(cap2); c.c(.02, client_hello(name.encode())); c.s(.04, ALERT(40)); c.close(.05)
-        for cp, want in ((cap, f"nslookup <도메인> {D}"), (cap2, f"openssl s_client -connect {S}:443")):
+        for cp, want in ((cap, f"nslookup '<도메인>' {D}"), (cap2, f"openssl s_client -connect {S}:443")):
             commands = [s["command"] for s in only(run(cp))["next_steps"]]
             assert want in commands
             assert not any("example" in x or "calc" in x or "\n" in x for x in commands)

@@ -7,6 +7,7 @@ from __future__ import annotations
 import ipaddress
 import logging
 from collections import defaultdict
+from urllib.parse import urlsplit
 
 from services.analytics.network_health import _is_one_way_by_design
 from services.attack_detector.beacon_detector import BeaconDetector
@@ -21,6 +22,8 @@ from services.diagnosis.model import (
     MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, payload,
 )
 from services.diagnosis.tcp_rules import analyze_tcp
+from services.parser.har_parser import plain_ip
+from services.parser.reply_time import Waits, http_path, says_wait
 
 logger = logging.getLogger(__name__)
 
@@ -53,8 +56,9 @@ def diagnose(capture) -> dict:
 
     if capture.source_type == "har":
         baselines = _har_baselines(sessions)
+        har_waits = _har_waits(sessions, baselines)
         for s in sessions:
-            flows[s.session_id] = r = _analyze_har(s, baselines)
+            flows[s.session_id] = r = _analyze_har(s, baselines, har_waits)
             observations += r.observations
     else:
         ttls = _server_ttls(with_packets, packet_map)
@@ -290,11 +294,37 @@ def _har_baselines(sessions) -> dict[str, list[tuple[float, str]]]:
     return {h: sorted(v)[:2] for h, v in out.items()}      # 자기 자신을 빼고도 하나가 남게 둘을 둔다
 
 
-def _analyze_har(s, baselines: dict) -> FlowResult:
+def _har_waits(sessions, baselines: dict) -> dict[tuple, Waits]:
+    """(호스트, 주소)별로 늦은 답을 시간순으로 모아, 되풀이해 기다리는 통신인지 본다."""
+    out: dict[tuple, Waits] = defaultdict(Waits)
+    for s in sorted(sessions, key=lambda x: x.start_ts):
+        wait, base = _har_ms(s, "wait"), _har_base(s, baselines)
+        if wait is not None and (s.meta or {}).get("status_code"):
+            request, reply = _har_text(s)
+            out[(s.meta.get("hostname"), http_path(request))].add(
+                (wait - (base or 0)) / 1000, wait / 1000, s.start_ts, None, request, reply, s.meta.get("resp_size") or 0)
+    return out
+
+
+def _har_base(s, baselines: dict) -> float | None:
+    # 연결을 다시 쓴 요청에는 연결 시간이 없다. 같은 서버의 다른 요청과 비교한다
+    return next((v for v, sid in baselines.get((s.meta or {}).get("hostname"), []) if sid != s.session_id), None)
+
+
+def _har_text(s) -> tuple[bytes, bytes]:
+    """패킷과 같은 규칙으로 보도록 요청과 답의 첫 줄 모양을 만든다."""
+    meta = s.meta or {}
+    url = urlsplit(str(meta.get("url") or ""))
+    path = (url.path or "/") + (f"?{url.query}" if url.query else "")
+    return (f"{meta.get('method') or 'GET'} {path} HTTP/1.1".encode("utf-8", "replace")[:512],
+            f"HTTP/1.1 {meta.get('status_code')} \r\ncontent-type: {meta.get('mime') or ''}".encode("utf-8", "replace")[:256])
+
+
+def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
     """HAR 은 브라우저가 적은 기록이라 패킷이 없다. HTTP 상태와 단계별 시간만 본다."""
     meta = s.meta or {}
-    # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 주소는 파서가 채운 자리 값이다
-    t = Target("", 0, "" if s.confidence == "low" else s.dst_ip, s.dst_port, "TCP")
+    # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 dst_ip 는 파서가 채운 자리 값이다. 기록에 적힌 주소가 있으면 그것을 쓴다
+    t = Target("", 0, plain_ip(meta.get("server_ip")) or ("" if s.confidence == "low" else s.dst_ip), s.dst_port, "TCP")
     r = FlowResult(target=t, judged=True)
     host = wording.clean(meta.get("hostname") or t.server or "알 수 없는 서버")
     try:
@@ -318,16 +348,23 @@ def _analyze_har(s, baselines: dict) -> FlowResult:
         r.connected = True
         wait = _har_ms(s, "wait")
         if wait is not None and wait >= 1000:
-            # 연결을 다시 쓴 요청에는 연결 시간이 없다. 같은 서버의 다른 요청과 비교한다
-            base = next((v for v, sid in baselines.get(meta.get("hostname"), []) if sid != s.session_id), None)
-            text = f"{host} 이(가) 요청을 받고 첫 답까지 {wait / 1000:.1f}초 걸렸습니다."
-            ev = [(0, "요청"), (1, "첫 답")]
-            if base is None:
+            base = _har_base(s, baselines)
+            seconds, ev = wait / 1000, [(0, "요청"), (1, "첫 답")]
+            text = f"{host} 이(가) 요청을 받고 첫 답까지 {seconds:.1f}초 걸렸습니다."
+            request, reply = _har_text(s)
+            _, held = waits[(meta.get("hostname"), http_path(request))].judge()
+            if says_wait(request, reply, seconds):
+                held = Waits().judge()[1]
+            elif waits[(meta.get("hostname"), http_path(request))].worst is None:
+                held = ""
+            if base is None and not held:
                 add("slow_response", "inconclusive", "unknown", text + " 비교할 다른 요청이나 연결 시간이 없습니다.",
-                    ev, seconds=wait / 1000)
-            elif wait > base * 10:
+                    ev, seconds=seconds)
+            elif held:
+                add("slow_response", "inconclusive", "unknown", f"{text} {held}", ev, seconds=seconds, held=True)
+            elif wait - base >= 1000:
                 add("slow_response", "likely", "server",
-                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 라 네트워크 때문이 아닙니다.", ev, seconds=wait / 1000)
+                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 입니다.", ev, seconds=seconds, fastest=base)
     return r
 
 

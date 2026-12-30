@@ -54,16 +54,16 @@ NO_COMMAND = "주소나 포트를 확인할 수 없어 명령을 만들지 않�
 
 # 이름: (어디서 무엇을 하는지, 명령 틀). 바뀌는 자리는 주소(ip, other, host)와 포트뿐이다
 _COMMANDS = {
-    "sniffer": ("FortiGate CLI: 들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 확인. 100개를 잡으면 멈추고, 먼저 멈추려면 Ctrl+C",
-                "diagnose sniffer packet any 'host {ip} and host {other}{and_port}' 4 100 l"),
-    "connect": ("클라이언트의 Windows PowerShell: 같은 접속을 다시 확인",
+    "sniffer": ("FortiGate CLI: 들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 확인. 100개를 잡으면 멈추고, 먼저 멈추려면 Ctrl+C. 통신이 적을 때 실행하세요. 시각은 UTC",
+                "diagnose sniffer packet any 'host {ip} and host {other}{and_port}' 4 100 a"),
+    "connect": ("Windows PowerShell(클라이언트): 같은 접속을 다시 확인",
                 "Test-NetConnection -ComputerName {ip} -Port {port}"),
-    "ping_big": ("Windows: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -f -l 1472 {ip}"),
-    "ping_big6": ("Windows: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -6 -l 1452 {ip}"),
+    "ping_big": ("Windows PowerShell: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -f -l 1472 {ip}"),
+    "ping_big6": ("Windows PowerShell: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -6 -l 1452 {ip}"),
     "openssl": ("Linux: TLS 협상을 직접 해 보기. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙이기",
                 "openssl s_client -connect {host}:{port}"),
-    "nslookup": ("Windows 또는 Linux: 같은 DNS 서버에 직접 물어보기. <도메인> 자리에 확인할 이름을 넣기", "nslookup <도메인> {ip}"),
-    "pathping": ("Windows: 느려지거나 손실이 시작되는 구간 찾기", "pathping -n {ip}"),
+    "nslookup": ("Windows PowerShell: 같은 DNS 서버에 직접 물어보기. <도메인> 자리에 확인할 이름을 넣기", "nslookup '<도메인>' {ip}"),
+    "pathping": ("Windows PowerShell: 느려지거나 손실이 시작되는 구간 찾기", "pathping -n {ip}"),
     "listening": ("서버의 Linux 셸: 그 포트를 열고 있는 프로그램이 있는지 확인", "ss -ltn 'sport = :{port}'"),
 }
 _NEEDS_PORT = {"connect", "openssl", "listening"}
@@ -245,12 +245,20 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{path} 서버가 HTTP {o.info['code']} 오류로 답했습니다.",
                   ["답한 서버 자체의 오류인지, 그 뒤에 있는 다른 서버의 오류인지"], [server_log])
     if k == "slow_response":
+        sec, rtt, fastest = o.info["seconds"], o.info.get("rtt"), o.info.get("fastest")
+        if o.info.get("held"):
+            return _t(f"{path} 서버의 첫 답이 {sec:.1f}초 걸렸습니다. 일부러 답을 늦추는 통신일 수 있어 느리다고 단정하지 않습니다.",
+                      ["서버가 느린 것인지, 새 소식이 생길 때까지 일부러 기다리게 한 것인지. 캡처에서는 같은 모양입니다."],
+                      [_step("이 접속이 알림이나 실시간 갱신에 쓰이는 것인지 프로그램 담당자에게 확인"), server_log])
         if unsure:
-            return _t(f"{path} 요청을 보내고 첫 답까지 {o.info['seconds']:.1f}초 걸렸습니다.",
+            return _t(f"{path} 요청을 보내고 첫 답까지 {sec:.1f}초 걸렸습니다.",
                       ["네트워크가 느린지 서버가 느린지. "
                        + ("같은 서버로 간 다른 요청이 없어 비교하지 못했습니다." if o.info.get("har") else "연결 시작부터 캡처해야 비교할 수 있습니다.")], [capture_both])
-        return _t(f"{path} 서버의 첫 답이 {o.info['seconds']:.1f}초 걸렸습니다. 네트워크 왕복은 빠릅니다.",
-                  [_WHY_SERVER, "일부러 늦게 답하는 통신(알림 대기 등)인지"], [server_log])
+        beside = f" (네트워크 왕복 {rtt * 1000:.0f} ms)" if rtt is not None else \
+            f" (같은 서버의 가장 빠른 요청은 {fastest:.0f} ms)" if fastest is not None else ""
+        what = "서버의 첫 답이" if o.info.get("har") else "서버가 첫 답을 만드는 데"
+        return _t(f"{path} {what} {sec:.1f}초 걸렸습니다{beside}.",
+                  [_WHY_SERVER, "일부러 늦게 답하는 통신(알림 대기 등)인지. 그런 흔적은 보이지 않았습니다."], [server_log])
     if k == "zero_window":
         frm = "서버" if o.side == "server" else "클라이언트"
         return _t(f"{path} 전송이 {o.info['seconds']:.1f}초 멈췄습니다. {frm}가 데이터를 처리하지 못해 받기를 멈췄습니다.",

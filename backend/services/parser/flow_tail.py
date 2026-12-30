@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from collections import deque
 
+from services.parser.reply_time import METHODS, Waits, server_time
+
 _MAX_HOLES = 16
 _MAX_RECENT = 32
 _DUP_S = 0.010          # 같은 패킷이 이 안에 또 보이면 중복 캡처(미러링, any 인터페이스)
@@ -19,7 +21,7 @@ _REQUEST_MIN = 80       # 이보다 작은 데이터는 암호화된 제어 메�
 
 _LENGTH_RE = re.compile(rb"\r\ncontent-length: *(\d{1,15})\r\n", re.I)
 
-_METHODS = {m[:4].hex() for m in (b"GET ", b"POST", b"PUT ", b"HEAD", b"DELETE", b"PATCH", b"OPTIONS")}
+_METHODS = {m[:4].hex() for m in METHODS}
 _M32 = 0xFFFFFFFF
 _OTHER = {"fwd": "rev", "rev": "fwd"}
 
@@ -32,7 +34,7 @@ class _Side:
     """한쪽이 보낸 것에 대한 상태."""
 
     __slots__ = ("top", "acked", "holes", "dup_acks", "rtt", "timing", "progress", "recovering", "stuck", "probes",
-                 "mss", "closed", "opened", "closed_max", "asked", "slow", "last_id", "id_up", "id_one", "id_odd", "fin", "promised", "missing", "waiting",
+                 "mss", "closed", "opened", "closed_max", "asked", "request", "waits", "last_id", "id_up", "id_one", "id_odd", "fin", "promised", "missing", "waiting",
                  "unanswered", "http")
 
     def __init__(self):
@@ -50,8 +52,9 @@ class _Side:
         self.closed = None          # window 0 을 알린 시각
         self.opened = False         # window 가 0 이 아닌 적이 있음
         self.closed_max = (0.0, 0.0)            # (가장 길게 닫힌 시간, 시작 시각)
-        self.asked = None           # 이쪽의 답을 기다리는 상대 데이터 시각
-        self.slow = (0.0, 0.0)      # (가장 늦은 첫 답까지 걸린 시간, 요청 시각)
+        self.asked = None           # 이쪽의 답을 기다리는 상대 데이터 [시각, 끝, 받았다고 한 시각]
+        self.request = b""          # 그 요청의 앞부분
+        self.waits = Waits()        # 이쪽이 오래 걸린 답들
         self.last_id = None
         self.id_up = self.id_one = self.id_odd = 0      # IP ID 가 조금 늘어난 횟수 / 그중 꼭 1 / 아닌 횟수
         self.missing = False        # 이쪽이 보냈는데 캡처에 안 보인 데이터가 있다는 흔적을 봄
@@ -66,7 +69,7 @@ class FlowTail:
     """add() 는 그 패킷이 다시 보낸 데이터면 True."""
 
     __slots__ = ("sides", "recent", "data", "resent", "stalls", "stall_total", "stall_max", "stall_at",
-                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle")
+                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle", "run")
 
     def __init__(self, stored: list = ()):
         self.recent: deque = deque(maxlen=_MAX_RECENT)
@@ -81,7 +84,7 @@ class FlowTail:
         self.data = self.resent = 0
         self.http_error = None
         for s in self.sides.values():
-            s.slow = s.closed_max = (0.0, 0.0)
+            s.waits, s.closed_max = Waits(), (0.0, 0.0)
 
     def _reset(self) -> None:
         self.sides = {"fwd": _Side(), "rev": _Side()}
@@ -90,6 +93,7 @@ class FlowTail:
         self.rst = None                     # (방향, 시각, TTL, 앞서 FIN 이 있었나)
         self.after_rst = False              # RST 를 보낸 쪽의 패킷이 또 옴
         self.last_data = None               # (방향, 크기, PSH, 시각)
+        self.run = 0                        # 같은 쪽이 이어서 보낸 데이터 패킷 수
         self.idle = 0.0                     # 마지막 새 데이터 전에 양쪽이 모두 조용했던 시간
         self.http_error = None              # (코드, 시각)
 
@@ -186,6 +190,7 @@ class FlowTail:
         self.data += 1
         if n > me.mss:
             me.mss = n
+        self.run = self.run + 1 if self.last_data and self.last_data[0] == d else 1
         self.last_data = (d, n, "PSH" in flags, ts)
         me.waiting, peer.waiting = ts, None
         peer.unanswered = (0.0, 0.0)            # 닫은 뒤에라도 답이 왔다
@@ -225,10 +230,17 @@ class FlowTail:
         if peer.timing is None:
             peer.timing = (end, ts)
         if me.asked is not None:                # 상대의 요청에 대한 첫 답
-            me.slow = max(me.slow, (ts - me.asked, me.asked))
+            asked, _, got = me.asked
+            if ts - asked >= STALL_S:
+                served = server_time(ts - asked, got - asked if got is not None and got < ts else None, me.rtt)
+                if served is not None:
+                    me.waits.add(served, ts - asked, asked, me.rtt, me.request, bytes.fromhex(p.payload_hex), n)
             me.asked = None
         # 작은 데이터만으로는 요청으로 보지 않지만, 큰 요청의 작은 끝 조각은 요청의 일부다
-        peer.asked = ts if n >= _REQUEST_MIN or peer.asked is not None else None
+        if peer.asked is not None:
+            peer.asked = [ts, end, None]
+        elif n >= _REQUEST_MIN or p.payload_hex[:8] in _METHODS:
+            peer.request, peer.asked = bytes.fromhex(p.payload_hex), [ts, end, None]
         if not me.http and p.payload_hex[:8] in _METHODS:
             me.http = True
         if p.payload_hex.startswith("485454502f312e"):      # "HTTP/1."
@@ -249,6 +261,8 @@ class FlowTail:
 
     def _ack(self, d, me, peer, ack: int, ts: float, pure: bool) -> None:
         """d 쪽이 상대(peer)의 데이터를 ack 까지 받았다고 했다."""
+        if me.asked is not None and me.asked[2] is None and not _gt(me.asked[1], ack):
+            me.asked[2] = ts
         if peer.acked is None or _gt(ack, peer.acked):
             if me.timing and not _gt(me.timing[0], ack):
                 took = ts - me.timing[1]
