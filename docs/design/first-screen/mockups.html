@@ -237,7 +237,7 @@ function B(){const d=S[s],f=d.f[sel];
  <section class="card lad"><h2>정상 ${d.har?'요청':'연결'}과 비교</h2>${f.cmp?ladder(f.cmp):''}<p class="t2" style="margin-top:8px">${f.cmpNote}</p></section>
  <section class="card"><h2>얼마나 확실한가</h2><p><b>${CONF[f.conf]}.</b> <span class="t2">${e(f.confWhy)}</span></p>${facts(f)}<div style="margin-top:14px" data-m="모르는것"><h2>알 수 없는 것</h2>${list(f.cannot)}</div><div style="margin-top:14px" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div><div style="margin-top:12px" data-m="전달"><button class="b p" data-copy="${e(hand(f))}">넘겨줄 내용 복사</button></div></section></div></main>`}
 
-function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&String(x).toLowerCase().includes(q));
+function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
  const vis=rows.map((r,i)=>[r,i]).filter(([r])=>hit(r));
  let cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];
  const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${tag(x)}</td>`).join('')}</tr>`;
