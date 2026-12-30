@@ -9,6 +9,7 @@
 - backend 디렉터리에 __pycache__ 를 제외한 .py 파일만 존재
   (*.pyc 단독 스크립트 없음 — 빌드 오염 방지)
 - requirements.txt 또는 pyproject.toml 이 존재
+- requirements.txt 는 ASCII 만 사용
 """
 from pathlib import Path
 
@@ -68,6 +69,12 @@ class TestBuildArtifacts:
         assert req.exists() or pyproj.exists(), (
             "requirements.txt 또는 pyproject.toml 없음"
         )
+
+    def test_requirements_is_ascii(self):
+        """requirements.txt 는 ASCII 만 쓴다 — 한국어 Windows 의 pip 이 cp949 로 읽다가 실패한다."""
+        lines = (PROJECT_ROOT / "requirements.txt").read_bytes().splitlines()
+        bad = [i for i, line in enumerate(lines, 1) if not line.isascii()]
+        assert not bad, f"requirements.txt 에 ASCII 가 아닌 글자가 있는 줄: {bad}"
 
     def test_no_orphan_pyc_in_backend(self):
         """.pyc 전용 파일이 backend에 .py 없이 단독 존재하지 않는다."""

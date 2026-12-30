@@ -1,4 +1,5 @@
-# fastapi·starlette·python-multipart 는 서로 맞춰 고정한다 (Python 3.10 지원 버전).
+# Keep this file ASCII only: pip on Korean Windows reads it as cp949.
+# fastapi, starlette and python-multipart are pinned together (versions that support Python 3.10).
 fastapi==0.141.1
 starlette==1.7.0
 uvicorn==0.30.6
@@ -9,9 +10,9 @@ scapy>=2.5.0
 geoip2>=4.8.0
 yara-python>=4.5.0
 
-# --- 선택적: POST /api/export 의 excel/pdf 포맷에만 필요 ---
-# 배포 EXE 에는 포함하지 않는다(WireBoard.spec hiddenimports 에도 없음).
-# 없으면 해당 포맷 요청이 501 export_format_unavailable 로 닫힌다.
-# UI 가 쓰는 PDF 리포트(POST /api/export/{id}/pdf)는 순수 파이썬이라 무관하다.
+# --- Optional: only for the excel/pdf formats of POST /api/export ---
+# Not bundled in the released EXE (not listed in WireBoard.spec hiddenimports either).
+# Without them, requests for those formats return 501 export_format_unavailable.
+# The PDF report used by the UI (POST /api/export/{id}/pdf) is pure Python and not affected.
 # openpyxl>=3.1     # excel
 # reportlab>=4.0    # pdf

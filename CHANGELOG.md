@@ -12,4 +12,6 @@ v7.13.5 까지의 내용은 [GitHub Releases](https://github.com/choiceguidelab/
 
 ### 고침
 
+- 한국어 Windows 에서 `pip install -r requirements.txt` 가 글자 인코딩 오류로 실패하던 문제 (#28)
+
 ### 보안
