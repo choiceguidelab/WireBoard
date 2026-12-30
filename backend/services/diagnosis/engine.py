@@ -410,8 +410,8 @@ def _loss(flows, observations) -> list[Obs]:
         total = sum(r.data_packets for _, r in items)
         if not is_lossy(resent, total):
             continue
-        syn = sum(r.syn_resent for _, r in items)
-        late = [(sid, r) for sid, r in items if r.syn_resent]
+        syn = sum(len(r.syn_lost) for _, r in items)
+        late = [(sid, r) for sid, r in items if r.syn_lost]
         worst = max((r.connect_delay for _, r in late), default=0.0)
         syn_text = f"연결 요청(SYN) {syn}개가 답을 받지 못해 다시 보냈고, 그 때문에 연결 {len(late)}개가 늦어졌습니다. 가장 늦은 것은 {worst:.1f}초입니다."
         if not is_lossy(resent - syn, total - syn):
@@ -420,8 +420,8 @@ def _loss(flows, observations) -> list[Obs]:
                 if sid not in slow_connects:
                     out.append(Obs(
                         "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text],
-                        [(i, "다시 보낸 연결 요청") for i in sorted(r.retransmits)[:r.syn_resent][:4]],
-                        {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_resent}, 0.0))
+                        [(i, "다시 보낸 연결 요청") for i in r.syn_lost[:4]],
+                        {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": len(r.syn_lost)}, 0.0))
             continue
         for sid, r in items:
             if r.retransmits or r.tail_resent:

@@ -12,7 +12,7 @@ from services.diagnosis.model import (
     ABORT_S, BIG_SEGMENT, HALT_S, HIGH_RTT_S, IDLE_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
-from services.parser.flow_tail import STALL_S, FlowTail
+from services.parser.flow_tail import STALL_S, FlowTail, PortReuse, near
 from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
@@ -21,6 +21,8 @@ _INTERACTIVE_PORTS = {22, 23, 3389, 5900}      # 사람이 입력하는 통신: 
 _ONE_WAY_TCP_PORTS = {514, 601, 1514, 5044, 6514, 9997}  # 로그 전송: 답이 없는 것이 정상
 _IGNORED_ALERTS = {0, 90, 100}                 # close_notify, user_canceled, no_renegotiation
 _TLS_SMALL = 80  # 이보다 작은 암호화 데이터는 종료 알림·HTTP/2 제어일 수 있어 요청으로 보지 않는다
+
+_RESEND_S = 0.2     # 흔한 운영체제의 가장 짧은 재전송 타이머
 
 _M32 = 0xFFFFFFFF
 
@@ -42,19 +44,62 @@ def _client_direction(pkts, session) -> str:
 
 
 def _split_attempts(pkts) -> list[list]:
-    """같은 포트 번호를 다시 쓴 연결을 나눈다. 새 순번의 SYN 이 새 연결의 시작이다."""
-    attempts, cur, syn = [], [], None
-    for item in pkts:
+    """같은 주소와 포트를 다시 쓴 연결을 나눈다. 늦게 도착한 옛 패킷은 어느 연결에도 넣지 않는다."""
+    if not any(has(p, "SYN") and not has(p, "ACK") for _, p in pkts[1:]) and \
+            len({p.seq for _, p in pkts if has(p, "SYN") and has(p, "ACK")}) <= 1:
+        return [pkts]
+    attempts, cur, reuse = [], [], PortReuse()
+    top = synack = None             # 지금 연결에서 클라이언트가 보낸 끝, 서버의 시작 순번
+    for n, item in enumerate(pkts):
         p = item[1]
         if has(p, "SYN") and not has(p, "ACK"):
-            if cur and p.seq != syn:
+            what = reuse.judge(p)
+            if what == "late" or what == "maybe" and _goes_on(pkts[n + 1:], p):
+                continue
+            if what != "again":
                 attempts.append(cur)
-                cur = []
-            syn = p.seq
+                cur, synack = [], None
+            if what != "again" or reuse.syn is None:
+                reuse.start(p)
+                top = (p.seq + 1) & _M32
+            cur.append(item)
+            continue
+        if has(p, "SYN"):
+            if synack is not None and p.seq != synack and reuse.open and (reuse.syn is None or p.ack != (reuse.syn[1] + 1) & _M32):
+                attempts.append(cur)        # 두 번째 연결의 SYN 이 캡처에 없다
+                cur, reuse = [], PortReuse()
+                top = p.ack
+            elif attempts and reuse.syn and p.ack != (reuse.syn[1] + 1) & _M32:
+                continue
+            synack = p.seq if synack is None or not cur else synack
+        elif attempts and reuse.syn and _is_old(p, reuse.syn, top, synack):
+            continue
+        reuse.feed(p)
+        if reuse.syn and p.direction == reuse.syn[0] and not has(p, "RST"):
+            end = (p.seq + payload_len(p)) & _M32
+            top = end if _gt(end, top) else top
         cur.append(item)
-    if cur:
-        attempts.append(cur)
-    return attempts
+    attempts.append(cur)
+    return [a for a in attempts if a]
+
+
+def _goes_on(later, syn) -> bool:
+    """새 연결일 수 있는 SYN 뒤에도 앞 연결이 그대로 이어지는가. 그러면 SYN 은 길 잃은 옛 패킷이다."""
+    for _, p in later:
+        if has(p, "SYN") and has(p, "ACK") and p.direction != syn.direction:
+            return p.ack != (syn.seq + 1) & _M32
+        if p.direction == syn.direction and not has(p, "SYN") and not has(p, "RST"):
+            return p.seq != (syn.seq + 1) & _M32
+    return False
+
+
+def _is_old(p, syn, top, synack) -> bool:
+    """다시 쓴 포트에서, 앞 연결의 패킷이 새 연결 뒤에 도착한 것인가."""
+    if p.direction == syn[0]:
+        return not near(p.seq, syn[1]) or synack is None and _gt(p.seq, top)
+    if synack is not None:
+        return not near(p.seq, synack)
+    return has(p, "ACK") and (not near(p.ack, syn[1]) or _gt(p.ack, top))
 
 
 def _tls_records(p):
@@ -215,8 +260,8 @@ class _Conn:
 
     def syn_story(self) -> tuple[int, int, float]:
         """다시 보낸 SYN 을 (답을 받지 못한 수, 왕복이 길어 일찍 다시 보낸 수, 연결되기까지 걸린 시간) 으로 나눈다."""
-        if len(self.syn) < 2 or not self.synack:
-            return 0, 0, 0.0
+        if len(self.syn) < 2 or not self.synack or self.syn[-1][1].ts - self.syn[0][1].ts < _RESEND_S:
+            return 0, 0, 0.0        # 타이머로 다시 보낸 것이라기에는 너무 붙어 있다
         at = self.synack[0][1].ts
         before = sum(1 for _, p in self.syn if p.ts <= at)
         after = len(self.syn) - before
@@ -229,6 +274,7 @@ class _Conn:
             if not self.ack_rtt_c or min(self.ack_rtt_c) < back * 0.8:
                 lost += after
                 end = max((p.ts for _, p in self.synack if not self.client_ack or p.ts <= self.client_ack[1].ts), default=at)
+        end = max(end, self.syn[min(lost, len(self.syn) - 1)][1].ts)     # 사라진 SYN 을 다시 보낸 때보다 먼저 연결될 수는 없다
         return lost, len(self.syn) - 1 - lost, end - self.syn[0][1].ts
 
     @property
@@ -310,6 +356,7 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
     if not pkts:
         return res
     attempts = _split_attempts(pkts)
+    tail = next((p.flow_tail for p in reversed(packets) if p.flow_tail), None) if res.truncated else None
     for n, items in enumerate(attempts):
         last = n == len(attempts) - 1
         end = capture_end if last else attempts[n + 1][0][1].ts
@@ -317,14 +364,25 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
         ends = ((session.src_ip, session.src_port), (session.dst_ip, session.dst_port))
         (cip, cport), (sip, sport) = ends if client_dir == "fwd" else ends[::-1]
         target = Target(cip, cport, sip, sport, "TCP")
-        res.target = target
+        cut = res.truncated and last
+        if cut and tail and tail.next_at is not None:
+            end = max(tail.next_at, items[-1][1].ts)
+        # 연결마다 따로 판정한 뒤 합친다. 한쪽의 결과가 다른 쪽을 덮지 않는다
+        one = FlowResult(target=target, last_index=res.last_index)
         conn = _Conn(items, client_dir, end)
-        _judge(conn, res, target, session, res.truncated and last, server_ttls.get(sip, set()))
-    tail = next((p.flow_tail for p in reversed(packets) if p.flow_tail), None) if res.truncated else None
-    if tail and res.connected:
-        res.data_packets += tail.data
-        res.tail_resent = tail.resent
-        judge_track(tail, res, session, client_dir, capture_end, conn.ttl_s, stored=False)
+        if cut and tail and tail.reuse.open and not (conn.synack or conn.data or conn.client_ack):
+            one.unclear = True          # 연결 맺기의 결과가 저장되지 않은 곳에 있다
+        else:
+            _judge(conn, one, target, session, cut, server_ttls.get(sip, set()))
+            if cut and tail and one.connected:
+                one.data_packets += tail.data
+                one.tail_resent = tail.resent
+                judge_track(tail, one, session, client_dir, end, conn.ttl_s, stored=False)
+            one.unclear |= cut and n > 0 and not one.judged
+        one.unclear |= cut and tail is not None and tail.reopened
+        for o in one.observations:
+            o.info.setdefault("until", items[-1][1].ts)
+        res.absorb(one, first=n == 0)
     return res
 
 
@@ -380,7 +438,7 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
     if lost:
         res.retransmits += [i for i, _ in c.syn[1:lost + 1]]
         res.data_packets += lost
-        res.syn_resent += lost
+        res.syn_lost += [i for i, _ in c.syn[1:lost + 1]]
         res.connect_delay = max(res.connect_delay, took)
 
     rtt = c.rtt()
@@ -826,11 +884,6 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
             why = why + [f"저장된 패킷이 끝나고 {max(0.0, ts - t.stored_ts):.1f}초 뒤의 일이라 해당 패킷을 열어 볼 수는 없습니다."]
         res.observations.append(Obs(kind, target, session.session_id, conf, side, stage, why,
                                     [(0 if stored else res.last_index, note)], st, info, ts))
-
-    if t.reopened:
-        if not stored:
-            res.unclear = True      # 저장되지 않은 곳에서 새 연결이 시작돼 요약이 섞였다
-        return False
 
     # 재전송을 기다리느라 멈춘 시간. 비율이 낮아도 사용자는 이 시간을 그대로 느낀다
     span = max(t.last_ts - (t.first_ts or 0.0), 0.001)
