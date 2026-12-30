@@ -17,6 +17,7 @@ _DUP_S = 0.010          # 같은 패킷이 이 안에 또 보이면 중복 캡�
 _DUP_ACKS = 3           # 빠른 재전송을 일으키는 중복 ACK 수 (RFC 5681 3.2)
 _RTO_MIN_S = 0.2        # 흔한 운영체제의 가장 짧은 재전송 타이머. 이보다 늦으면 타이머로 다시 보낸 것
 STALL_S = 1.0           # 재전송을 기다린 시간이 이보다 길 때만 멈춤으로 센다 (RFC 6298 의 최소 타이머)
+_QUIET_S = 30.0         # 끝난 모습 없이 이만큼 조용했으면 앞 연결은 끝난 것으로 본다
 _REQUEST_MIN = 80       # 이보다 작은 데이터는 암호화된 제어 메시지일 수 있어 요청으로 보지 않는다
 
 _LENGTH_RE = re.compile(rb"\r\ncontent-length: *(\d{1,15})\r\n", re.I)
@@ -28,6 +29,63 @@ _OTHER = {"fwd": "rev", "rev": "fwd"}
 
 def _gt(a: int, b: int) -> bool:
     return 0 < ((a - b) & _M32) < 0x80000000
+
+
+class PortReuse:
+    """같은 주소와 포트에 온 SYN 이 새 연결인지, 지금 연결의 재전송인지, 늦게 도착한 옛 패킷인지 가린다.
+
+    시작 순번만으로는 모른다. 새 연결도 같은 순번으로 시작할 수 있어, 앞 연결이 어디까지 갔는지를 함께 본다.
+    """
+
+    __slots__ = ("syn", "open", "ended", "last_ts", "client_id", "ids_vary")
+
+    def __init__(self):
+        self.syn = None             # (방향, 순번, IP ID)
+        self.open = False           # 연결 맺기를 지나 통신을 시작함
+        self.ended = False          # 그 뒤 FIN 이나 RST 를 봄
+        self.last_ts = None
+        self.client_id = None
+        self.ids_vary = False       # 보내는 쪽이 패킷마다 IP ID 를 바꾼다 = ID 로 같은 패킷인지 알 수 있다
+
+    def judge(self, p) -> str:
+        """SYN 하나를 본다. again: 재전송, late: 옛 패킷, new: 새 연결, maybe: 뒤를 더 봐야 앎."""
+        same = self.syn is not None and self.syn[:2] == (p.direction, p.seq)
+        if not self.open:
+            return "again" if same or self.last_ts is None else "new"
+        if same and self.ids_vary and p.ip_id and p.ip_id == self.syn[2]:
+            return "late"
+        if self.ended:
+            return "new"
+        if same and not self.ids_vary and p.ts - self.last_ts < _QUIET_S:
+            return "late"
+        return "maybe"
+
+    def start(self, p) -> None:
+        self.__init__()
+        self.syn, self.last_ts, self.client_id = (p.direction, p.seq, p.ip_id), p.ts, p.ip_id
+
+    def feed(self, p) -> None:
+        """SYN 이 아닌 패킷과 SYN-ACK."""
+        flags = p.flags
+        self.last_ts = p.ts
+        if "SYN" in flags:
+            return
+        if self.syn is None or p.direction == self.syn[0]:
+            if p.ip_id != self.client_id and self.client_id is not None:
+                self.ids_vary = True
+            self.client_id = p.ip_id
+        if "RST" in flags:
+            self.ended |= self.open
+            return
+        if self.syn is None or p.payload_len > 0 or p.direction == self.syn[0] and near(p.seq, self.syn[1]):
+            self.open = True
+        if "FIN" in flags and self.open:
+            self.ended = True
+
+
+def near(seq: int, base: int) -> bool:
+    """seq 가 base 에서 시작한 연결의 순번으로 볼 만한가."""
+    return (seq - base) & _M32 < 0x40000000
 
 
 class _Side:
@@ -69,16 +127,22 @@ class FlowTail:
     """add() 는 그 패킷이 다시 보낸 데이터면 True."""
 
     __slots__ = ("sides", "recent", "data", "resent", "stalls", "stall_total", "stall_max", "stall_at",
-                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle", "run")
+                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle", "run",
+                 "reuse", "maybe", "next_at", "live")
 
     def __init__(self, stored: list = ()):
         self.recent: deque = deque(maxlen=_MAX_RECENT)
         self.first_ts = None
         self.last_ts = self.stored_ts = 0.0
         self.reopened = False               # 같은 포트로 새 연결이 시작됨 → 요약이 섞인다
+        self.reuse = PortReuse()
+        self.maybe = None                  # 새 연결일 수 있는 SYN. 뒤의 패킷을 봐야 안다
+        self.next_at = None                # 새 연결이 시작된 시각. 그 뒤는 보지 않는다
+        self.live = False                  # 저장된 앞부분을 다 읽음
         self._reset()
         for p in stored:
             self.add(p)
+        self.live = bool(stored)
         # 저장된 앞부분은 패킷으로 직접 판정한다. 뒷부분에서 따로 볼 것만 0 부터 센다
         self.stored_ts = self.last_ts
         self.data = self.resent = 0
@@ -97,8 +161,22 @@ class FlowTail:
         self.idle = 0.0                     # 마지막 새 데이터 전에 양쪽이 모두 조용했던 시간
         self.http_error = None              # (코드, 시각)
 
+    def _start_over(self, p) -> bool:
+        """새 연결이 시작됐다. 저장된 부분이면 처음부터 다시 세고, 그 뒤면 앞 연결의 요약을 여기서 닫는다(True)."""
+        self.maybe = None
+        if self.live:
+            self.reopened, self.next_at = True, p.ts
+            return True
+        self._reset()
+        self.reuse.start(p)
+        self.first_ts = p.ts
+        self.sides[p.direction].top = (p.seq + 1) & _M32
+        return False
+
     def finish(self) -> "FlowTail":
         """다 읽은 뒤 세는 데만 쓰던 것을 버린다."""
+        if self.maybe is not None:
+            self._start_over(self.maybe)
         self.recent.clear()
         for s in self.sides.values():
             s.holes.clear()
@@ -110,6 +188,28 @@ class FlowTail:
         if p.proto != "TCP":
             return False
         d, ts, seq, flags = p.direction, p.ts, p.seq, p.flags
+        if self.reopened:
+            return False                    # 새 연결의 패킷을 앞 연결의 요약에 섞지 않는다
+        if "SYN" in flags and "ACK" not in flags:
+            what = self.reuse.judge(p)
+            if what == "maybe":
+                self.maybe = self.maybe or p
+                return False
+            if what == "late":
+                return False
+            if what == "new" and self._start_over(p):
+                return False
+            if what == "again" and self.reuse.syn is None:
+                self.reuse.start(p)
+        else:
+            if self.maybe is not None:
+                m = self.maybe
+                if "SYN" in flags:
+                    if d != m.direction and p.ack == (m.seq + 1) & _M32 and self._start_over(m):
+                        return False
+                elif d == m.direction and "RST" not in flags and seq != (m.seq + 1) & _M32:
+                    self.maybe = None       # 앞 연결이 이어진다. SYN 은 길 잃은 옛 패킷이었다
+            self.reuse.feed(p)
         me, peer = self.sides[d], self.sides[_OTHER[d]]
         if self.first_ts is None:
             self.first_ts = ts
@@ -126,10 +226,6 @@ class FlowTail:
                 self.rst, self.after_rst = None, False
 
         if "SYN" in flags:
-            if "ACK" not in flags and self.last_data is not None:
-                self._reset()
-                self.reopened = True
-                me, peer = self.sides[d], self.sides[_OTHER[d]]
             again = me.top == (seq + 1) & _M32
             me.top = (seq + 1) & _M32
             peer.timing = None if again else (me.top, ts)

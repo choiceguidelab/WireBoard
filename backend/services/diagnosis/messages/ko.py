@@ -304,6 +304,7 @@ KO = {
     "why.halted": '{who}의 전송이 끝나는 모양 없이 멎고 {seconds:.0}초 동안 아무 패킷도 없습니다.',
     "why.halted_no_close": '연결을 닫는 패킷도 없어 다 보낸 것인지 멈춘 것인지 알 수 없습니다.',
     "why.after_stored": '저장된 패킷이 끝나고 {seconds:.1}초 뒤의 일이라 해당 패킷을 열어 볼 수는 없습니다.',
+    "why.right_after_stored": '저장된 패킷이 끝난 직후의 일이라 해당 패킷을 열어 볼 수는 없습니다.',
     "why.dns_no_answer": '{name} ({type}) 를 {n}번 물었지만 답이 없습니다.',
     "why.dns_waited": '{name} ({type}) 를 묻고 {seconds:.0}초 동안 답이 없습니다.',
     "why.dns_edge": '{name} ({type}) 질의 직후 캡처가 끝났습니다.',

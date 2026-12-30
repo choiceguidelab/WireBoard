@@ -70,10 +70,23 @@ class FlowResult:
     observations: list[Obs] = field(default_factory=list)
     data_packets: int = 0
     retransmits: list[int] = field(default_factory=list)
-    syn_resent: int = 0             # retransmits 중 다시 보낸 SYN
+    syn_lost: list[int] = field(default_factory=list)       # retransmits 중 답을 받지 못해 다시 보낸 SYN
     connect_delay: float = 0.0      # 첫 SYN 부터 수락까지. SYN 을 다시 보낸 연결만
     last_index: int = 0             # 저장된 마지막 패킷의 순번
     tail_resent: int = 0            # 저장되지 않은 뒷부분에서 센 재전송
+
+    def absorb(self, one: "FlowResult", first: bool) -> None:
+        """같은 주소와 포트를 다시 쓴 연결의 판정을 더한다. 하나라도 판단하지 못했으면 판단한 세션이 아니다."""
+        self.judged = one.judged and (first or self.judged)
+        for name in ("connected", "one_way", "mid_capture", "capture_loss", "unclear"):
+            setattr(self, name, getattr(self, name) or getattr(one, name))
+        self.target = one.target
+        self.observations += one.observations
+        self.data_packets += one.data_packets
+        self.retransmits += one.retransmits
+        self.syn_lost += one.syn_lost
+        self.connect_delay = max(self.connect_delay, one.connect_delay)
+        self.tail_resent += one.tail_resent
 
 
 def payload_len(p) -> int:

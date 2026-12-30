@@ -316,6 +316,16 @@ class TestTime:
         assert f["kind"] == "slow_response"
         assert f["first_seen"] == pytest.approx(T0 + 500, abs=.1) and f["last_seen"] == pytest.approx(T0 + 504, abs=.1)
 
+    def test_reused_port(self, run):  # noqa: F811
+        """포트를 다시 쓴 세션에서도 문제가 있던 연결의 시각만 적는다."""
+        cap = Cap(); no_answer(cap); c = Conn(cap, 300, 50000, 80, server="203.0.113.5"); c.close(301)
+        for a in (0, 1, 3):
+            cap.tcp(600 + a, C, 50001, S, 443, SYN, 5)
+        web(cap, 700, 50002)
+        c = Conn(cap, 900, 50000, 443); c.c(900.1, client_hello()); c.s(900.2, ALERT(40)); c.close(900.3)
+        seen = {f["kind"]: (f["first_seen"] - T0, f["last_seen"] - T0) for f in failed(run(cap))}
+        assert seen["tcp_no_response"] == (0, 603) and seen["tls_alert"][0] == pytest.approx(900.1, abs=.01)
+
     def test_many_sessions(self, run):  # noqa: F811
         cap = Cap()
         for i in range(4):

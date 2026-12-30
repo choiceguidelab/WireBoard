@@ -304,6 +304,7 @@ EN = {
     "why.halted": 'The transfer from the {who} stopped without a visible end, and there were no packets for {seconds:.0} s.',
     "why.halted_no_close": 'There is no closing packet either, so finished cannot be told from stopped.',
     "why.after_stored": 'This happened {seconds:.1} s after the last stored packet, so the packets themselves cannot be opened.',
+    "why.right_after_stored": 'This happened right after the last stored packet, so the packets themselves cannot be opened.',
     "why.dns_no_answer": '{name} ({type}) was asked {n} times without an answer.',
     "why.dns_waited": 'There was no answer for {seconds:.0} s after asking for {name} ({type}).',
     "why.dns_edge": 'The capture ended right after the query for {name} ({type}).',

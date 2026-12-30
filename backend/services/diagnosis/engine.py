@@ -218,7 +218,8 @@ class _Clock:
             return at, min(max(s.end_ts, at), at + (o.info.get("seconds") or 0.0))
         pkts = self.packet_map.get(o.session_id) or []
         times = [pkts[i].ts for i, _ in o.evidence if 0 <= i < len(pkts)] or [s.start_ts]
-        return min(times), max(max(times), s.end_ts if o.kind in _UNTIL_LAST_TRY else 0.0)
+        # 포트를 다시 쓴 세션이면 세션의 끝이 아니라 그 연결의 끝까지다
+        return min(times), max(max(times), o.info.get("until", s.end_ts) if o.kind in _UNTIL_LAST_TRY else 0.0)
 
     def seen(self, obs: list[Obs]) -> tuple[float | None, float | None]:
         spans = [x for x in map(self.span, obs) if x]
@@ -506,8 +507,8 @@ def _loss(flows, observations) -> list[Obs]:
         total = sum(r.data_packets for _, r in items)
         if not is_lossy(resent, total):
             continue
-        syn = sum(r.syn_resent for _, r in items)
-        late = [(sid, r) for sid, r in items if r.syn_resent]
+        syn = sum(len(r.syn_lost) for _, r in items)
+        late = [(sid, r) for sid, r in items if r.syn_lost]
         worst = max((r.connect_delay for _, r in late), default=0.0)
         syn_text = say("why.syn_lost", n=syn, connections=len(late), seconds=worst)
         if not is_lossy(resent - syn, total - syn):
@@ -516,8 +517,8 @@ def _loss(flows, observations) -> list[Obs]:
                 if sid not in slow_connects:
                     out.append(Obs(
                         "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text],
-                        [(i, say("ev.syn_again")) for i in sorted(r.retransmits)[:r.syn_resent][:4]],
-                        {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_resent}, 0.0))
+                        [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
+                        {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": len(r.syn_lost)}, 0.0))
             continue
         for sid, r in items:
             if r.retransmits or r.tail_resent:
