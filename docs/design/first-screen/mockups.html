@@ -99,9 +99,14 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .fl [data-pkt]{cursor:pointer}.fl [data-pkt]:hover .hit,.fl [data-pkt]:focus .hit{fill:var(--hover)}.fl .hit{fill:transparent}
 .fl h2 small{font-weight:400;color:var(--t2);font-size:12.5px}
 .ans{display:flex;flex-direction:column}
-.note{flex:1;display:flex;flex-direction:column;min-height:126px}
-.note pre{flex:1 1 0;min-height:80px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
+.note{flex:1;display:flex;flex-direction:column;min-height:120px}
+.note pre{flex:1 1 0;min-height:74px;overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:10px 12px;font:12.5px/1.6 var(--mono);white-space:pre-wrap;overflow-wrap:anywhere}
 .note .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}.note h2{margin:0 auto 0 0}
+/* 낮은 창: 첫 명령 다음에 전달문을 먼저 보이고 둘째 명령은 아래로 */
+@media(max-width:1340px) and (min-width:1101px){.Cg{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.C{padding:10px 12px}.ans{padding:12px 14px}.dbg>pre{flex-basis:318px;padding:8px 6px 8px 10px}.dbg .side{flex-basis:200px;padding:8px}.mx td{padding-left:4px;padding-right:4px}.mx .tag{padding:1px 6px;gap:4px}}
+@media(max-height:800px) and (min-width:1101px){.ans .more{order:2}.ans .note{order:1;flex:none;min-height:0}.ans .note pre{flex:none;min-height:0;height:62px}.ans .q{padding-top:8px}.ans>*+*{margin-top:8px}}
+/* 좁은 창: 표 → 답 → 시간 띠 → 패킷 그림 */
+@media(max-width:1100px){.Cg{display:flex;flex-direction:column}.Cl{display:contents}.Cl .mx{order:0}.Cg .ans{order:1}.Cl .tl{order:2}.Cl .fl,.Cl .tl~.card{order:3}}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
 .mx{padding:0;overflow:hidden}
 .mx table{width:100%;border-collapse:collapse;font-size:13px}
@@ -295,7 +300,7 @@ function timeline(W,f){const d=S[s],T=TL[s],x0=128,x1=W-14,X=t=>x0+(x1-x0)*Math.
  return `<svg viewBox="0 0 ${W} ${y+5}" height="${y+5}" role="img" aria-label="문제와 정상 통신이 일어난 시각">${o}</svg>`}
 function flow(l,W,H){const tx=l.eg?20:70,x1=tx+6,x2=W-(l.eg?26:58),n=l.steps.length,fix=30+(l.pre?30:0)+(l.start?32:0)+(l.gap?46:0)+(l.end?24:0),rh=Math.max(25,Math.min(96,(H-fix-6)/n));let y=30,o='';
  const pk=(num,g)=>num===''?g:`<g data-pkt="${num}" tabindex="0" role="button" aria-label="#${num} 패킷 보기">${g}</g>`;
- if(l.pre){o+=pk(l.pre[0],`<rect class="hit" x="0" y="${y-4}" width="${W}" height="26"/><text class="mm" x="${W}" y="${y+13}" text-anchor="end">#${l.pre[0]}</text><text x="${x1+8}" y="${y+13}"><tspan fill="var(--ok)">✓</tspan> ${e(l.pre[1])}</text>`);y+=30}
+ if(l.pre){o+=pk(l.pre[0],`<rect class="hit" x="0" y="${y-4}" width="${W}" height="26"/><text class="mm" x="${W}" y="${y+13}" text-anchor="end">#${l.pre[0]}</text><text x="${x1+8}" y="${y+13}"><tspan fill="var(--ok)">✓</tspan> ${e(W<335?l.pre[1].replace(/ \S+ = /,' = '):l.pre[1])}</text>`);y+=30}
  if(l.start){o+=`<rect x="${x1}" y="${y}" width="${x2-x1}" height="24" fill="var(--unk-bg)"/><text class="k" style="stroke:none" x="${(x1+x2)/2}" y="${y+16}" text-anchor="middle">${l.start}</text>`;y+=32}
  l.steps.forEach(([num,t,fw,x,k],i)=>{if(l.gap&&l.gap[0]==i){o+=`<rect x="${x1}" y="${y+4}" width="${x2-x1}" height="36" fill="var(--warn-bg)"/><text class="k" style="stroke:none" x="${(x1+x2)/2}" y="${y+26}" text-anchor="middle">${l.gap[1]}</text>`;y+=46}
   const yy=y+rh-9,lost=k=='bad'&&fw,A=fw?x1:x2,B=lost?x1+(x2-x1)*.74:(fw?x2:x1),D=fw?1:-1,c=CO[k];
@@ -328,12 +333,12 @@ function C(){const d=S[s],rows=[...d.f,...d.n],hit=r=>!q||[r.src,...(r.srcs||[])
   ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div><div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${NONE.cannot.join('. ')}</div>${none?`<div class="q"><h2>확인한 것</h2>${list(NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(NONE.next)}</div>${noteBox(okNote(t,none?NONE.checked.join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
  else ans=`<div data-m="결론"><h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p>${facts(f,1)}</div>
  <div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${f.cannot.map(e).join('. ')}</div>
- <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next)}</div>${noteBox(hand(f))}`;
+ <div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(f.next,1)}</div>${f.next[1]?`<div class="more">${nx(f.next.slice(1))}</div>`:''}${noteBox(hand(f))}`;
  const cnt=d.f.filter(x=>x.sev!='unk').length,ips=[...new Set(rows.flatMap(r=>r.srcs||[]))];
  const pic=miss?`<section class="card" style="flex:1"><h2>이 캡처에 있는 PC 주소 ${ips.length}개</h2><div class="chips">${ips.slice(0,40).map(x=>`<button class="b m" data-ask="${x}">${x}</button>`).join('')}</div></section>`
   :d.har?`<section class="card fl one" data-m="증거"><div><h2>요청 24건의 전체 시간 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
   :f.normal?`<section class="card fl one" data-m="증거"><div><h2>정상 연결의 흐름 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
-  :`<section class="card fl" data-m="증거"><div><h2>${f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.cmp?'정상 연결과 비교':'제대로 잡혔다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
+  :`<section class="card fl" data-m="증거"><div><h2>${f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.cmp?'정상 연결과 비교':'제대로 됐다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
  return `<main class="C"><div class="ask"><label for="ask">신고받은 주소나 이름</label><input id="ask" value="${e(raw)}" placeholder="예: 192.0.2.10 또는 erp.example.com"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.length}줄이 맞습니다`):(d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
  <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${(miss?all:vis).map(row).join('')}</tbody></table></section>
  ${d.har?'':`<section class="card tl" data-m="언제"><h2>언제 일어났나</h2><div id="tl"></div></section>`}${pic}</div><section class="card ans">${ans}</section></div></main>`}
@@ -380,7 +385,7 @@ const EN=[
 [/위 시각 503 을 만든 장비와 이유를 확인해 주세요\./g,'Please check which device produced the 503 at the time above, and why.'],
 [/위 시각 \/api\/item\/6 의 처리 시간을 확인해 주세요\./g,'Please check the processing time of /api/item/6 at the time above.'],
 [/이 지점을 지난 통신에서 이 주소를 찾지 못했습니다\./g,'This address was not found in the traffic passing this point.'],[/증상이 있었던 정확한 시각과 PC 주소를 알려 주세요\./g,'Please share the exact time of the symptom and the PC address.'],
-[/언제 일어났나/g,'When it happened'],[/어디서 멈췄나/g,'Where it stopped'],[/제대로 잡혔다면 \(예시\)/g,'If captured properly (example)'],[/잡힌 패킷/g,'Captured packets'],[/정상 연결과 비교/g,'Compared with a normal connection'],[/정상 연결의 흐름/g,'Flow of a normal connection'],[/요청 24건의 전체 시간|요청 24건의 시간/g,'Total time of 24 requests'],[/이 캡처에 있는 PC 주소 (\d+)개/g,'$1 PC addresses in this capture'],
+[/언제 일어났나/g,'When it happened'],[/어디서 멈췄나/g,'Where it stopped'],[/제대로 됐다면 \(예시\)/g,'What it should look like (example)'],[/잡힌 패킷/g,'Captured packets'],[/정상 연결과 비교/g,'Compared with a normal connection'],[/정상 연결의 흐름/g,'Flow of a normal connection'],[/요청 24건의 전체 시간|요청 24건의 시간/g,'Total time of 24 requests'],[/이 캡처에 있는 PC 주소 (\d+)개/g,'$1 PC addresses in this capture'],
 [/접속 실패/g,'No connection'],[/서버 응답 느림/g,'Slow server'],[/TLS 거절/g,'TLS rejected'],[/3\.2초 동안 응답 없음/g,'No response for 3.2 s'],[/연결 시작 부분 없음/g,'Connection start missing'],[/응답 0개/g,'0 replies'],[/정상 종료 \(FIN\)/g,'Normal close (FIN)'],[/TLS 시작 78 B/g,'TLS start 78 B'],[/서버 응답 49 B/g,'Response 49 B'],[/DNS 질의/g,'DNS query'],[/DNS 응답 (\S+)/g,'DNS reply $1'],[/응답 데이터/g,'Response data'],[/문제와 정상 통신이 일어난 시각/g,'When problems and normal traffic happened'],[/(\S+)와 (\S+) 사이 패킷 순서/g,'Packet order between $1 and $2'],
 [/요청이 서버까지 갔는지, 응답이 돌아오다 버려졌는지/g,'Whether the request reached the server, or the reply was dropped on the way back'],
 [/서버 안에서 왜 늦었는지 \(DB, 프로그램, 부하\)/g,'Why it was slow inside the server (DB, application, load)'],

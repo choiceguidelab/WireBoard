@@ -58,7 +58,10 @@ class Cap:
         self.tcp(t + rtt, c, cp, s, sp, False, "A", 5001, a)
         t += rtt + wait
         self.tcp(t, c, cp, s, sp, False, "PA", 5001, a, resp)
-        self.tcp(t + .001, c, cp, s, sp, True, "A", a, b)
+        # TLS 는 클라이언트가 협상을 마무리해야 정상이다. 확인(ACK)에 실어 보내 패킷 수는 같다
+        fin = TLS_FIN if req[:1] == b"\x16" else b""
+        self.tcp(t + .001, c, cp, s, sp, True, "PA" if fin else "A", a, b, fin)
+        a += len(fin)
         self.tcp(t + .01, c, cp, s, sp, True, "FA", a, b)
         self.tcp(t + .01 + rtt, c, cp, s, sp, False, "FA", b, a + 1)
         self.tcp(t + .011 + rtt, c, cp, s, sp, True, "A", a + 1, b + 1)
@@ -90,6 +93,7 @@ def hello(sni):
 
 _b = b"\x03\x03" + b"\x22" * 32 + b"\x00\xc0\x2f\x00\x00\x00"
 SHELLO = b"\x16\x03\x03" + struct.pack("!H", len(_b) + 4) + b"\x02" + struct.pack("!I", len(_b))[1:] + _b
+TLS_FIN = b"\x14\x03\x03\x00\x01\x01" + b"\x17\x03\x03\x00\x45" + b"f" * 69  # 암호 전환 + 암호화된 마무리
 ALERT = b"\x15\x03\x03\x00\x02\x02\x28"  # fatal, handshake_failure(40)
 GET = b"GET / HTTP/1.1\r\nHost: www.example.com\r\n\r\n"
 OK200 = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
