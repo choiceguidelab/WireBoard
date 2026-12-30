@@ -1,0 +1,104 @@
+"""진단 규칙이 주고받는 관찰 결과와 공용 기준값."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+STAGES = ("dns", "tcp", "tls", "response", "teardown")
+
+# 이만큼 기다렸는데 답이 없어야 "응답 없음"으로 본다. SYN 첫 재전송(약 1초)과 두 번째(약 3초)를 넘는 값.
+WAIT_S = 3.0
+# 같은 패킷이 이 안에 또 보이면 재전송이 아니라 중복 캡처(미러링, FortiGate any 의 in/out)로 본다.
+DUP_WINDOW_S = 0.010
+SLOW_RESPONSE_S = 1.0
+HIGH_RTT_S = 0.5
+SLOW_CONNECT_S = 3.0        # SYN 을 두 번 다시 보내야 이만큼 걸린다
+ABORT_S = 1.0               # 데이터를 보내고 이 안에 온 서버의 RST 는 유휴 정리가 아니라 급히 끊은 것
+IDLE_S = 30.0               # 이만큼 쉰 뒤의 요청이 끊기면 세션이 정리됐을 가능성을 함께 말한다
+HALT_S = 10.0               # 전송 중간 모양으로 이만큼 조용하면 끝난 것인지 알 수 없다고 한다
+BIG_SEGMENT = 1000  # MTU 문제를 의심할 만한 페이로드 크기
+MAX_EVIDENCE = 6
+
+
+@dataclass
+class Target:
+    """접속 하나의 양 끝. client 가 먼저 말을 건 쪽이다."""
+    client: str
+    sport: int
+    server: str
+    dport: int
+    proto: str
+
+
+@dataclass
+class Obs:
+    """세션 하나에서 관찰한 문제. engine 이 같은 원인끼리 묶어 결론으로 만든다."""
+    kind: str
+    target: Target
+    session_id: str
+    confidence: str                 # confirmed | likely | inconclusive
+    side: str = "unknown"           # client | server | network | unknown
+    stage: str | None = None
+    why: list[str] = field(default_factory=list)
+    evidence: list[tuple[int, str]] = field(default_factory=list)  # (packet_index, note)
+    stages: dict[str, str] = field(default_factory=dict)
+    info: dict = field(default_factory=dict)
+    ts: float = 0.0
+
+
+@dataclass
+class FlowResult:
+    """세션 하나의 판정. judged=False 면 근거가 모자라 좋다/나쁘다를 말할 수 없는 세션이다."""
+    judged: bool = False
+    connected: bool = False
+    one_way: bool = False           # 연결은 살아 있는데 한쪽 방향만 캡처됨
+    mid_capture: bool = False       # 연결 시작이 캡처에 없음
+    truncated: bool = False         # 저장 상한 때문에 뒷부분을 못 봄
+    capture_loss: bool = False      # 상대가 확인한 데이터가 캡처에는 없음
+    error: bool = False
+    unclear: bool = False           # 못 본 부분이 결론을 바꿀 수 있음
+    duplicates: int = 0
+    target: Target | None = None
+    observations: list[Obs] = field(default_factory=list)
+    data_packets: int = 0
+    retransmits: list[int] = field(default_factory=list)
+    last_index: int = 0             # 저장된 마지막 패킷의 순번
+    tail_resent: int = 0            # 저장되지 않은 뒷부분에서 센 재전송
+
+
+def payload_len(p) -> int:
+    """실제 페이로드 길이. snaplen 으로 잘렸으면 헤더에 적힌 값을 쓴다."""
+    return max(p.payload_len, getattr(p, "wire_payload_len", -1))
+
+
+def payload(p) -> bytes:
+    try:
+        return bytes.fromhex(p.payload_hex) if p.payload_hex else b""
+    except ValueError:
+        return b""
+
+
+def has(p, flag: str) -> bool:
+    return flag in (p.flags or "")
+
+
+def drop_duplicates(pkts: list) -> tuple[list[tuple[int, object]], int]:
+    """중복 캡처를 뺀 (원래 순번, 패킷) 목록과 뺀 개수. 순번은 /api/flow 의 packets 순서와 같다."""
+    last: dict[tuple, tuple[float, int]] = {}
+    acks: dict[str, int] = {}                       # 방향별 마지막 ACK 번호
+    repeats = {"fwd": 0, "rev": 0}                  # 방향별 되풀이한 ACK 수
+    out, dropped = [], 0
+    for i, p in enumerate(pkts):
+        key = (p.direction, p.seq, p.ack, p.flags, p.payload_len, p.ip_id, p.window, p.payload_hex[:64])
+        prev, seen = last.get(key, (None, 0))
+        other = repeats["rev" if p.direction == "fwd" else "fwd"]
+        last[key] = (p.ts, other)
+        # 그사이 상대가 같은 ACK 를 3번 이상 되풀이했으면 빠른 재전송이다 (RFC 5681 3.2)
+        resent = p.payload_len > 0 and other - seen >= 3
+        if p.payload_len == 0 and acks.get(p.direction) == p.ack:
+            repeats[p.direction] += 1
+        acks[p.direction] = p.ack
+        if prev is not None and 0 <= p.ts - prev < DUP_WINDOW_S and not resent:
+            dropped += 1
+            continue
+        out.append((i, p))
+    return out, dropped
