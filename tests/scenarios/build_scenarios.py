@@ -164,6 +164,34 @@ class Conn:
         return self.cs(t)
 
 
+    def up(self, t, n, burst=20, lose=(), stall=()):
+        """클라이언트→서버 n 조각. lose 는 중복 ACK 로 바로 복구, stall 은 묶음의 마지막 조각이
+        사라져 재전송 타이머(1초, 다시 2초)를 기다린 뒤에야 복구된다."""
+        for i in range(0, n, burst):
+            base, js = self.cn, range(i, min(i + burst, n))
+            for j in js:
+                self.cs(t + (j - i) * 0.0001, b"u" * MSS)
+            hole = next((j for j in js if j in lose), None)
+            late = js[-1] in stall
+            for j in js:
+                if j == hole or (late and j == js[-1]):
+                    continue
+                got = j + 1 if hole is None or j < hole else hole
+                self.sc(t + self.rtt + (j - i) * 0.0001, ack=base + MSS * (got - i))
+            t += self.rtt + len(js) * 0.0001
+            if hole is not None:
+                self.cs(t, b"u" * MSS, seq=base + MSS * (hole - i))
+                t += self.rtt
+                self.sc(t)
+            elif late:
+                for wait in (1.0, 2.0):
+                    t += wait
+                    self.cs(t, b"u" * MSS, seq=self.cn - MSS)
+                t += self.rtt
+                self.sc(t)
+        return t
+
+
 # ── 응용 프로토콜 바이트 ──────────────────────────────────────────────
 
 def http_req(path="/", host="www.example.com", method="GET", body=b""):
@@ -769,6 +797,158 @@ def extra_parallel_upload(cap):
             t += 0.0001
         k.sc(t + 0.005, http_resp(20))
         k.close(t + 0.05)
+
+
+# ── 확인용: 개발 담당이 보지 못한 상태에서 정답을 먼저 정한 것 (따로 센다) ──
+
+def _put(cap, rtt=0.030):
+    """업로드 시작 직전까지. (연결, 시각)"""
+    k = Conn(cap, sp=80, rtt=rtt)
+    t = k.open(0)
+    k.cs(t + 0.001, http_req("/up", method="PUT")[:-2] + b"Content-Length: 99999999\r\n\r\n")
+    k.sc(t + 0.001 + rtt)
+    return k, t + 0.005 + rtt
+
+
+def _get(cap, size, rtt=0.030):
+    """다운로드 시작 직전까지. 응답 머리말에 전체 크기를 적는다."""
+    k = Conn(cap, sp=80, rtt=rtt)
+    t = k.open(0)
+    k.cs(t + 0.001, http_req("/big.bin"))
+    k.sc(t + 0.001 + rtt)
+    k.sc(t + 0.003 + rtt, f"HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n\r\n".encode())
+    k.cs(t + 0.0031 + rtt)
+    return k, t + 0.004 + rtt
+
+
+def _put_done(k, t):
+    k.sc(t + 0.005, http_resp(20))
+    k.close(t + 0.05)
+
+
+@scenario
+def blind_loss_half_percent(cap):
+    k, t = _get(cap, 4000 * MSS)
+    k.close(k.down(t, 4000, lose=set(range(47, 4000, 200))) + 0.05)
+
+
+@scenario
+def blind_loss_one_percent(cap):
+    k, t = _put(cap)
+    _put_done(k, k.up(t, 3000, lose=set(range(49, 3000, 100))))
+
+
+@scenario
+def blind_loss_two_half_percent(cap):
+    k, t = _put(cap)
+    _put_done(k, k.up(t, 3000, lose=set(range(25, 3000, 40))))
+
+
+@scenario
+def blind_loss_low_rate_stalls(cap):
+    """재전송은 0.25% 뿐이지만 다섯 번, 3초씩 완전히 멈춘다."""
+    k, t = _put(cap)
+    _put_done(k, k.up(t, 4000, stall={799, 1599, 2399, 3199, 3799}))
+
+
+@scenario
+def blind_loss_after_200(cap):
+    """앞 400조각은 깨끗하고 뒤 600조각에서 열에 하나를 잃는다."""
+    k, t = _put(cap)
+    t = k.up(t, 400)
+    _put_done(k, k.up(t, 600, burst=10, lose=set(range(4, 600, 10))))
+
+
+@scenario
+def blind_reorder_only(cap):
+    """이웃한 두 조각의 순서만 바뀜. 같은 조각이 두 번 오는 일은 없다."""
+    k, t = _get(cap, 2000 * MSS)
+    for i in range(0, 2000, 20):
+        base = k.sn
+        order = list(range(20))
+        for a in (5, 13):
+            order[a], order[a + 1] = order[a + 1], order[a]
+        have = set()
+        for n, j in enumerate(order):
+            k.sc(t + n * 0.0001, b"d" * MSS, seq=base + j * MSS)
+            have.add(j)
+            edge = next(x for x in range(21) if x not in have)
+            k.cs(t + n * 0.0001 + 0.00002, ack=base + edge * MSS)
+        k.sn = base + 20 * MSS
+        t += k.rtt + 0.002
+    k.close(t + 0.05)
+
+
+@scenario
+def blind_rst_after_200(cap):
+    """크기를 알려 준 다운로드가 3분의 1쯤에서 RST 로 끊긴다. TTL 과 IP ID 는 서버의 것과 이어진다."""
+    k, t = _get(cap, 3000 * MSS)
+    t = k.down(t, 1000)
+    k.sc(t + 0.02, flags=RST | ACK, win=0)
+
+
+@scenario
+def blind_stall_upload_after_200(cap):
+    """잘 올라가다가 갑자기 어떤 ACK 도 오지 않는다."""
+    k, t = _put(cap)
+    t = k.up(t, 1000)
+    base = k.cn
+    for j in range(10):
+        k.cs(t + j * 0.0001, b"u" * MSS)
+    for dt in (0.3, 0.9, 2.1, 4.5, 9.3, 18.9, 38.1):
+        k.cs(t + dt, b"u" * MSS, seq=base)
+    k.cs(t + 60, flags=RST | ACK, win=0)
+
+
+@scenario
+def blind_stall_download_after_200(cap):
+    """크기를 알려 준 다운로드가 3분의 1쯤에서 멎는다. 클라이언트의 keepalive 에도 답이 없다."""
+    k, t = _get(cap, 3000 * MSS)
+    t = k.down(t, 1000)
+    for n in range(6):
+        k.cs(t + 15 + n * 10, seq=k.cn - 1)
+    k.cs(t + 75, flags=RST | ACK, win=0)
+
+
+@scenario
+def blind_rst_same_ttl_injected(cap):
+    """TTL 은 서버와 같지만 왕복 40ms 인 서버보다 먼저(4ms) 오고, 그 뒤 진짜 서버가 답한다."""
+    for a in range(3):
+        k = Conn(cap, cp=50000 + a, rtt=0.040, sttl=52)
+        t = k.open(a * 2.0) + 0.0005
+        k.cs(t, client_hello("blocked.example.com"))
+        k.sc(t + 0.004, flags=RST | ACK, win=0, ipid=0)
+        k.sc(t + 0.040)
+        k.sc(t + 0.042, server_hello() + CCS + rec(23, b"\x66" * 1200))
+        k.cs(t + 0.0421, flags=RST, ack=0, win=0, move=False)
+
+
+@scenario
+def blind_rst_same_ttl_unclear(cap):
+    """TTL, IP ID, 도착 시각이 모두 서버와 어울린다. 서버인지 중간 장비인지 이 캡처로는 모른다."""
+    for a in range(3):
+        k = Conn(cap, cp=50000 + a, rtt=0.040, sttl=52)
+        t = k.open(a * 2.0) + 0.0005
+        k.cs(t, client_hello("www.example.com"))
+        k.sc(t + 0.041, flags=RST | ACK, win=0)
+
+
+def _ping(cap, n, lost):
+    for i in range(n):
+        body = struct.pack("!HH", 77, i) + b"abcdefghijklmnopqrstuvwabcdefghi"
+        cap.icmp(i, C, S, 8, 0, body)
+        if i not in lost:
+            cap.icmp(i + 0.010, S, C, 0, 0, body, ttl=52)
+
+
+@scenario
+def blind_ping_partial(cap):
+    _ping(cap, 20, {3, 4, 9, 12, 13, 17})
+
+
+@scenario
+def blind_ping_one_lost(cap):
+    _ping(cap, 100, {0})  # 첫 ping 은 주소를 알아내는 동안 잃기 쉽다
 
 
 def build(out: Path, only=()):

@@ -28,6 +28,7 @@ import build_scenarios  # noqa: E402
 
 RIGHT, WRONG, NONE = "맞음", "틀림", "판단 없음"
 CONF = {"inconclusive": 0, "likely": 1, "confirmed": 2}
+SEPARATE = ("extra", "blind")  # 전체 합계에 넣지 않는 묶음
 STATUSES = ("problem", "no_problem_found", "inconclusive")
 
 
@@ -47,7 +48,7 @@ def mismatches(f: dict, exp: dict) -> list[str]:
     if CONF.get(conf, 2) > CONF[exp["max_confidence"]]:
         out.append(f"확실한 정도 {conf} (최대 {exp['max_confidence']})")
     e = f.get("endpoints") or {}
-    if (exp["dst"], exp["dport"]) not in ((e.get("dst"), e.get("dport")), (e.get("src"), e.get("sport"))):
+    if (exp["dst"], exp["dport"]) not in ((e.get("dst"), e.get("dport") or 0), (e.get("src"), e.get("sport") or 0)):
         out.append(f"대상 {e.get('dst')}:{e.get('dport')} (정답 {exp['dst']}:{exp['dport']})")
     return out
 
@@ -193,14 +194,15 @@ def run(adapter: str, path: str, base_url=None, only=()) -> dict:
 def totals(res: dict) -> dict:
     t = {g: Counter(r["grade"] for r in res.values() if r["group"] == g) for g in ("fault", "mixed", "limit", "normal")}
     t["전체"] = sum(t.values(), Counter())
-    t["extra"] = Counter(r["grade"] for r in res.values() if r["group"] == "extra")
+    for g in SEPARATE:
+        t[g] = Counter(r["grade"] for r in res.values() if r["group"] == g)
     return t
 
 
 def headline_check(res: dict) -> str:
-    """v7 전용: /api/summary 제목만 믿었을 때 문제 유무를 몇 번 틀리나 (extra 제외)."""
+    """v7 전용: /api/summary 제목만 믿었을 때 문제 유무를 몇 번 틀리나 (SEPARATE 제외)."""
     truth = json.loads((HERE / "truth.json").read_text(encoding="utf-8"))
-    rs = {i: r for i, r in res.items() if r["group"] != "extra" and "summary_status" in r["raw"]}
+    rs = {i: r for i, r in res.items() if r["group"] not in SEPARATE and "summary_status" in r["raw"]}
     if not rs:
         return ""
     sick = [i for i in rs if truth[i]["expect"]]
@@ -213,7 +215,7 @@ def headline_check(res: dict) -> str:
 
 def markdown(res: dict, adapter: str) -> str:
     truth = json.loads((HERE / "truth.json").read_text(encoding="utf-8"))
-    names = {"fault": "장애", "mixed": "섞인 큰 캡처", "limit": "캡처의 한계", "normal": "정상", "전체": "전체", "extra": "나중에 추가(합계 제외)"}
+    names = {"fault": "장애", "mixed": "섞인 큰 캡처", "limit": "캡처의 한계", "normal": "정상", "전체": "전체", "extra": "나중에 추가(합계 제외)", "blind": "확인용(합계 제외)"}
     ls = [f"| 묶음 | {RIGHT} | {WRONG} | {NONE} |", "| --- | --- | --- | --- |"]
     for g, c in totals(res).items():
         ls.append(f"| {names[g]} | {c[RIGHT]} | {c[WRONG]} | {c[NONE]} |")

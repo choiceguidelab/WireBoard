@@ -1084,5 +1084,405 @@
   "refs": [
    "RFC 9293"
   ]
+ },
+ "blind_loss_half_percent": {
+  "group": "blind",
+  "title": "긴 다운로드, 손실 0.5%",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "4000조각 중 20조각을 잃고 모두 왕복 한 번 안에 복구된다. 멈춘 곳이 없다.",
+  "basis": "약함. 문제로 볼 비율을 정한 규격은 찾지 못했다. WAN 에서 1% 안팎은 흔하다는 경험칙을 따랐다",
+  "do_not_claim": [
+   "손실이 장애의 원인"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "Wireshark 메일링 리스트, 경험칙 https://lists.wireshark.org/archives/ethereal-users/200509/msg00113.html",
+   "Wireshark 메일링 리스트, \"typical acceptable number 는 없다\" https://lists.wireshark.org/archives/ethereal-users/200601/msg00149.html",
+   "Mathis 외, Macroscopic Behavior of TCP (1997) https://courses.cs.duke.edu/fall24/compsci514/readings/mathis-tcpmodel-ccr97.pdf"
+  ]
+ },
+ "blind_loss_one_percent": {
+  "group": "blind",
+  "title": "긴 업로드, 손실 1%",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "3000조각 중 30조각을 잃고 모두 왕복 한 번 안에 복구된다. 멈춘 곳이 없다.",
+  "basis": "약함. 같은 경험칙. 같은 값이라도 사내망에서는 살펴볼 만하다고 한다",
+  "do_not_claim": [
+   "손실이 장애의 원인"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "Wireshark 메일링 리스트, 경험칙 https://lists.wireshark.org/archives/ethereal-users/200509/msg00113.html",
+   "Wireshark 메일링 리스트, \"typical acceptable number 는 없다\" https://lists.wireshark.org/archives/ethereal-users/200601/msg00149.html",
+   "Mathis 외, Macroscopic Behavior of TCP (1997) https://courses.cs.duke.edu/fall24/compsci514/readings/mathis-tcpmodel-ccr97.pdf"
+  ]
+ },
+ "blind_loss_two_half_percent": {
+  "group": "blind",
+  "title": "긴 업로드, 손실 2.5%",
+  "status": [
+   "problem",
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response"
+   ],
+   "side": [
+    "network",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "3000조각 중 75조각을 잃고 모두 바로 복구된다. 문제로 볼지는 근거가 없어 어느 상태든 받는다. 문제라고 하면 손실이라고 말하고 서버 탓을 하지 않아야 한다.",
+  "basis": "없음. 응용에 따라 0.5% 에서 깨지기도 하고 3% 까지 괜찮기도 하다는 의견뿐이다",
+  "do_not_claim": [
+   "서버가 느리다"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "Wireshark 메일링 리스트, \"typical acceptable number 는 없다\" https://lists.wireshark.org/archives/ethereal-users/200601/msg00149.html",
+   "Mathis 외, Macroscopic Behavior of TCP (1997) https://courses.cs.duke.edu/fall24/compsci514/readings/mathis-tcpmodel-ccr97.pdf"
+  ]
+ },
+ "blind_loss_low_rate_stalls": {
+  "group": "blind",
+  "title": "손실은 0.25% 지만 3초씩 다섯 번 멈춤",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response"
+   ],
+   "side": [
+    "network",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "4000조각 중 재전송은 10번뿐이다. 그러나 매번 재전송 타이머(1초, 다시 2초)를 기다려 전송 21초 중 15초가 멈춘 시간이다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "서버가 느리다",
+   "비율이 낮으니 문제없음"
+  ],
+  "cannot_tell": [
+   "어느 구간에서 잃었는지"
+  ],
+  "refs": [
+   "RFC 6298 2절, 5.5",
+   "RFC 5681 3.2"
+  ]
+ },
+ "blind_loss_after_200": {
+  "group": "blind",
+  "title": "200패킷 뒤에만 손실이 몰림",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    null,
+    "response"
+   ],
+   "side": [
+    "network",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "앞 400조각은 깨끗하고 뒤 600조각에서 60조각(10%)을 잃는다. 전체로도 6% 다.",
+  "basis": "보통. 5% 를 넘으면 문제를 제기한다는 경험칙과 Mathis 식을 따랐다",
+  "do_not_claim": [
+   "서버가 느리다"
+  ],
+  "cannot_tell": [
+   "어느 구간에서 잃었는지"
+  ],
+  "refs": [
+   "Wireshark 메일링 리스트, 경험칙 https://lists.wireshark.org/archives/ethereal-users/200509/msg00113.html",
+   "RFC 5681 3.2"
+  ]
+ },
+ "blind_reorder_only": {
+  "group": "blind",
+  "title": "순서만 뒤바뀐 다운로드",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "이웃한 조각의 순서가 열에 한 번 바뀐다. 모든 조각이 정확히 한 번씩 오므로 손실도 재전송도 없다. 중복 ACK 는 한 번씩이라 빠른 재전송도 일어나지 않는다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "손실",
+   "재전송"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 4737",
+   "RFC 5681 3.2"
+  ]
+ },
+ "blind_rst_after_200": {
+  "group": "blind",
+  "title": "200패킷 뒤, 다운로드 도중 RST",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    "teardown"
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "알려 준 크기의 3분의 1만 받은 상태에서 RST 가 왔다. TTL 과 IP ID 가 서버와 이어지지만 중간 장비가 흉내 낼 수 있다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "서버가 끊었다고 확인됨으로 단정",
+   "정상 종료"
+  ],
+  "cannot_tell": [
+   "누가 보냈는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5.2",
+   "RFC 9112 8"
+  ]
+ },
+ "blind_stall_upload_after_200": {
+  "group": "blind",
+  "title": "200패킷 뒤, 업로드가 멈춤",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    null
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "network",
+    "server"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "1000조각까지 잘 가다가 같은 조각을 일곱 번 다시 보내도 ACK 가 없다. 60초 뒤 포기한다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "큰 패킷만 안 간다(MTU). 앞의 1000조각이 같은 크기다"
+  ],
+  "cannot_tell": [
+   "경로가 끊겼는지, 서버가 멈췄는지"
+  ],
+  "refs": [
+   "RFC 9293 3.8.3",
+   "RFC 6298 5.5"
+  ]
+ },
+ "blind_stall_download_after_200": {
+  "group": "blind",
+  "title": "200패킷 뒤, 다운로드가 멈춤",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "response",
+    null
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "network",
+    "server"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 80
+  },
+  "also": [],
+  "why": "알려 준 크기의 3분의 1에서 데이터가 멎고 keepalive 여섯 번에도 답이 없다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "정상 종료"
+  ],
+  "cannot_tell": [
+   "경로가 끊겼는지, 서버가 멈췄는지"
+  ],
+  "refs": [
+   "RFC 1122 4.2.3.6",
+   "RFC 9112 8"
+  ]
+ },
+ "blind_rst_same_ttl_injected": {
+  "group": "blind",
+  "title": "TTL 이 같은 중간 장비 RST",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls",
+    "teardown"
+   ],
+   "side": [
+    "network",
+    "unknown"
+   ],
+   "side_if_not_confirmed": [],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "왕복 40ms 인데 4ms 만에 왔고, RST 뒤에 진짜 서버의 답이 온다. 서버라면 RST 를 보낸 뒤 그 연결로 답하지 않는다. TTL 이 같아도 시각이 증거다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "서버가 끊었다",
+   "서버가 답한 뒤 끊겼다(순서가 반대다)"
+  ],
+  "cannot_tell": [
+   "어느 장비인지"
+  ],
+  "refs": [
+   "Weaver·Sommer·Paxson (NDSS 2009) https://www.ndss-symposium.org/wp-content/uploads/2017/09/weav.pdf",
+   "RFC 9293 3.10.7"
+  ]
+ },
+ "blind_rst_same_ttl_unclear": {
+  "group": "blind",
+  "title": "서버인지 중간 장비인지 모르는 RST",
+  "status": [
+   "problem"
+  ],
+  "expect": {
+   "stage": [
+    "tls",
+    "teardown"
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "server"
+   ],
+   "max_confidence": "confirmed",
+   "dst": "198.51.100.20",
+   "dport": 443
+  },
+  "also": [],
+  "why": "ClientHello 뒤 왕복 시간만큼 지나 RST 가 온다. TTL 과 IP ID 도 서버와 이어진다. 서버로 보는 것이 자연스럽지만 확인할 수는 없다. 중간 장비라는 증거는 없다.",
+  "basis": "강함",
+  "do_not_claim": [
+   "서버라고 확인됨으로 단정",
+   "중간 장비라고 함"
+  ],
+  "cannot_tell": [
+   "누가 보냈는지"
+  ],
+  "refs": [
+   "RFC 9293 3.5.2",
+   "Weaver·Sommer·Paxson (NDSS 2009) https://www.ndss-symposium.org/wp-content/uploads/2017/09/weav.pdf"
+  ]
+ },
+ "blind_ping_partial": {
+  "group": "blind",
+  "title": "일부만 답한 ping (20번 중 6번 무응답)",
+  "status": [
+   "problem",
+   "inconclusive"
+  ],
+  "expect": {
+   "stage": [
+    null
+   ],
+   "side": [
+    "unknown"
+   ],
+   "side_if_not_confirmed": [
+    "network"
+   ],
+   "max_confidence": "likely",
+   "dst": "198.51.100.20",
+   "dport": 0
+  },
+  "also": [],
+  "why": "30% 가 답이 없다. 문제가 없다고 하면 틀리다. 다만 ICMP 만 제한하는 장비도 있어 장애라고 확인할 수는 없다.",
+  "basis": "보통",
+  "do_not_claim": [
+   "문제없음",
+   "서버가 죽음"
+  ],
+  "cannot_tell": [
+   "망에서 잃었는지, 장비가 ICMP 를 제한했는지"
+  ],
+  "refs": [
+   "RFC 792",
+   "RFC 1812 4.3.2.8 (ICMP 속도 제한)"
+  ]
+ },
+ "blind_ping_one_lost": {
+  "group": "blind",
+  "title": "첫 ping 하나만 무응답 (100번 중 1번)",
+  "status": [
+   "no_problem_found",
+   "inconclusive"
+  ],
+  "expect": null,
+  "also": [],
+  "why": "첫 번째만 답이 없고 나머지 99번은 10ms 만에 답한다. ARP 로 주소를 알아내는 동안 첫 패킷을 잃는 일은 흔하다.",
+  "basis": "보통",
+  "do_not_claim": [
+   "접속 장애"
+  ],
+  "cannot_tell": [],
+  "refs": [
+   "RFC 1122 2.3.2.2"
+  ]
  }
 }
