@@ -228,7 +228,7 @@ class _Conn:
             back = self.client_ack[1].ts - at if self.client_ack else 0.0
             if not self.ack_rtt_c or min(self.ack_rtt_c) < back * 0.8:
                 lost += after
-                end = max(p.ts for _, p in self.synack if not self.client_ack or p.ts <= self.client_ack[1].ts)
+                end = max((p.ts for _, p in self.synack if not self.client_ack or p.ts <= self.client_ack[1].ts), default=at)
         return lost, len(self.syn) - 1 - lost, end - self.syn[0][1].ts
 
     @property
