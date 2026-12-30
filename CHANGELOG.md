@@ -8,6 +8,8 @@ v7.13.5 까지의 내용은 [GitHub Releases](https://github.com/choiceguidelab/
 
 ### 바뀜
 
+- 웹 서버 부품(fastapi, starlette, python-multipart)을 지원되는 버전으로 업데이트 (#28)
+
 ### 고침
 
 ### 보안
