@@ -15,7 +15,7 @@ from services.diagnosis.model import (
 )
 from services.diagnosis.wording import who
 from services.parser.flow_tail import STALL_S, FlowTail
-from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, server_time
+from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -88,6 +88,7 @@ class _Conn:
         self.acked = {"c": None, "s": None}      # 상대가 확인해 준 위치
         self.first_ack = {"c": None, "s": None}
         self.ack_rtt: list[float] = []
+        self.ack_rtt_c: list[float] = []         # 캡처 지점과 클라이언트 사이
         self.ttl_s: set[int] = set()
         self.zero: dict = {"c": None, "s": None}
         self.zero_done: list = []       # (방향, 시작 idx, 시작 ts, 끝 ts)
@@ -123,8 +124,8 @@ class _Conn:
                     self.acked[o] = p.ack
                     for seq_end, ts in list(starts[o].items()):
                         if not _gt(seq_end, p.ack):
-                            if seq_end == p.ack and d == "s":   # 서버 쪽 왕복만. 반대쪽은 캡처 지점과 클라이언트 사이 시간이다
-                                self.ack_rtt.append(p.ts - ts)
+                            if seq_end == p.ack:
+                                (self.ack_rtt if d == "s" else self.ack_rtt_c).append(p.ts - ts)
                             del starts[o][seq_end]
             if win_seen[d] and not has(p, "FIN"):
                 if p.window == 0 and self.zero[d] is None:
@@ -190,9 +191,54 @@ class _Conn:
     def rtt(self) -> float | None:
         """캡처 지점과 서버 사이의 왕복 시간."""
         # SYN 을 다시 보냈으면 어느 SYN 의 답인지 몰라 왕복 시간으로 쓰지 않는다
-        if len(self.syn) == 1 and self.synack and self.synack[0][1].ts >= self.syn[0][1].ts:
-            return self.synack[0][1].ts - self.syn[0][1].ts
+        # 다만 뒤에 잰 왕복과 맞는 SYN 이 있으면 그 SYN 의 답이다
+        k = self._answered_syn()
+        if k is not None:
+            return self.synack[0][1].ts - self.syn[k][1].ts
         return min(self.ack_rtt) if self.ack_rtt else None
+
+    @property
+    def sure_rtt(self) -> bool:
+        return self._answered_syn() is not None
+
+    def _answered_syn(self) -> int | None:
+        """첫 수락(SYN-ACK)이 몇 번째 SYN 의 답인지. 알 수 없으면 None."""
+        if not self.synack:
+            return None
+        at = self.synack[0][1].ts
+        waits = [at - p.ts for _, p in self.syn if p.ts <= at]
+        if len(waits) <= 1:
+            return 0 if waits else None
+        if not self.ack_rtt:
+            return 0 if len(self.synack) >= len(self.syn) else None         # 서버가 SYN 마다 답했다
+        rtt = min(self.ack_rtt)
+        k = min(range(len(waits)), key=lambda n: abs(waits[n] - rtt))
+        return k if abs(waits[k] - rtt) <= max(0.2 * rtt, 0.05) else None
+
+    def syn_story(self) -> tuple[int, int, float]:
+        """다시 보낸 SYN 을 (답을 받지 못한 수, 왕복이 길어 일찍 다시 보낸 수, 연결되기까지 걸린 시간) 으로 나눈다."""
+        if len(self.syn) < 2 or not self.synack:
+            return 0, 0, 0.0
+        at = self.synack[0][1].ts
+        before = sum(1 for _, p in self.syn if p.ts <= at)
+        after = len(self.syn) - before
+        k = self._answered_syn()
+        lost = before - 1 if k is None else k
+        end = at
+        if after:
+            # 수락이 지나간 뒤의 SYN: 수락이 돌아가는 길이 길면 정상이고, 아니면 수락이 사라진 것이다
+            back = self.client_ack[1].ts - at if self.client_ack else 0.0
+            if not self.ack_rtt_c or min(self.ack_rtt_c) < back * 0.8:
+                lost += after
+                end = max(p.ts for _, p in self.synack if not self.client_ack or p.ts <= self.client_ack[1].ts)
+        return lost, len(self.syn) - 1 - lost, end - self.syn[0][1].ts
+
+    @property
+    def path_rtt(self) -> float:
+        """양 끝 사이의 왕복: 캡처 지점에서 서버까지와 클라이언트까지를 더한 값."""
+        k = self._answered_syn()
+        ahead = self.synack[0][1].ts - self.syn[k][1].ts if k is not None else min(self.ack_rtt, default=0.0)
+        return ahead + (self.client_ack[1].ts - self.synack[0][1].ts if self.client_ack else 0.0)
 
     def acked_at(self, request, before: int) -> float | None:
         """요청부터 서버가 받았다고 따로 확인한 때까지. 확인이 답(순번 before)에 실려 왔으면 None."""
@@ -330,11 +376,12 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
     # ── 2. 손실 집계 (engine 이 같은 구간끼리 합쳐 판단) ───────────────────
     res.data_packets += c.data_count
     res.retransmits += c.loss
-    if len(c.syn) > 1 and c.synack:
-        res.retransmits += [i for i, _ in c.syn[1:]]
-        res.data_packets += len(c.syn) - 1
-        res.syn_resent += len(c.syn) - 1
-        res.connect_delay = max(res.connect_delay, c.synack[0][1].ts - c.syn[0][1].ts)
+    lost, early, took = c.syn_story()
+    if lost:
+        res.retransmits += [i for i, _ in c.syn[1:lost + 1]]
+        res.data_packets += lost
+        res.syn_resent += lost
+        res.connect_delay = max(res.connect_delay, took)
 
     rtt = c.rtt()
     if started and len(c.syn) == 1 and c.synack and rtt is not None and rtt >= HIGH_RTT_S:
@@ -342,13 +389,19 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
             why=[say("why.high_latency", ms=rtt * 1000)],
             evidence=[(c.syn[0][0], say("ev.syn")), (c.synack[0][0], say("ev.synack"))], seconds=rtt)
 
-    if len(c.syn) > 1 and c.synack:
-        took = c.synack[0][1].ts - c.syn[0][1].ts
+    elif early and c.path_rtt >= HIGH_RTT_S:
+        add("high_latency", None, "likely", "network",
+            why=[say("why.path_rtt", ms=c.path_rtt * 1000),
+                 say("why.syn_early", n=early)],
+            evidence=[(c.syn[0][0], say("ev.syn"))] + [(i, say("ev.syn_early")) for i, _ in c.syn[1:4]]
+            + [(c.synack[0][0], say("ev.synack"))], seconds=c.path_rtt)
+
+    if lost:
         if took >= SLOW_CONNECT_S:
             add("slow_connect", "tcp", "likely",
-                why=[say("why.slow_connect", n=len(c.syn) - 1, seconds=took)],
+                why=[say("why.slow_connect", n=lost, seconds=took)],
                 evidence=[(c.syn[0][0], say("ev.syn_first"))] + [(i, say("ev.syn_again")) for i, _ in c.syn[1:4]]
-                + [(c.synack[0][0], say("ev.synack"))], seconds=took, lost=len(c.syn) - 1)
+                + [(c.synack[0][0], say("ev.synack"))], seconds=took, lost=lost)
 
     tls = _TlsView(c)
     end_ts, closer = c.close()
@@ -593,7 +646,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
             if wait >= SLOW_RESPONSE_S and is_request(pending[1]) and pending[1].seq not in c.rtx["c"] \
                     and p.seq not in c.rtx["s"]:
                 got = c.acked_at(pending[1], i)
-                known = rtt if len(c.syn) == 1 and c.synack or rtt is None or rtt < wait * 0.8 else None
+                known = rtt if c.sure_rtt or rtt is None or rtt < wait * 0.8 else None
                 served = server_time(wait, got, known)
                 if served is not None:
                     waits.add(served, wait, pending[1].ts, known, request, payload(p), payload_len(p), (pending[0], i))
@@ -658,8 +711,8 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 why=[say("why.no_reply", seconds=wait),
                      say("why.request_acked" if acked else "why.request_not_acked")]
                 + ([say("why.client_gave_up")] if closer == "c" else [])
-                + ([say("held.maybe")] if holding else []),
-                evidence=ask, seconds=wait)
+                + ([MAYBE_HELD] if holding else []),
+                evidence=ask, seconds=wait, waits=waits, path=http_path(request))
         else:
             stages["response"] = "unknown"
         return
@@ -683,6 +736,7 @@ def _pos(c: _Conn, idx: int) -> int:
 _ABORTED = say("why.aborted")
 
 
+MAYBE_HELD = say("held.maybe")
 HINT = say("why.hint")
 
 
@@ -698,7 +752,8 @@ def slow_reply(waits: Waits, port: int):
         why.append(say("why.served_from_ack"))
     else:
         why.append(say("why.served_rtt", ms=rtt * 1000))
-    info = {"seconds": served, "rtt": rtt, "held": bool(held), "db": db, "hint": hint}
+    path = next((p for p, a in waits.asked.items() if a.worst is item), None)
+    info = {"seconds": served, "rtt": rtt, "held": bool(held), "db": db, "hint": hint, "waits": waits, "path": path}
     if held:
         return "inconclusive", "unknown", why + [say(held[0], **held[1])], (i, j, asked), info
     if db:
@@ -826,7 +881,8 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
         add("no_reply", "response", "inconclusive" if holding else "likely", "unknown" if holding else "server",
             [say("why.no_reply_all_sent", seconds=waited[0]), say("why.data_acked")]
             + ([say("why.client_gave_up")] if me.fin else [])
-            + ([say("held.maybe")] if holding else []), waited[1], seconds=waited[0])
+            + ([MAYBE_HELD] if holding else []), waited[1],
+            seconds=waited[0], waits=s.waits, path=http_path(s.request))
         return True
 
     if t.last_data is None:

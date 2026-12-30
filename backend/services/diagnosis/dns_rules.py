@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from services.diagnosis.messages import say
-from services.diagnosis.model import DUP_WINDOW_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, payload
+from services.diagnosis.model import DUP_WINDOW_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, is_lossy, payload
 from services.diagnosis.wording import captured
 from services.payload_extractor.dns_extractor import DNSExtractor
 
@@ -30,6 +30,7 @@ class _Query:
     qtype: str
     sent: list = field(default_factory=list)     # [(idx, ts)]
     reply: tuple | None = None                   # (idx, ts, rcode, ips)
+    until: float = 0.0                           # 이 질의의 답을 볼 수 있었던 끝 시각
     replies: int = 0                             # 중복 캡처를 뺀 답의 수
 
 
@@ -40,7 +41,10 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
         if 53 not in (s.src_port, s.dst_port) or s.protocol not in ("UDP", "TCP"):
             continue
         by_id: dict[tuple, _Query] = {}
-        for idx, p in enumerate(packet_map.get(s.session_id, [])):
+        pkts = packet_map.get(s.session_id, [])
+        # 앞부분만 저장된 세션이면 그 뒤에 온 답은 볼 수 없다
+        until = pkts[-1].ts if pkts and s.packet_count > len(pkts) else capture_end
+        for idx, p in enumerate(pkts):
             data = payload(p)
             if s.protocol == "TCP":
                 data = data[2:]                  # TCP DNS 는 앞에 길이 2바이트
@@ -57,7 +61,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                 if q is None:
                     a, b = (s.src_ip, s.src_port), (s.dst_ip, s.dst_port)
                     c, v = (a, b) if fwd else (b, a)
-                    q = by_id[key] = _Query(s.session_id, Target(*c, *v, s.protocol), key[1], res.query_type or "")
+                    q = by_id[key] = _Query(s.session_id, Target(*c, *v, s.protocol), key[1], res.query_type or "", until=until)
                     queries.append(q)
                 q.sent.append((idx, p.ts))
             elif key in by_id:
@@ -101,7 +105,10 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
 
             if not answered:
                 retries = sum(1 for a, b in zip(asks, asks[1:]) if b[0] - a[0] > _RESEND_S)
-                waited = capture_end - asks[-1][0]
+                until = asks[-1][1].until
+                waited = until - asks[-1][0]
+                if until < capture_end and waited < WAIT_S:
+                    retries = 0
                 # 같은 패킷 목록 안의 번호만 증거로 연결할 수 있다
                 ev = [(idx, say("ev.dns_no_answer")) for _, q, idx in asks if q.session_id == rep.session_id][:4]
                 if retries:
@@ -120,6 +127,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                 info = {}
                 if got is not None and SLOW_RESPONSE_S <= got - asks[0][0] <= _SAME_LOOKUP_S * 2:
                     info["seconds"] = got - asks[0][0]      # 다른 질의로 이름을 얻기까지 늦어진 시간
+                    info["lost_at"] = (client, server)
                 add("dns_no_response", conf, "unknown", [why], ev, server_dead=not server_answers[server], **info,
                     edge=not retries and waited < WAIT_S)
                 continue
@@ -149,8 +157,30 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float):
                            say("why.dns_lost_quick", ms=last_wait * 1000)]
                     ev = [(i, say("ev.dns_no_answer" if t < ts - last_wait - _RESEND_S / 2 else "ev.dns_again"))
                           for i, t in rep.sent][:4] + ev[1:]
-                add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0)
-    return observations, resolved, judged, unjudged - judged
+                add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0,
+                    **({"lost_at": (client, server)} if lost else {}))
+    return _weigh_loss(observations, queries), resolved, judged, unjudged - judged
+
+
+def _weigh_loss(observations: list[Obs], queries: list[_Query]) -> list[Obs]:
+    """질의가 어쩌다 한두 개 사라진 것은 SYN 과 같은 기준으로 본다: 3초 넘게 늦었거나, 비율이 손실 기준을 넘을 때만 말한다."""
+    total: dict[tuple, int] = defaultdict(int)
+    lost: dict[tuple, int] = defaultdict(int)
+    for q in queries:
+        times = [t for _, t in q.sent]
+        asked = 1 + sum(b - a > DUP_WINDOW_S for a, b in zip(times, times[1:]))
+        key = (q.target.client, q.target.server)
+        total[key] += asked
+        lost[key] += asked - (1 if q.reply else 0)
+    out = []
+    for o in observations:
+        key = o.info.get("lost_at")
+        if key:
+            if o.info["seconds"] < SLOW_CONNECT_S and not is_lossy(lost[key], total[key]):
+                continue
+            o.why.append(say("why.dns_loss_rate", server=key[1], total=total[key], n=lost[key], rate=lost[key] / total[key]))
+        out.append(o)
+    return out
 
 
 def _delay(q: _Query, mine: list[_Query]) -> tuple[_Query, float, tuple[int, float] | None]:

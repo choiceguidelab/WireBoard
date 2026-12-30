@@ -141,7 +141,7 @@ def _check_messages(value):
             texts, msgs = (v, msgs) if isinstance(v, list) else ([v], [msgs])
             assert [render("ko", m["key"], m["params"]) for m in msgs] == texts
             for m in msgs:
-                english = render("en", m["key"], m["params"]).replace("<도메인>", "")
+                english = render("en", m["key"], m["params"])
                 assert english and not any("가" <= ch <= "힣" for ch in english), english
         elif not k.endswith("_msg") and k != "limits":
             assert k not in ("title", "why", "cannot_tell", "note", "notices"), f"문구 키가 없는 문장: {k}"

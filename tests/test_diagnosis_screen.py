@@ -31,7 +31,7 @@ class TestCatalog:
         assert list(KO) == list(EN)
         for key in KO:
             assert set(re.findall(r"\{(\w+)", KO[key])) == set(re.findall(r"\{(\w+)", EN[key])), key
-            assert not re.search("[가-힣]", EN[key].replace("<도메인>", "")), key
+            assert not re.search("[가-힣]", EN[key]), key
 
     def test_code_and_catalog_agree(self):
         """코드가 쓰는 키는 모두 있고, 아무도 쓰지 않는 문구는 없다."""

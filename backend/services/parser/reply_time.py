@@ -11,6 +11,7 @@ _DELAYED_ACK_S = 0.5    # 요청을 받고도 확인을 미룰 수 있는 가장
 _AGAIN_S = 0.25         # 답을 받고 이 안에 다시 물으면 '바로 이어서'
 _SOON_S = 1.0           # 기다릴 시간을 적은 요청은 이 안에 다시 물으면 되풀이로 본다
 _SMALL_REPLY = 2048     # 기다리게 한 답은 새 소식 한두 개라 작다. 화면이나 보고서는 이보다 크다
+_MAX_PATHS = 8          # 한 연결에서 근거를 모을 주소의 수
 _NAMED_S = 10.0         # 이름만 기다리는 통신 같은 요청은 이만큼 기다렸거나 되풀이해야 친다
 LONG_S = 20.0           # 내용이 안 보이는 통신에서, 사람이 기다리는 요청이라고 보기 어려운 길이
 _TIMERS = (20, 25, 30, 40, 45, 50, 55, 60, 90, 100, 110, 120, 180, 240, 300)
@@ -68,8 +69,40 @@ def _limit_reached(line: bytes, served: float) -> bool:
     return any(x >= SLOW_S and x - 0.5 <= served <= x * 1.1 + 1 for x in limits)
 
 
-def _is_page(reply: bytes, size: int) -> bool:
-    return size >= _SMALL_REPLY or b"text/html" in reply.lower()
+def _is_error(reply: bytes) -> bool:
+    return reply.startswith(b"HTTP/1.") and reply[9:10] == b"5"
+
+
+def _is_html(reply: bytes) -> bool:
+    return b"text/html" in reply.lower()
+
+
+class Asked:
+    """기다리는 통신일 수 있는 주소 하나. 늦은 답 하나만으로는 느린 보고서와 구분되지 않아 근거를 모은다."""
+
+    __slots__ = ("worst", "small", "end", "repeated", "reached")
+
+    def __init__(self):
+        self.worst = None               # 가장 늦은 답
+        self.small = True               # 그 답이 작은가
+        self.end = None                 # 마지막 답의 시각
+        self.repeated = False           # 이런 요청을 되풀이했다
+        self.reached = False            # 정한 시간을 다 채운 작은 답이 온 적이 있다
+
+    def add(self, kind: str, item: tuple) -> None:
+        if kind == "reached":
+            self.reached = True
+        elif kind != "big" and self.end is not None:
+            # timeout= 이 붙은 보고서를 사람이 다시 여는 일은 흔하다. 바로 다시 물었을 때만 되풀이로 친다
+            self.repeated |= kind == "named" or -0.01 <= item[2] - self.end <= _SOON_S + (item[3] or 0.0)
+        if kind != "big":
+            self.end = item[2] + item[1]
+        if self.worst is None or item[0] > self.worst[0]:
+            self.worst, self.small = item, kind != "big"
+
+    @property
+    def proven(self) -> bool:
+        return self.repeated or self.reached
 
 
 class Waits:
@@ -78,8 +111,7 @@ class Waits:
     답의 크기는 다음 요청이 와야 알 수 있어, 마지막 답은 _cur 에 두었다가 _settle() 에서 센다.
     """
 
-    __slots__ = ("n", "again", "low", "high", "worst", "held", "named", "named_end", "repeated", "small", "path", "same_path",
-                 "last_reply", "_cur")
+    __slots__ = ("n", "again", "low", "high", "worst", "held", "asked", "small", "path", "same_path", "last_reply", "_cur")
 
     def __init__(self):
         self.n = self.again = 0         # 늦은 답의 수 / 그중 앞의 늦은 답을 받자마자 다시 물은 수
@@ -87,8 +119,7 @@ class Waits:
         # 가장 늦은 답: ((서버 시간, 전체 시간, 요청 시각, 왕복, 요청 순번, 답 순번), 답이 작은가, 내용이 안 보이는가, 이름이 비슷한가)
         self.worst = None
         self.held = None                # 내용이 '기다리는 통신'이라고 말한 것 중 가장 늦은 답
-        self.named = self.named_end = None      # 이름만 기다리는 통신 같은 것 중 가장 늦은 답 / 마지막 답의 시각
-        self.repeated = False                   # 그런 요청을 되풀이했다
+        self.asked: dict[bytes, Asked] = {}     # 주소별로 모으는 근거
         self.small = self.same_path = True
         self.path = None
         self.last_reply = None
@@ -110,22 +141,34 @@ class Waits:
 
     @staticmethod
     def kind(served: float, request: bytes, reply: bytes, size: int) -> str:
-        """held: 기다리는 통신이라고 볼 근거가 있음, named: 이름만 비슷함, limited: 기다릴 시간만 적혀 있음,
-        hinted: 이름은 비슷하나 답이 화면이나 보고서임, plain: 흔적 없음."""
-        if asks_to_wait(request) and not (request.startswith(METHODS) and _is_page(reply, size)) \
-                or b"text/event-stream" in reply.lower() or b"text/event-stream" in request.lower():
+        """늦은 답 하나의 모양.
+
+        held: 그것만으로 기다리는 통신이라고 볼 근거가 있음. plain: 흔적 없음.
+        reached: 요청에 적힌 시간을 다 채운 작은 답. named: 이름만 비슷함. limited: 기다릴 시간만 적혀 있음.
+        big: 이름이나 시간이 있지만 답이 큼. hinted: 이름은 비슷하나 답이 화면이거나 오류임.
+        """
+        head = reply.lower()
+        http = request.startswith(METHODS)
+        if b"text/event-stream" in head or b"text/event-stream" in request.lower():
             return "held"
-        if not request.startswith(METHODS):
+        if asks_to_wait(request) and not (http and (size >= _SMALL_REPLY or _is_html(reply))):
+            return "held"
+        if not http:
             return "plain"
         line = request.split(b"\r\n", 1)[0]
-        hint = bool(_NAMED.search(line) or _LIMIT.search(line))
-        if _is_page(reply, size):
-            return "hinted" if hint else "plain"
-        if _limit_reached(line, served) or request.startswith(b"GET ") and reply.startswith(b"HTTP/1.") and reply[9:12] == b"204":
-            return "held"           # 정한 시간을 다 기다렸거나, 기다린 끝에 줄 것이 없었다
-        if _NAMED.search(line):
-            return "held" if served >= _NAMED_S else "named"
-        return "limited" if hint else "plain"
+        named, limited = _NAMED.search(line), _LIMIT.search(line)
+        if not named and not limited:
+            empty = request.startswith(b"GET ") and reply.startswith(b"HTTP/1.") and reply[9:12] == b"204"
+            return "held" if empty else "plain"         # 기다린 끝에 줄 것이 없었다
+        if _is_html(reply) or _is_error(reply):
+            return "hinted"
+        if size >= _SMALL_REPLY:
+            return "big"
+        if limited and (_limit_reached(line, served) or any(abs(served - x) <= 0.1 for x in _TIMERS)):
+            return "reached"
+        if named:
+            return "held" if served >= _NAMED_S or reply[9:12] == b"204" else "named"
+        return "limited"
 
     def _settle(self) -> None:
         if self._cur is None:
@@ -137,28 +180,36 @@ class Waits:
             if self.held is None or served > self.held[0]:
                 self.held = item
             return
-        if kind in ("named", "limited"):
-            # timeout= 이 붙은 보고서를 사람이 다시 여는 일은 흔하다. 바로 다시 물었을 때만 되풀이로 친다
-            self.repeated |= self.named_end is not None and (
-                kind == "named" or item[2] - self.named_end <= _SOON_S + (item[3] or 0.0))
-            self.named_end = item[2] + item[1]
-            if self.named is None or served > self.named[0]:
-                self.named = item
+        path = http_path(request)
+        if kind in ("reached", "named", "limited", "big"):
+            if path not in self.asked and len(self.asked) >= _MAX_PATHS:
+                self._forget()
+            self.asked.setdefault(path, Asked()).add(kind, item)
             return
         asked, delay, rtt = item[2], item[1], item[3]
-        path = http_path(request)
         if self.n:
             # 음수면 답을 기다리지 않고 나란히 물은 것이다
             self.again += -0.01 <= asked - self.last_reply <= _AGAIN_S + (rtt or 0.0)
             self.same_path &= path == self.path
         self.n += 1
         self.path, self.last_reply = path, asked + delay
-        small = not _is_page(reply, size)
+        small = size < _SMALL_REPLY and not _is_html(reply) and not _is_error(reply)
         self.small &= small
         self.low = served if self.n == 1 else min(self.low, served)
         self.high = max(self.high, served)
-        if self.worst is None or served > self.worst[0][0]:
-            self.worst = (item, small, not path, kind == "hinted")
+        self._worst(item, small, not path, kind == "hinted")
+
+    def _worst(self, item: tuple, small: bool, opaque: bool, hint: bool) -> None:
+        if self.worst is None or item[0] > self.worst[0][0]:
+            self.worst = (item, small, opaque, hint)
+
+    def _forget(self) -> None:
+        """주소가 너무 많으면 가장 오래된 것부터 결론만 남긴다."""
+        a = self.asked.pop(next(iter(self.asked)))
+        if not a.proven:
+            self._worst(a.worst, a.small, False, True)
+        elif self.held is None or a.worst[0] > self.held[0]:
+            self.held = a.worst
 
     def judge(self, db: bool = False) -> tuple[tuple | None, tuple[str, dict] | None, bool]:
         """(말할 답, 일부러 늦춘 것일 수 있는 이유, 이름만 비슷했는가). 이유는 (문구 키, 값)이고, None 이면 느린 서버로 볼 만하다.
@@ -167,11 +218,12 @@ class Waits:
         """
         self._settle()
         worst = self.worst
-        if self.named and not self.repeated and (worst is None or self.named[0] > worst[0][0]):
-            worst = (self.named, True, False, True)
+        for a in self.asked.values():
+            if not a.proven and (worst is None or a.worst[0] > worst[0][0]):
+                worst = (a.worst, a.small, False, True)
         if worst is None:
-            waited = max((x for x in (self.held, self.named) if x), key=lambda x: x[0], default=None)
-            return waited, HELD_SHAPE, False
+            waited = [a.worst for a in self.asked.values()] + ([self.held] if self.held else [])
+            return max(waited, key=lambda x: x[0], default=None), HELD_SHAPE, False
         item, small, opaque, hint = worst
         if self.n >= 3 and self.small and self.high >= 10 and self.high - self.low <= self.high * 0.02:
             return item, ("held.equal", {"n": self.n, "seconds": self.high}), hint
@@ -187,4 +239,27 @@ class Waits:
     def is_holding(self, db: bool = False) -> bool:
         """이 통신이 답을 일부러 늦추는 것으로 보인 적이 있는가."""
         item, held, _ = self.judge(db)
-        return self.held is not None or self.repeated or item is not None and bool(held)
+        return self.held is not None or any(a.proven for a in self.asked.values()) or item is not None and bool(held)
+
+
+def proven_paths(seen: list[tuple]) -> set[tuple]:
+    """연결을 새로 맺어 가며 기다리는 통신도 있어, 여러 연결에서 모은 근거를 합친다.
+
+    seen: (누가, 어디로, Waits). 정한 시간을 채운 답은 누가 받았든 그 주소의 성질이고, 되풀이는 같은 쪽의 것만 친다.
+    """
+    groups: dict[tuple, list[Asked]] = {}
+    for who, where, waits in seen:
+        for path, a in waits.asked.items():
+            groups.setdefault((where, path), []).append((who, a))
+    out = set()
+    for key, items in groups.items():
+        if any(a.proven for _, a in items):
+            out.add(key)
+            continue
+        ends: dict = {}
+        for who, a in sorted(items, key=lambda x: x[1].worst[2]):
+            asked, delay, rtt = a.worst[2], a.worst[1], a.worst[3]
+            if a.small and who in ends and -0.01 <= asked - ends[who] <= _SOON_S + 2 * (rtt or 0.0):
+                out.add(key)
+            ends[who] = asked + delay
+    return out

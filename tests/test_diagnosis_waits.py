@@ -183,6 +183,76 @@ def test_limit_reached_is_a_held_reply(run, path):  # noqa: F811
     assert only(run(talk(.02, [20.3], http(path))[0]))["confidence"] == "inconclusive"
 
 
+NEWS = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n[1]"
+BIG_NEWS = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 1300\r\n\r\n" + b"n" * 1300
+
+
+@pytest.mark.parametrize("before", [0, 60])
+class TestMixedLongPoll:
+    """정한 시간을 다 채운 답과 소식이 와서 일찍 온 답이 섞인, 가장 흔한 롱 폴링."""
+
+    def undecided(self, out):
+        assert out["status"] == "inconclusive", [f["title"] for f in out["findings"]]
+
+    @pytest.mark.parametrize("path", [b"/feed?timeout=30", b"/v1/kv/a?index=7&wait=30s", b"/sync?since=9&timeout=30000", b"/api/poll?timeout=30"])
+    @pytest.mark.parametrize("waits", [[30, 12.4], [12.4, 30], [30.1, 3.2, 17.9, 30.1, 8.8], [1.4, 5, 30.05], [21, 30, 29.8], [6.6, 30.2, 2, 2, 25]])
+    @pytest.mark.parametrize("gap", [.01, 3])
+    def test_one_connection(self, run, before, path, waits, gap):  # noqa: F811
+        self.undecided(run(talk(.03, waits, http(path), NEWS, gap=gap, before=before)[0]))
+
+    @pytest.mark.parametrize("path", [b"/feed?timeout=30", b"/feed?wait=30s"])
+    @pytest.mark.parametrize("waits", [[30, 12.4], [12.4, 30, 4], [3.1, 12.4, 6.6]])
+    @pytest.mark.parametrize("close", [True, False])
+    def test_a_new_connection_each_time(self, run, before, path, waits, close):  # noqa: F811
+        """마지막 것이 기다리는 중에 캡처가 끝나도 같다."""
+        cap, t = Cap(), 0.0
+        for i, w in enumerate(waits):
+            c = Conn(cap, t, 50000 + i, 80, .03); t += .07
+            for _ in range(before if i == 0 or 30 in waits else 0):      # 앞을 채우면 바로 다시 묻는 모양이 아니다
+                c.c(t, GET); c.s(t + .04, OK200); t += .06
+            c.c(t, http(path)); t += .03 + w; c.s(t, NEWS); c.close(t + .001); t += .05
+        if not close:
+            c = Conn(cap, t, 50100, 80, .03); c.c(t + .1, http(path)); web = Conn(cap, t + 14, 50101, 80); web.close(t + 15)
+        self.undecided(run(cap))
+
+    def test_news_may_be_large(self, run, before):  # noqa: F811
+        """그 주소가 시간을 다 채우고 빈 답을 준 적이 있으면, 소식이 커도 기다리는 통신이다."""
+        cap = Cap(); c = Conn(cap, dp=80, rtt=.03); t = .1
+        for _ in range(before):
+            c.c(t, GET); c.s(t + .04, OK200); t += .1
+        for w, body in ((30, NEWS), (12.4, BIG_NEWS)):
+            c.c(t, http(b"/feed?timeout=30")); t += .03 + w; c.s(t, body); c.s(t + .001, b"n" * 1300); t += .02
+        c.close(t + 1)
+        self.undecided(run(cap))
+
+    @pytest.mark.parametrize("gap", [.01, 3])
+    @pytest.mark.parametrize("reply", [PAGE, BIG_NEWS + b"x" * 900])
+    def test_slow_reports_still_show(self, run, before, reply, gap):  # noqa: F811
+        f = only(run(talk(.03, [12.4, 28, 17], http(b"/report?timeout=60"), reply, gap=gap, before=before)[0]))
+        assert f["confidence"] == "likely"
+
+    def test_a_poll_does_not_excuse_another_page(self, run, before):  # noqa: F811
+        """같은 연결의 다른 주소까지 덮지 않는다."""
+        cap = Cap(); c = Conn(cap, dp=80, rtt=.03); t = .1
+        for _ in range(before):
+            c.c(t, GET); c.s(t + .04, OK200); t += .1
+        for path, w in ((b"/feed?timeout=30", 30), (b"/feed?timeout=30", 9), (b"/report?timeout=60", 14.6), (b"/feed?timeout=30", 30)):
+            c.c(t, http(path)); t += .03 + w; c.s(t, NEWS); t += .02
+        c.close(t + 1)
+        f = only(run(cap))
+        assert f["confidence"] == "likely" and "14.6초" in f["title"]
+
+    def test_gateway_timeout_is_not_a_poll(self, run, before):  # noqa: F811
+        """정한 시간 끝에 온 504 는 시간을 채운 답이 아니라 실패다."""
+        cap = Cap(); c = Conn(cap, dp=80, rtt=.03); t = .1
+        for _ in range(before):
+            c.c(t, GET); c.s(t + .04, OK200); t += .1
+        for w, body in ((30, b"HTTP/1.1 504 Gateway Timeout\r\n\r\n"), (12.4, NEWS)):
+            c.c(t, http(b"/report?timeout=30")); t += .03 + w; c.s(t, body); t += 5
+        c.close(t + 1)
+        assert {f["kind"]: f["confidence"] for f in run(cap)["findings"]} == {"http_error": "confirmed", "slow_response": "likely"}
+
+
 @pytest.mark.parametrize("path", [b"/pollution", b"/pollen?x=1", b"/polls/3", b"/x?a=timeout"])
 def test_similar_words(run, path):  # noqa: F811
     assert only(run(talk(.02, [12, 13.1], http(path), gap=2)[0]))["confidence"] == "likely"
@@ -305,6 +375,11 @@ class TestHarHeldReplies:
     def test_name_alone_is_not_enough(self, api_client, url, wait, extra):
         fs = slow(self.har(api_client, [(url, wait, extra)]))
         assert [f["confidence"] for f in fs] == ["likely"] and any("기다리는 통신" in w for w in fs[0]["why"])
+
+    @pytest.mark.parametrize("waits", [(30100, 12400), (12400, 30100, 4000)])
+    def test_mixed(self, api_client, waits):
+        fs = slow(self.har(api_client, [("https://a.example.com/feed?timeout=30", w, {}) for w in waits]))
+        assert fs and all(f["confidence"] == "inconclusive" for f in fs)
 
     def test_parallel_requests_are_not_a_loop(self, api_client):
         """같은 주소로 나란히 물은 것은 답을 받고 다시 물은 것이 아니다."""
