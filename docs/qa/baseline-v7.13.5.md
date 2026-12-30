@@ -99,9 +99,23 @@
 | `dns_servfail` | 예 | 2번, Investigate > Protocol |  |
 | `mixed_large` | 아니오 | 0번, 첫 화면 |  |
 
+## 올린 이슈
+
+| 이슈 | 내용 | 시나리오 |
+| --- | --- | --- |
+| #12 | 요약 제목이 장애 캡처를 "Normal traffic" 이라고 함 | `mixed_large` 등 15개 |
+| #13 | 정상 통신과 서버 장애를 공격으로 판정 | `normal_client_rst_close`, `normal_busy_web`, `extra_*` |
+| #14 | 패킷 손실과 zero window 를 놓침 | `loss_*`, `zero_window_client` |
+| #15 | TLS 실패와 DNS 오류를 놓침 | `tls_*`, `dns_*` |
+| #16 | 한쪽 방향 캡처와 미러링 중복을 장애로 단정 | `limit_client_side_only`, `limit_mirror_duplicates` |
+| #17 | 정상 PMTUD 를 경로 장애로 판정 | `normal_pmtud` |
+| #18 | 첫 화면의 Retransmits 숫자가 TCP 재전송이 아님 | `normal_busy_web`, `loss_*` |
+| #19 | HTTP 503 을 놓침 | `http_503` |
+| #20 | 전송 중 RST 를 정상으로 봄 | `rst_middlebox` |
+
 ## 읽을 때 주의할 점
 
-- 정답은 제품을 돌리기 전에 커밋했다(`a5973d9`). 그 뒤 정답은 바꾸지 않았다.
+- 정답은 제품을 돌리기 전에 커밋했다(`791c473`). 그 뒤 정답은 바꾸지 않았다.
 - **생성기는 한 번 고쳤다.** 처음에는 정상 연결의 간격이 정확히 똑같아서 비콘처럼 보였고, 그 상태의 결과는 맞음 16, 틀림 22 였다. 사람이 쓰는 통신답게 간격을 불규칙하게 바꾼 뒤 다시 쟀다.
 - `extra_*` 3개는 제품과 탐지기 코드를 본 뒤 추가했다. 그래서 합계에서 뺐다.
 - `normal_busy_web` 의 비콘 오탐은 우연히 한 번 걸린 것이 아니다. 같은 조건으로 도착 시각만 300번 바꾸면 233번 걸린다(탐지기만 따로 돌린 값).
