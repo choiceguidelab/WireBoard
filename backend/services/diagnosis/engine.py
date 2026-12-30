@@ -52,8 +52,9 @@ def diagnose(capture) -> dict:
     udp_silent = ping_ok = 0
 
     if capture.source_type == "har":
+        baselines = _har_baselines(sessions)
         for s in sessions:
-            flows[s.session_id] = r = _analyze_har(s)
+            flows[s.session_id] = r = _analyze_har(s, baselines)
             observations += r.observations
     else:
         ttls = _server_ttls(with_packets, packet_map)
@@ -272,25 +273,38 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
     return out, answered
 
 
-def _analyze_har(s) -> FlowResult:
+def _har_ms(s, name: str) -> float | None:
+    v = ((s.meta or {}).get("timings") or {}).get(name)
+    return float(v) if isinstance(v, (int, float)) and v >= 0 else None
+
+
+def _har_baselines(sessions) -> dict[str, list[tuple[float, str]]]:
+    """호스트별로 왕복 시간보다 짧을 수 없는 값들: 연결 시간과, 다른 요청의 첫 답까지 걸린 시간."""
+    out: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for s in sessions:
+        host = (s.meta or {}).get("hostname")
+        for name in ("connect", "wait"):
+            v = _har_ms(s, name)
+            if v and (s.meta or {}).get("status_code"):
+                out[host].append((v, s.session_id if name == "wait" else ""))
+    return {h: sorted(v)[:2] for h, v in out.items()}      # 자기 자신을 빼고도 하나가 남게 둘을 둔다
+
+
+def _analyze_har(s, baselines: dict) -> FlowResult:
     """HAR 은 브라우저가 적은 기록이라 패킷이 없다. HTTP 상태와 단계별 시간만 본다."""
     meta = s.meta or {}
-    t = Target(s.src_ip, 0, s.dst_ip, s.dst_port, "TCP")
+    # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 주소는 파서가 채운 자리 값이다
+    t = Target("", 0, "" if s.confidence == "low" else s.dst_ip, s.dst_port, "TCP")
     r = FlowResult(target=t, judged=True)
-    host = wording.clean(meta.get("hostname") or s.dst_ip)
+    host = wording.clean(meta.get("hostname") or t.server or "알 수 없는 서버")
     try:
         code = int(meta.get("status_code") or 0)
     except (TypeError, ValueError):
         code = 0
-    timings = meta.get("timings") or {}
-
-    def ms(name):
-        v = timings.get(name)
-        return float(v) if isinstance(v, (int, float)) and v >= 0 else None
 
     def add(kind, conf, side, why, ev, **info):
         r.observations.append(Obs(kind, t, s.session_id, conf, side, "response", [why], ev,
-                                  info={"host": host, **info}, ts=s.start_ts))
+                                  info={"har": True, "host": host, **info}, ts=s.start_ts))
 
     if code == 0:
         r.judged = False
@@ -302,11 +316,18 @@ def _analyze_har(s) -> FlowResult:
             [(0, "요청"), (1, f"HTTP {code} 응답")], code=str(code))
     else:
         r.connected = True
-        wait, connect = ms("wait"), ms("connect")
-        if wait is not None and connect and wait >= 1000 and wait > connect * 10:
-            add("slow_response", "likely", "server",
-                f"{host} 이(가) 요청을 받고 첫 답까지 {wait / 1000:.1f}초 걸렸습니다. 연결에는 {connect:.0f} ms 걸렸습니다.",
-                [(0, "요청"), (1, "첫 답")], seconds=wait / 1000)
+        wait = _har_ms(s, "wait")
+        if wait is not None and wait >= 1000:
+            # 연결을 다시 쓴 요청에는 연결 시간이 없다. 같은 서버의 다른 요청과 비교한다
+            base = next((v for v, sid in baselines.get(meta.get("hostname"), []) if sid != s.session_id), None)
+            text = f"{host} 이(가) 요청을 받고 첫 답까지 {wait / 1000:.1f}초 걸렸습니다."
+            ev = [(0, "요청"), (1, "첫 답")]
+            if base is None:
+                add("slow_response", "inconclusive", "unknown", text + " 비교할 다른 요청이나 연결 시간이 없습니다.",
+                    ev, seconds=wait / 1000)
+            elif wait > base * 10:
+                add("slow_response", "likely", "server",
+                    text + f" 같은 서버로 가장 빨리 오간 것은 {base:.0f} ms 라 네트워크 때문이 아닙니다.", ev, seconds=wait / 1000)
     return r
 
 
@@ -384,7 +405,7 @@ def _group_key(o: Obs) -> tuple:
     if o.kind == "one_way":
         return (o.kind,)
     extra = o.info.get("alert") or o.info.get("code") or (o.info.get("icmp") or {}).get("kind") or ""
-    return o.kind, t.server, t.dport, t.proto, extra, o.side, o.confidence == "inconclusive"
+    return o.kind, t.server, o.info.get("host"), t.dport, t.proto, extra, o.side, o.confidence == "inconclusive"
 
 
 def _group(observations: list[Obs], ok_targets: dict, resolved: set) -> list[dict]:

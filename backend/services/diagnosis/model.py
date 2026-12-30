@@ -13,6 +13,7 @@ SLOW_RESPONSE_S = 1.0
 HIGH_RTT_S = 0.5
 SLOW_CONNECT_S = 3.0        # SYN 을 두 번 다시 보내야 이만큼 걸린다
 ABORT_S = 1.0               # 데이터를 보내고 이 안에 온 서버의 RST 는 유휴 정리가 아니라 급히 끊은 것
+IDLE_S = 30.0               # 이만큼 쉰 뒤의 요청이 끊기면 세션이 정리됐을 가능성을 함께 말한다
 HALT_S = 10.0               # 전송 중간 모양으로 이만큼 조용하면 끝난 것인지 알 수 없다고 한다
 BIG_SEGMENT = 1000  # MTU 문제를 의심할 만한 페이로드 크기
 MAX_EVIDENCE = 6

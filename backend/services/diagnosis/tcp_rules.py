@@ -9,7 +9,7 @@
 from __future__ import annotations
 
 from services.diagnosis.model import (
-    ABORT_S, BIG_SEGMENT, HALT_S, HIGH_RTT_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
+    ABORT_S, BIG_SEGMENT, HALT_S, HIGH_RTT_S, IDLE_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.parser.flow_tail import STALL_S, FlowTail
@@ -617,14 +617,15 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
         http = payload(p).startswith(_HTTP_METHODS)
         first = not answered
         ask = [(i, "답을 받지 못한 요청")]
-        if c.rst and c.rst[2] == "s" and not fin_before_rst and (first or http or encrypted):
+        idle = p.ts - max([q.ts for k, q in c.items if k < i], default=p.ts)
+        conf = "likely" if first or http or encrypted else _reset_confidence(payload_len(p), idle, target.dport)
+        if c.rst and c.rst[2] == "s" and not fin_before_rst and conf:
             side, note, _ = _rst_side(c, server_ttls)
-            idle = p.ts - max([q.ts for k, q in c.items if k < i], default=p.ts)
             why = ["요청을 보낸 뒤 답 대신 강제 종료(RST)가 왔습니다.", note]
-            if idle >= 30:
-                why.append(f"그 요청 전 {idle:.0f}초 동안 통신이 없었습니다. 유휴 시간이 지나 세션이 정리됐을 수 있습니다.")
+            if idle >= IDLE_S:
+                why.append(_IDLE.format(idle))
                 side = "unknown" if side == "server" else side
-            add("reset_on_request", "response", "likely", side, why=why,
+            add("reset_on_request", "response", conf, side, why=why,
                 evidence=ask + _rst_evidence(c, "강제 종료"), idle=idle)
         elif closer == "s" and (first or http):
             add("closed_without_reply", "response", "likely" if http else "inconclusive", "server",
@@ -662,6 +663,23 @@ def _pos(c: _Conn, idx: int) -> int:
 
 _ABORTED = ("데이터를 보낸 직후 닫는 인사(FIN) 없이 바로 끊었습니다(RST). "
             "다 보낸 뒤 급히 닫은 것인지 보내다 끊긴 것인지는 알 수 없습니다.")
+
+
+_IDLE = "그 요청 전 {:.0f}초 동안 통신이 없었습니다. 유휴 시간이 지나 세션이 정리됐을 수 있습니다."
+
+
+def _reset_confidence(size: int, idle: float, port: int) -> str:
+    """HTTP·TLS 가 아닌 통신에서, 앞서 답을 받던 연결의 요청에 RST 가 왔을 때의 확실함. 빈 값 = 말하지 않음.
+
+    몇 바이트짜리는 종료 명령일 수 있고, 거기에 RST 로 답하는 서버도 흔하다.
+    """
+    if size < 20:
+        return "inconclusive" if idle >= IDLE_S else ""
+    if idle >= IDLE_S:
+        return "likely"
+    if port in _INTERACTIVE_PORTS:
+        return ""
+    return "likely" if size >= _TLS_SMALL else "inconclusive"
 
 
 def _cut_short(t: FlowTail, d: str) -> tuple[bool, str]:
@@ -772,6 +790,12 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
     unfinished, proof = _cut_short(t, d)
     if t.rst and not t.rst[3]:
         by = t.rst[0]
+        if by == server_dir and d == client_dir and t.idle >= IDLE_S:
+            side, note, _ = _rst_origin(t.rst[2], server_ttls, t.after_rst)
+            add("reset_on_request", "response", _reset_confidence(size, t.idle, target.dport),
+                "unknown" if side == "server" else side,
+                ["요청을 보낸 뒤 답 대신 강제 종료(RST)가 왔습니다.", note, _IDLE.format(t.idle)], t.rst[1], idle=t.idle)
+            return True
         uploading = d == client_dir and size >= _TLS_SMALL
         if by == server_dir and (unfinished or uploading or t.rst[1] - ts < ABORT_S and d == server_dir):
             side, note, _ = _rst_origin(t.rst[2], server_ttls, t.after_rst)

@@ -1,6 +1,6 @@
 """결론의 문장, 이 캡처로 알 수 없는 것, 다음에 할 일.
 
-도메인 이름은 캡처에서 온 믿을 수 없는 값이다. 화면에는 clean(), 복사할 명령에는 safe_host() 를 거친다.
+도메인 이름은 캡처에서 온 믿을 수 없는 값이다. 화면에는 clean() 을 거치고, 명령에는 넣지 않는다.
 """
 from __future__ import annotations
 
@@ -8,8 +8,6 @@ import ipaddress
 import re
 
 from services.diagnosis.model import Obs
-
-_HOST_RE = re.compile(r"^(?!-)[A-Za-z0-9_-]{1,63}(\.(?!-)[A-Za-z0-9_-]{1,63})*$")
 
 ICMP_TEXT = {
     "net_unreachable": "그 네트워크로 가는 길이 없음",
@@ -44,12 +42,6 @@ def clean(text) -> str:
     return "".join(ch if ch.isprintable() else "?" for ch in str(text))[:253]
 
 
-def safe_host(name) -> str:
-    """명령에 넣어도 되는 호스트 이름만 돌려준다. 아니면 빈 문자열."""
-    name = str(name or "").rstrip(".")
-    return name if len(name) <= 253 and _HOST_RE.match(name) else ""
-
-
 def _hp(ip: str, port: int) -> str:
     return f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
 
@@ -58,21 +50,50 @@ def _step(text: str, command: str = "") -> dict:
     return {"text": text, "command": command}
 
 
-def _sniffer(a: str, b: str, port: int = 0) -> dict:
-    flt = f"host {a} and host {b}" + (f" and port {port}" if port else "")
-    return _step("FortiGate 를 지난다면 들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 확인",
-                 f"diagnose sniffer packet any '{flt}' 4 100 l")
+NO_COMMAND = "주소나 포트를 확인할 수 없어 명령을 만들지 않았습니다."
+
+# 이름: (어디서 무엇을 하는지, 명령 틀). 바뀌는 자리는 주소(ip, other, host)와 포트뿐이다
+_COMMANDS = {
+    "sniffer": ("FortiGate CLI: 들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 확인. 100개를 잡으면 멈추고, 먼저 멈추려면 Ctrl+C",
+                "diagnose sniffer packet any 'host {ip} and host {other}{and_port}' 4 100 l"),
+    "connect": ("클라이언트의 Windows PowerShell: 같은 접속을 다시 확인",
+                "Test-NetConnection -ComputerName {ip} -Port {port}"),
+    "ping_big": ("Windows: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -f -l 1472 {ip}"),
+    "ping_big6": ("Windows: 큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기", "ping -6 -l 1452 {ip}"),
+    "openssl": ("Linux: TLS 협상을 직접 해 보기. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙이기",
+                "openssl s_client -connect {host}:{port}"),
+    "nslookup": ("Windows 또는 Linux: 같은 DNS 서버에 직접 물어보기. <도메인> 자리에 확인할 이름을 넣기", "nslookup <도메인> {ip}"),
+    "pathping": ("Windows: 느려지거나 손실이 시작되는 구간 찾기", "pathping -n {ip}"),
+    "listening": ("서버의 Linux 셸: 그 포트를 열고 있는 프로그램이 있는지 확인", "ss -ltn 'sport = :{port}'"),
+}
+_NEEDS_PORT = {"connect", "openssl", "listening"}
+_ADDRESS_RE = re.compile(r"[0-9a-f.:]{2,45}")
 
 
-def _connect(ip: str, port: int) -> dict:
-    return _step("클라이언트(Windows)에서 같은 접속을 다시 확인",
-                 f"Test-NetConnection -ComputerName {ip} -Port {port}")
+def _address(value) -> str | None:
+    """주소로 해석해 표준 표기로 다시 쓴 값. 주소가 아니거나 다른 글자가 남으면 None."""
+    try:
+        text = str(ipaddress.ip_address(value)) if isinstance(value, str) else ""
+    except ValueError:
+        return None
+    return text if _ADDRESS_RE.fullmatch(text) else None
 
 
-def _ping_size(ip: str) -> dict:
-    if ipaddress.ip_address(ip).version == 6:
-        return _step("큰 패킷이 지나가는지 확인(Windows). 실패하면 크기를 줄여 가며 통과하는 값을 찾기", f"ping -6 -l 1452 {ip}")
-    return _step("큰 패킷이 지나가는지 확인(Windows). 실패하면 크기를 줄여 가며 통과하는 값을 찾기", f"ping -f -l 1472 {ip}")
+def command(name: str, ip, other=None, port=0) -> dict:
+    """복사용 명령은 모두 여기서 만든다 (docs/security/SECURITY_REQUIREMENTS.md 의 C 항목).
+
+    정해진 틀에 확인한 주소와 포트만 넣는다. 하나라도 확인하지 못하면 명령을 만들지 않는다.
+    """
+    addr = _address(ip)
+    peer = _address(other) if name == "sniffer" else ""
+    port_ok = type(port) is int and (0 < port <= 65535 or (port == 0 and name not in _NEEDS_PORT))
+    if addr is None or peer is None or not port_ok:
+        return _step(NO_COMMAND)
+    if name == "ping_big" and ":" in addr:
+        name = "ping_big6"
+    text, template = _COMMANDS[name]
+    return _step(text, template.format(ip=addr, other=peer, port=port, and_port=f" and port {port}" if port else "",
+                                       host=f"[{addr}]" if ":" in addr else addr))
 
 
 def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
@@ -82,30 +103,30 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     path = f"{who} → {to}"
     unsure = o.confidence == "inconclusive"
     sender = "서버" if o.info.get("direction") == "s" else "클라이언트"
-    sni = safe_host(o.info.get("sni"))
     name = names[0] if names else ""
-    name_cmd = safe_host(o.info.get("name"))
     more = f" 외 {len(names) - 1}개" if len(names) > 1 else ""
     peer = t.client if o.info.get("direction") == "s" else t.server
 
-    capture_both = _sniffer(t.client, t.server, t.dport)
-    openssl = _step("같은 조건으로 TLS 협상을 직접 해 보기",
-                    f"openssl s_client -connect {to}" + (f" -servername {sni}" if sni else ""))
-    nslookup = _step("같은 DNS 서버에 직접 물어보기", f"nslookup {name_cmd} {t.server}" if name_cmd else "")
+    capture_both = command("sniffer", t.client, t.server, t.dport)
+    openssl = command("openssl", t.server, port=t.dport)
+    nslookup = command("nslookup", t.server)
     server_log = _step(f"서버 {t.server} 의 로그에서 {t.client} 의 요청 시각을 확인")
+    if o.info.get("har"):       # 브라우저 기록에는 실제 주소가 없다
+        path = f"브라우저 → {clean(o.info['host'])}"
+        server_log = _step(f"{clean(o.info['host'])} 서버의 로그에서 이 요청의 시각을 확인")
+        capture_both = _step("같은 상황에서 패킷 캡처(pcap)를 함께 뜨기")
 
     if k == "tcp_no_response":
         title = f"{path} 연결 요청에 대한 답이 캡처가 끝날 때까지 보이지 않습니다." if unsure else \
             f"{path} 접속 실패. 연결 요청에 응답이 없습니다."
-        return _t(title, [_WHERE_DROPPED], [_connect(t.server, t.dport), capture_both])
+        return _t(title, [_WHERE_DROPPED], [command("connect", t.server, port=t.dport), capture_both])
     if k == "tcp_refused":
         if o.side == "network":
             return _t(f"{path} 접속 실패. 중간 장비가 연결을 거부한 것으로 보입니다.",
                       ["어느 장비가 거부했는지", _WHO_RESET], [capture_both, _step("경로에 있는 방화벽의 차단 로그 확인")])
         return _t(f"{path} 접속 실패. 서버 쪽에서 연결을 거부했습니다.",
                   ["서비스가 꺼진 것인지, 서버나 앞단 방화벽의 정책이 거부한 것인지"],
-                  [_step(f"서버 {t.server} 에서 포트 {t.dport} 를 열고 있는 프로그램이 있는지 확인(Linux)",
-                         f"ss -ltn 'sport = :{t.dport}'"), capture_both])
+                  [command("listening", t.server, port=t.dport), capture_both])
     if k == "icmp_blocked":
         ev = o.info["icmp"]
         return _t(f"{path} 접속 실패. {ev['from']} 이(가) 전달할 수 없다고 알렸습니다({ICMP_TEXT[ev['kind']]}).",
@@ -118,11 +139,11 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     if k == "client_wide":
         return _t(f"{t.client} 에서 나가는 접속이 서버 {o.info['count']}곳에서 모두 응답이 없습니다.",
                   ["서버들의 문제일 가능성은 낮지만, 어느 구간에서 막혔는지는 이 캡처로 알 수 없습니다."],
-                  [_step(f"{t.client} 의 기본 게이트웨이, 정책, NAT 를 먼저 확인"), _sniffer(t.client, t.server)])
+                  [_step(f"{t.client} 의 기본 게이트웨이, 정책, NAT 를 먼저 확인"), command("sniffer", t.client, t.server)])
     if k == "many_ports":
         return _t(f"{t.client} 이(가) {t.server} 의 서로 다른 포트 {o.info['count']}개에 접속하려다 실패했습니다.",
                   ["포트 점검이나 스캔인지, 서버가 꺼져 여러 서비스가 함께 실패한 것인지"],
-                  [_step(f"{t.client} 이(가) 어떤 장비이고 점검 도구를 돌렸는지 확인"), _sniffer(t.client, t.server)])
+                  [_step(f"{t.client} 이(가) 어떤 장비이고 점검 도구를 돌렸는지 확인"), command("sniffer", t.client, t.server)])
     if k == "many_hosts":
         return _t(f"{t.client} 이(가) 서버 {o.info['count']}곳에 접속하려 했지만 응답이 없습니다.",
                   ["네트워크 점검이나 스캔인지, 실제 업무 접속이 실패한 것인지"],
@@ -138,7 +159,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
             f"DNS 서버 {t.server} 이(가) 일부 이름에만 답하지 않습니다 ({name}{more})."
         if unsure:
             title = f"DNS 질의 {name}{more} 에 대한 답이 보이지 않습니다."
-        return _t(title, [_WHERE_DROPPED], [nslookup, _sniffer(t.client, t.server, 53)])
+        return _t(title, [_WHERE_DROPPED], [nslookup, command("sniffer", t.client, t.server, 53)])
     if k in ("dns_servfail", "dns_refused"):
         code = "SERVFAIL" if k == "dns_servfail" else "REFUSED"
         cause = "DNS 서버가 왜 실패했는지(상위 DNS 무응답, DNSSEC 오류 등)" if k == "dns_servfail" else \
@@ -148,7 +169,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     if k == "dns_nxdomain":
         return _t(f"{name} 이름 해석 실패. DNS 서버 {t.server} 이(가) 없는 이름이라고 답했습니다.",
                   ["이름을 잘못 적은 것인지, DNS 에 등록이 빠진 것인지"],
-                  [_step("이름 철자와 DNS 등록 여부 확인", nslookup["command"])])
+                  [_step("이름 철자와 DNS 등록 여부 확인"), nslookup])
     if k == "dns_slow":
         return _t(f"{name}{more} 이름 해석이 느립니다. DNS 서버 {t.server} 의 답까지 {o.info['seconds']:.1f}초 걸렸습니다.",
                   ["DNS 서버가 느린 것인지, 상위 DNS 나 경로가 느린 것인지"], [nslookup])
@@ -163,7 +184,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     if k == "ping_no_reply":
         return _t(f"{t.client} → {t.server} 핑에 답이 없거나 일부만 왔습니다.",
                   ["서버가 꺼졌는지, 핑만 막아 둔 것인지. 핑 무응답만으로 장애라고 할 수 없습니다."],
-                  [_sniffer(t.client, t.server)])
+                  [command("sniffer", t.client, t.server)])
 
     if k == "tls_alert":
         frm = "클라이언트" if o.info["alert_from"] == "c" else "서버"
@@ -203,13 +224,13 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
                   f"{path} 연결은 됐지만 {sender}가 보낸 큰 패킷이 전달되지 않습니다. MTU 문제일 수 있습니다.",
                   ["어느 구간에서 큰 패킷이 버려지는지", "크기 때문인지, 그때부터 모든 패킷이 막힌 것인지"]
                   if o.confidence != "confirmed" else ["ICMP 알림이 보내는 쪽까지 도착했는지"],
-                  [_ping_size(peer), _step("경로에 VPN·터널이 있으면 그 구간의 MTU 와 MSS 조정 설정 확인")])
+                  [command("ping_big", peer), _step("경로에 VPN·터널이 있으면 그 구간의 MTU 와 MSS 조정 설정 확인")])
     if k == "data_not_acked":
         return _t(f"{path} 연결은 됐지만 {sender}가 보낸 데이터가 확인되지 않은 채 멈췄습니다.",
                   [_WHERE_DROPPED, "받는 쪽이 갑자기 멈춘 것인지"], [capture_both])
     if k == "missing_data":
         return _t(f"{path} 연결은 됐지만 {sender}가 보낸 데이터 일부가 도착하지 않아 멈췄습니다.",
-                  ["어느 구간에서 빠졌는지", "큰 패킷만 빠지는 MTU 문제인지"], [_ping_size(peer), capture_both])
+                  ["어느 구간에서 빠졌는지", "큰 패킷만 빠지는 MTU 문제인지"], [command("ping_big", peer), capture_both])
 
     if k == "no_reply":
         tail = "요청을 받고도 서버가 답하지 않습니다." if o.side == "server" else "요청에 답이 없습니다."
@@ -221,15 +242,14 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
     if k == "closed_without_reply":
         return _t(f"{path} 서버가 요청에 답하지 않고 연결을 닫았습니다.", [_WHY_SERVER], [server_log])
     if k == "http_error":
-        host = f" ({clean(o.info['host'])})" if o.info.get("host") else ""
-        return _t(f"{path}{host} 서버가 HTTP {o.info['code']} 오류로 답했습니다.",
+        return _t(f"{path} 서버가 HTTP {o.info['code']} 오류로 답했습니다.",
                   ["답한 서버 자체의 오류인지, 그 뒤에 있는 다른 서버의 오류인지"], [server_log])
     if k == "slow_response":
-        host = f" ({clean(o.info['host'])})" if o.info.get("host") else ""
         if unsure:
             return _t(f"{path} 요청을 보내고 첫 답까지 {o.info['seconds']:.1f}초 걸렸습니다.",
-                      ["네트워크가 느린지 서버가 느린지. 연결 시작부터 캡처해야 비교할 수 있습니다."], [capture_both])
-        return _t(f"{path}{host} 서버의 첫 답이 {o.info['seconds']:.1f}초 걸렸습니다. 네트워크 왕복은 빠릅니다.",
+                      ["네트워크가 느린지 서버가 느린지. "
+                       + ("같은 서버로 간 다른 요청이 없어 비교하지 못했습니다." if o.info.get("har") else "연결 시작부터 캡처해야 비교할 수 있습니다.")], [capture_both])
+        return _t(f"{path} 서버의 첫 답이 {o.info['seconds']:.1f}초 걸렸습니다. 네트워크 왕복은 빠릅니다.",
                   [_WHY_SERVER, "일부러 늦게 답하는 통신(알림 대기 등)인지"], [server_log])
     if k == "zero_window":
         frm = "서버" if o.side == "server" else "클라이언트"
@@ -240,7 +260,7 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{path} 전송이 모두 {o.info['seconds']:.1f}초 멈췄습니다({o.info['count']}번). 사라진 패킷을 다시 보내기를 기다린 시간입니다.",
                   ["어느 구간에서 사라졌는지. 양 끝에서 동시에 캡처해야 알 수 있습니다."],
                   [_step("경로에 있는 인터페이스의 오류·드롭 카운터 확인"),
-                   _step("손실이 시작되는 구간 찾기(Windows)", f"pathping -n {t.server}")])
+                   command("pathping", t.server)])
     if k == "slow_connect":
         return _t(f"{path} 연결되기까지 {o.info['seconds']:.1f}초 걸렸습니다. 처음 보낸 연결 요청에는 답이 없었습니다.",
                   ["앞선 요청이 경로에서 사라졌는지, 서버가 바빠 받지 못했는지"],
@@ -258,11 +278,11 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{t.client} ↔ {t.server} 사이에서 패킷을 다시 보낸 비율이 {o.info['rate']:.1%} 입니다. 손실이 의심됩니다.",
                   ["어느 구간에서 빠졌는지. 양 끝에서 동시에 캡처해야 알 수 있습니다."],
                   [_step("경로에 있는 인터페이스의 오류·드롭 카운터 확인"),
-                   _step("손실이 시작되는 구간 찾기(Windows)", f"pathping -n {t.server}")])
+                   command("pathping", t.server)])
     if k == "high_latency":
         return _t(f"{path} 네트워크 왕복 시간이 {o.info['seconds'] * 1000:.0f} ms 로 깁니다.",
                   ["어느 구간이 느린지. 위성·해외 회선이면 정상일 수 있습니다.", "서버가 연결 수락을 늦게 한 것인지"],
-                  [_step("느려지는 구간 찾기(Windows)", f"pathping -n {t.server}")])
+                  [command("pathping", t.server)])
     if k == "reset_mid_transfer":
         by = "클라이언트" if o.info["by"] == "c" else "서버 쪽"
         doing = "보내던" if o.info.get("direction") == "c" else "받던"

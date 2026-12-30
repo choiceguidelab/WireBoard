@@ -66,7 +66,7 @@ class FlowTail:
     """add() 는 그 패킷이 다시 보낸 데이터면 True."""
 
     __slots__ = ("sides", "recent", "data", "resent", "stalls", "stall_total", "stall_max", "stall_at",
-                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened")
+                 "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle")
 
     def __init__(self, stored: list = ()):
         self.recent: deque = deque(maxlen=_MAX_RECENT)
@@ -90,6 +90,7 @@ class FlowTail:
         self.rst = None                     # (방향, 시각, TTL, 앞서 FIN 이 있었나)
         self.after_rst = False              # RST 를 보낸 쪽의 패킷이 또 옴
         self.last_data = None               # (방향, 크기, PSH, 시각)
+        self.idle = 0.0                     # 마지막 새 데이터 전에 양쪽이 모두 조용했던 시간
         self.http_error = None              # (코드, 시각)
 
     def finish(self) -> "FlowTail":
@@ -108,7 +109,7 @@ class FlowTail:
         me, peer = self.sides[d], self.sides[_OTHER[d]]
         if self.first_ts is None:
             self.first_ts = ts
-        self.last_ts = max(self.last_ts, ts)
+        quiet, self.last_ts = max(0.0, ts - self.last_ts), max(self.last_ts, ts)
 
         if "RST" in flags:
             if self.rst is None:
@@ -206,6 +207,7 @@ class FlowTail:
                 me.missing = True       # 이미 받은 것을 또 보냄 = 상대의 확인을 못 받고 있다
             return True
 
+        self.idle = quiet
         if top is not None and seq != top:
             me.holes.append((top, seq, ts, p.ip_id, me.dup_acks))
             me.asked = None

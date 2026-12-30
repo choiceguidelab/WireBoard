@@ -393,6 +393,48 @@ class TestAfterConnect:
         expect(f, "reset_on_request", "response", "unknown", "likely")
         assert any("유휴" in w for w in f["why"])
 
+    def db_pair(self, cap, idle, ask=60, end="reset", sp=50000, before=1):
+        """HTTP 도 TLS 도 아닌 통신: 답을 받고 쉰 뒤 다시 요청."""
+        c = Conn(cap, dp=1433, sp=sp)
+        t = .02
+        for _ in range(before):
+            c.c(t, b"Q" * 60); c.s(t + .02, b"R" * 200); t += .1
+        t += idle
+        c.c(t, b"Q" * ask, ack=False)
+        if end == "reset":
+            c.s(t + .012, flags=RST)
+        elif end == "reply":
+            c.s(t + .02, b"R" * 200); c.close(t + 1)
+        elif end == "bye":          # 끝내는 인사를 보내고 바로 닫음. 서버가 RST 로 답하는 것은 흔하다
+            c.c(t + .0001, flags=FIN | ACK); c.s(t + .012, flags=RST)
+        return t
+
+    @pytest.mark.parametrize("before", [1, 100])        # 저장 상한 안쪽과 바깥쪽
+    @pytest.mark.parametrize("idle", [31, 300, 4000])
+    def test_reset_after_idle_on_any_protocol(self, run, idle, before):
+        cap = Cap(); self.db_pair(cap, idle, before=before)
+        out = run(cap); f = only(out)
+        assert out["status"] == "problem"
+        expect(f, "reset_on_request", "response", "unknown", "likely")
+        assert any(f"{idle}초 동안" in w and "유휴" in w for w in f["why"])
+
+    @pytest.mark.parametrize("before", [1, 100])
+    @pytest.mark.parametrize("kind", ["reply", "bye"])
+    def test_idle_connection_that_ends_well(self, run, kind, before):
+        cap = Cap(); self.db_pair(cap, 300, end=kind, before=before)
+        assert run(cap)["status"] == "no_problem_found"
+
+    @pytest.mark.parametrize("before", [1, 100])
+    def test_short_farewell_after_idle_is_undecided(self, run, before):
+        """몇 바이트짜리 종료 명령에 RST 가 온 것일 수도 있어 장애라고 하지 않는다."""
+        cap = Cap(); self.db_pair(cap, 300, ask=5, before=before)
+        assert run(cap)["status"] == "inconclusive"
+
+    def test_reset_of_idle_connection_without_request(self, run):
+        """요청 없이 쉬던 연결을 서버가 RST 로 정리하는 것은 정상 동작이다."""
+        cap = Cap(); c = Conn(cap, dp=1433); c.c(.02, b"Q" * 60); c.s(.05, b"R" * 200); c.s(600, flags=RST)
+        assert run(cap)["status"] == "no_problem_found"
+
     def test_http_503(self, run):
         cap = Cap(); c = Conn(cap, dp=80); c.c(.02, GET); c.s(.05, b"HTTP/1.1 503 Service Unavailable\r\n\r\n")
         expect(only(run(cap)), "http_error", "response", "server", "confirmed")
@@ -544,7 +586,7 @@ class TestTls:
         f = only(run(cap))
         expect(f, "tls_alert", "tls", "client", "confirmed")   # 거절을 보낸 쪽. 고칠 쪽이라는 뜻은 아니다
         assert "certificate_expired" in f["title"]
-        assert "openssl s_client -connect 198.51.100.20:443 -servername www.example.com" in [s["command"] for s in f["next_steps"]]
+        assert "openssl s_client -connect 198.51.100.20:443" in [s["command"] for s in f["next_steps"]]
 
     def test_server_rejection_names_the_sender(self, run):
         cap = Cap(); c = Conn(cap); c.c(.02, client_hello()); c.s(.04, ALERT(40)); c.close(.05)
@@ -662,12 +704,42 @@ class TestDns:
             cap.icmp(i * 5 + .01, D, C, 3, 3, C, 40000 + i, D, 53, proto=17)
         expect(only(run(cap)), "udp_icmp", "dns", "server", "confirmed")
 
-    def test_untrusted_name_never_reaches_a_command(self, run):
-        cap = Cap(); self.ask(cap, "a;calc&\u202e|x.example.com".encode("ascii", "replace").decode(), n=3)
-        cap2 = Cap(); c = Conn(cap2); c.c(.02, client_hello(b"x$(id).example")); c.s(.04, ALERT(40)); c.close(.05)
-        for cp in (cap, cap2):
-            for s in only(run(cp))["next_steps"]:
-                assert not set(s["command"]) & set(";&|$`()\n")
+    @pytest.mark.parametrize("name", ["app.example.com", "a;calc&|x.example.com", "-x.example.com"])
+    def test_commands_hold_only_addresses_and_ports(self, run, name):
+        """명령에는 확인된 주소와 포트만. 이름이 필요한 자리는 사용자가 채운다."""
+        cap = Cap(); self.ask(cap, name, n=3)
+        cap2 = Cap(); c = Conn(cap2); c.c(.02, client_hello(name.encode())); c.s(.04, ALERT(40)); c.close(.05)
+        for cp, want in ((cap, f"nslookup <도메인> {D}"), (cap2, f"openssl s_client -connect {S}:443")):
+            commands = [s["command"] for s in only(run(cp))["next_steps"]]
+            assert want in commands
+            assert not any("example" in x or "calc" in x or "\n" in x for x in commands)
+
+
+class TestCommands:
+    @pytest.mark.parametrize("bad", ["fe80::1%eth0;calc", "192.0.2.1 & calc", "", "host", "192.0.2.1\n", None])
+    def test_no_command_from_a_bad_address(self, bad):
+        from services.diagnosis.wording import command
+        for name in ("sniffer", "connect", "ping_big", "openssl", "nslookup", "pathping"):
+            step = command(name, bad, "198.51.100.20", 443) if name == "sniffer" else command(name, bad, port=443)
+            assert step["command"] == "" and "명령을 만들지 않" in step["text"], name
+
+    @pytest.mark.parametrize("port", [-1, 65536, "443; calc", None, True])
+    def test_no_command_from_a_bad_port(self, port):
+        from services.diagnosis.wording import command
+        for name in ("connect", "openssl", "listening"):
+            assert command(name, "192.0.2.1", port=port)["command"] == "", name
+
+    def test_addresses_are_rewritten_in_standard_form(self):
+        from services.diagnosis.wording import command
+        assert command("connect", "2001:DB8:0:0::1", port=443)["command"] == \
+            "Test-NetConnection -ComputerName 2001:db8::1 -Port 443"
+        assert command("openssl", "2001:db8::1", port=443)["command"] == "openssl s_client -connect [2001:db8::1]:443"
+
+    def test_every_command_says_where_to_run(self):
+        from services.diagnosis.wording import command
+        for name in ("sniffer", "connect", "ping_big", "openssl", "nslookup", "pathping", "listening"):
+            step = command(name, "192.0.2.1", "192.0.2.2", 443) if name == "sniffer" else command(name, "192.0.2.1", port=443)
+            assert step["command"] and any(x in step["text"] for x in ("Windows", "Linux", "FortiGate CLI")), name
 
 
 # ── 모든 세션을 본다 ────────────────────────────────────────────────────────
@@ -807,6 +879,51 @@ class TestLimits:
             cap.tcp(t, C, 50000, S, 443, SYN, 1)
         out = run(cap)
         assert only(out)["kind"] == "tcp_no_response" and any("오류가 나" in x for x in out["capture_limits"])
+
+
+class TestHar:
+    def entry(self, i, wait, connect=-1, host="shop.example.com", status=200):
+        return {"startedDateTime": f"2026-01-01T00:00:{i:02d}Z", "time": wait, "timings": {"connect": connect, "wait": wait},
+                "request": {"method": "GET", "url": f"https://{host}/{i}", "headers": [{"name": "a", "value": "b"}]},
+                "response": {"status": status, "headers": [{"name": "a", "value": "b"}]}}
+
+    def har(self, run, *entries):
+        return run(json.dumps({"log": {"entries": list(entries)}}).encode(), "t.har")
+
+    @pytest.mark.parametrize("first", [12, -1])     # 연결 시간이 한 번 있거나 아예 없음
+    def test_slow_request_on_reused_connection(self, run, first):
+        e = [self.entry(i, 60 + i, first if i == 0 else -1) for i in range(10)] + [self.entry(20, 4200)]
+        f = only(self.har(run, *e))
+        expect(f, "slow_response", "response", "server", "likely")
+        assert "4.2초" in f["title"] and "shop.example.com" in f["title"]
+
+    def test_slow_with_nothing_to_compare(self, run):
+        """비교할 값이 하나도 없으면 네트워크와 서버를 가르지 않는다."""
+        f = only(self.har(run, self.entry(0, 4200)))
+        expect(f, "slow_response", "response", "unknown", "inconclusive")
+
+    def test_far_site_is_not_a_slow_server(self, run):
+        """모든 답이 비슷하게 늦으면 먼 서버일 뿐 이 요청만의 문제가 아니다."""
+        out = self.har(run, *[self.entry(i, 700 + i * 40) for i in range(9)])
+        assert not [f for f in out["findings"] if f["confidence"] != "inconclusive"]
+
+    def test_other_host_is_not_a_baseline(self, run):
+        out = self.har(run, self.entry(0, 20, 5, "fast.example.com"), self.entry(1, 3000, host="far.example.com"))
+        assert only(out)["confidence"] == "inconclusive"
+
+    def test_normal_har(self, run):
+        assert self.har(run, *[self.entry(i, 50 + i * 10, 12 if i == 0 else -1) for i in range(20)])["status"] == "no_problem_found"
+
+    def test_placeholder_addresses_are_not_shown(self, run):
+        out = self.har(run, *[self.entry(i, 50, 12) for i in range(3)], self.entry(4, 4000, 12), self.entry(5, 50, 12, status=503),
+                       self.entry(6, 0, status=0))
+        text = json.dumps([{k: f[k] for k in ("title", "why", "cannot_tell", "next_steps", "endpoints")} for f in out["findings"]])
+        assert len(out["findings"]) == 3 and "127.0.0.1" not in text and "198.18." not in text
+        assert not any(s["command"] for f in out["findings"] for s in f["next_steps"])
+
+    def test_real_address_in_url_is_kept(self, run):
+        f = only(self.har(run, self.entry(0, 20, 5, "198.51.100.20", 503)))
+        assert f["endpoints"]["dst"] == "198.51.100.20" and f["endpoints"]["src"] == "" and "127.0.0.1" not in f["title"]
 
 
 class TestApi:
