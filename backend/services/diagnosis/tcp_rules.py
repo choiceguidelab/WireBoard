@@ -9,10 +9,10 @@
 from __future__ import annotations
 
 from services.diagnosis.model import (
-    BIG_SEGMENT, HIGH_RTT_S, SLOW_RESPONSE_S, WAIT_S,
+    ABORT_S, BIG_SEGMENT, HALT_S, HIGH_RTT_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
-from services.parser.flow_tail import FlowTail
+from services.parser.flow_tail import STALL_S, FlowTail
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -71,7 +71,7 @@ class _Conn:
     def __init__(self, items, client_dir: str, capture_end: float):
         items, self.after_rst, ignored = _cut_at_server_rst(items, client_dir)
         self.items, self.capture_end = items, capture_end
-        counter = FlowTail([])
+        self.track = counter = FlowTail()
         self.client_dir = client_dir
         self.syn: list = []
         self.synack: list = []
@@ -161,6 +161,7 @@ class _Conn:
                     self.fin_s = self.fin_s or (i, p)
 
         self.data_count = counter.data
+        counter.finish()
         if self.after_rst:
             self.ttl_s.add(self.after_rst[1].ttl)
         self.last_ts = items[-1][1].ts
@@ -228,13 +229,16 @@ def _rst_evidence(c, note: str) -> list[tuple[int, str]]:
 
 
 def _rst_side(conn: _Conn, server_ttls: set[int]) -> tuple[str, str, bool]:
-    """서버 주소로 온 RST 를 서버가 보냈는지 TTL 로 가늠한다. (쪽, 설명, TTL 로 확인했는지)"""
-    ttl = conn.rst[1].ttl
-    known = {t for t in (conn.ttl_s or server_ttls) if t}
+    return _rst_origin(conn.rst[1].ttl, conn.ttl_s or server_ttls, conn.after_rst is not None)
+
+
+def _rst_origin(ttl: int, server_ttls: set[int], more_came: bool) -> tuple[str, str, bool]:
+    """서버 주소로 온 RST 를 서버가 보냈는지 TTL 과 순서로 가늠한다. (쪽, 설명, TTL 로 확인했는지)"""
+    known = {t for t in server_ttls if t}
     if not ttl or not known:
         return "server", "RST 가 서버 주소에서 왔습니다. 비교할 다른 서버 패킷이 없어 실제로 누가 보냈는지는 확인하지 못했습니다.", False
     late = " RST 뒤에 서버의 패킷이 또 도착했습니다. 끊은 쪽은 더 보내지 않으므로 서버가 끊었다고 보기 어렵습니다." \
-        if conn.after_rst else ""
+        if more_came else ""
     if min(abs(ttl - k) for k in known) <= 2:
         if late:
             return "unknown", f"RST 의 TTL({ttl})은 서버의 다른 패킷과 같지만,{late}", False
@@ -261,8 +265,9 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
         _judge(conn, res, target, session, res.truncated and last, server_ttls.get(sip, set()))
     tail = next((p.flow_tail for p in reversed(packets) if p.flow_tail), None) if res.truncated else None
     if tail and res.connected:
-        res.data_packets += tail[0]
-        res.tail_resent = tail[1]
+        res.data_packets += tail.data
+        res.tail_resent = tail.resent
+        judge_track(tail, res, session, client_dir, capture_end, conn.ttl_s, stored=False)
     return res
 
 
@@ -324,6 +329,14 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
             why=[f"연결 요청부터 수락까지 {rtt * 1000:.0f} ms 걸렸습니다."],
             evidence=[(c.syn[0][0], "연결 요청"), (c.synack[0][0], "연결 수락")], seconds=rtt)
 
+    if len(c.syn) > 1 and c.synack:
+        took = c.synack[0][1].ts - c.syn[0][1].ts
+        if took >= SLOW_CONNECT_S:
+            add("slow_connect", "tcp", "likely",
+                why=[f"연결 요청(SYN)을 {len(c.syn)}번 보낸 끝에 {took:.1f}초 만에 수락됐습니다."],
+                evidence=[(c.syn[0][0], "첫 연결 요청")] + [(i, "다시 보낸 요청") for i, _ in c.syn[1:4]]
+                + [(c.synack[0][0], "연결 수락")], seconds=took)
+
     tls = _TlsView(c)
     end_ts, closer = c.close()
     where = "tls" if tls.hello and not tls.done else "response"
@@ -371,7 +384,11 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
                 evidence=[(i, "수신 버퍼 가득 참 알림")], seconds=ts1 - ts0)
             break
 
-    # ── 5. TLS ─────────────────────────────────────────────────────────────
+    # ── 5. 손실로 멈춘 시간, 답 없는 keep-alive ────────────────────────────
+    if not truncated and judge_track(c.track, res, session, c.client_dir, c.capture_end, c.ttl_s, stored=True):
+        return
+
+    # ── 6. TLS ─────────────────────────────────────────────────────────────
     if tls.hello and not tls.done:
         if _judge_tls(c, tls, add, stages, truncated, server_ttls, end_ts, closer):
             return
@@ -379,7 +396,7 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
             res.judged = False
             return
 
-    # ── 6. 서버 응답 ───────────────────────────────────────────────────────
+    # ── 7. 서버 응답 ───────────────────────────────────────────────────────
     _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer, rtt, target)
 
 
@@ -630,13 +647,146 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
     # 데이터를 주고받는 도중의 강제 종료
     if c.rst and not fin_before_rst and c.data and c.data[-1][2] == "s":
         i, p, _ = c.data[-1]
-        if payload_len(p) >= BIG_SEGMENT and not has(p, "PSH"):
-            by_server = c.rst[2] == "s"
+        by_server = c.rst[2] == "s"
+        cut, proof = _cut_short(c.track, "rev" if c.client_dir == "fwd" else "fwd")
+        if cut or (by_server and c.rst[1].ts - p.ts < ABORT_S):
             side, note, _ = _rst_side(c, server_ttls) if by_server else ("client", "RST 를 클라이언트가 보냈습니다.", True)
-            add("reset_mid_transfer", "teardown", "likely" if by_server else "inconclusive", side,
-                why=["서버가 데이터를 보내던 중에 연결이 강제로 끊겼습니다(RST).", note],
+            add("reset_mid_transfer", "teardown", "likely" if by_server and cut else "inconclusive", side,
+                why=[proof or _ABORTED, note],
                 evidence=[(i, "마지막 데이터")] + _rst_evidence(c, "강제 종료"), by="s" if by_server else "c")
 
 
 def _pos(c: _Conn, idx: int) -> int:
     return next((n for n, x in enumerate(c.data) if x[0] == idx), 0)
+
+
+_ABORTED = ("데이터를 보낸 직후 닫는 인사(FIN) 없이 바로 끊었습니다(RST). "
+            "다 보낸 뒤 급히 닫은 것인지 보내다 끊긴 것인지는 알 수 없습니다.")
+
+
+def _cut_short(t: FlowTail, d: str) -> tuple[bool, str]:
+    """d 쪽의 전송이 중간에 끊겼다는 증거. (있는지, 근거 문장)"""
+    side = t.sides[d]
+    if side.promised and side.promised[0] > 0:
+        left, total = side.promised
+        return True, f"약속한 {total:,}바이트(Content-Length) 중 {left:,}바이트가 오지 않은 채 연결이 강제로 끊겼습니다(RST)."
+    if side.promised is None and t.last_data and t.last_data[0] == d:
+        # 끝 조각은 대개 가득 차지 않고 PSH 가 붙는다
+        _, size, push, _ = t.last_data
+        if size >= BIG_SEGMENT and (not push or size == side.mss):
+            return True, "가득 찬 조각을 보내던 중에 연결이 강제로 끊겼습니다(RST)."
+    return False, ""
+
+
+def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_end: float,
+                server_ttls: set[int], stored: bool) -> bool:
+    """추적기 요약으로 멈춤과 끝난 모습을 판정한다. 연결이 멈추거나 끊긴 채 끝났으면 True.
+
+    stored=True 면 모든 패킷이 저장된 연결이라, 패킷으로 직접 판정하는 것(RST, 느린 답 등)은 여기서 보지 않는다.
+    """
+    target = res.target
+    server_dir = "rev" if client_dir == "fwd" else "fwd"
+    name = {client_dir: "클라이언트", server_dir: "서버"}
+    code = {client_dir: "c", server_dir: "s"}
+
+    def add(kind, stage, conf, side, why, ts, **info):
+        st = {"tcp": "ok", "response": "ok"}
+        if stage:
+            st[stage] = "failed"
+        if stored:
+            note = "이 연결의 첫 패킷"
+        else:
+            note = "저장된 마지막 패킷. 문제는 이 뒤에 있음"
+            why = why + [f"저장된 패킷이 끝나고 {max(0.0, ts - t.stored_ts):.1f}초 뒤의 일이라 해당 패킷을 열어 볼 수는 없습니다."]
+        res.observations.append(Obs(kind, target, session.session_id, conf, side, stage, why,
+                                    [(0 if stored else res.last_index, note)], st, info, ts))
+
+    if t.reopened:
+        if not stored:
+            res.unclear = True      # 저장되지 않은 곳에서 새 연결이 시작돼 요약이 섞였다
+        return False
+
+    # 재전송을 기다리느라 멈춘 시간. 비율이 낮아도 사용자는 이 시간을 그대로 느낀다
+    span = max(t.last_ts - (t.first_ts or 0.0), 0.001)
+    if t.stall_max >= 3 or (t.stall_total >= 2 and t.stall_total / span >= 0.1):
+        add("loss_stall", None, "likely", "network",
+            [f"사라진 데이터를 다시 보내기까지 기다린 시간이 모두 {t.stall_total:.1f}초({t.stalls}번)입니다. "
+             f"전체 {span:.1f}초의 {min(1.0, t.stall_total / span):.0%}이고 가장 길게는 {t.stall_max:.1f}초입니다.",
+             f"데이터 패킷 중 다시 보낸 것은 {len(res.retransmits) + (0 if stored else t.resent)}개뿐이라 비율로는 드러나지 않습니다."
+             if (len(res.retransmits) + t.resent) < 0.02 * max(1, res.data_packets) else
+             "그동안 새 데이터도, 받았다는 확인도 없었습니다."],
+            t.stall_at, seconds=t.stall_total, count=t.stalls)
+
+    # ── 답 없는 keep-alive: 상대가 사라짐 ──
+    for d in (client_dir, server_dir):
+        n, since = t.sides[d].probes
+        if n >= 3 and t.last_ts - since >= WAIT_S:
+            other = server_dir if d == client_dir else client_dir
+            add("peer_silent", "response", "likely", "unknown",
+                [f"{name[d]}가 상대가 살아 있는지 확인하는 패킷(keep-alive)을 {n}번 보냈지만 "
+                 f"{name[other]}의 답이 {max(t.last_ts, since) - since:.0f}초 동안 없습니다."],
+                since, count=n, who=code[other])
+            return True
+    if stored:
+        return False
+
+    # ── 여기부터는 저장되지 않은 뒷부분만 ──
+    s = t.sides[server_dir]
+    if s.slow[0] >= SLOW_RESPONSE_S and target.dport not in _INTERACTIVE_PORTS \
+            and s.rtt is not None and s.slow[0] > s.rtt * 10:
+        add("slow_response", "response", "likely", "server",
+            [f"요청을 보내고 첫 답까지 {s.slow[0]:.1f}초 걸렸습니다.",
+             f"같은 연결의 네트워크 왕복은 {s.rtt * 1000:.0f} ms 이고 요청을 다시 보낸 흔적이 없습니다."],
+            s.slow[1], seconds=s.slow[0])
+    if t.http_error:
+        add("http_error", "response", "confirmed", "server",
+            [f"서버가 HTTP {t.http_error[0]} 오류로 답했습니다."], t.http_error[1], code=t.http_error[0])
+    for d in (client_dir, server_dir):
+        took, since = t.sides[d].closed_max
+        if took >= SLOW_RESPONSE_S:
+            add("zero_window", "response", "confirmed", "client" if d == client_dir else "server",
+                [f"{name[d]}가 수신 버퍼가 가득 찼다고(window 0) 알린 뒤 {took:.1f}초 동안 받지 못했습니다."],
+                since, seconds=took)
+
+    for d in (client_dir, server_dir):
+        st = t.sides[d].stuck
+        if st and st[1] >= 2 and st[3] - (t.sides[d].progress or st[2]) >= STALL_S:
+            add("data_not_acked", "response", "likely", "unknown",
+                [f"{name[d]}가 보낸 데이터({st[4]}바이트)를 {st[1]}번 다시 보냈지만 상대의 확인이 없습니다."],
+                st[2], direction=code[d])
+            return True
+
+    # 다 보낸 요청에 답이 없음
+    me = t.sides[client_dir]
+    waited = me.unanswered if me.fin else \
+        (capture_end - me.waiting, me.waiting) if me.waiting is not None and not t.rst else (0.0, 0.0)
+    if me.http and waited[0] >= WAIT_S and (t.sides[client_dir].acked is not None) and not me.recovering:
+        add("no_reply", "response", "likely", "server",
+            [f"요청을 다 보낸 뒤 {waited[0]:.0f}초 동안 답이 없습니다.", "보낸 데이터가 도착했다는 확인(ACK)은 왔습니다."]
+            + (["기다리던 클라이언트가 먼저 연결을 끝냈습니다."] if me.fin else []), waited[1], seconds=waited[0])
+        return True
+
+    if t.last_data is None:
+        return False
+    d, size, _, ts = t.last_data
+    unfinished, proof = _cut_short(t, d)
+    if t.rst and not t.rst[3]:
+        by = t.rst[0]
+        uploading = d == client_dir and size >= _TLS_SMALL
+        if by == server_dir and (unfinished or uploading or t.rst[1] - ts < ABORT_S and d == server_dir):
+            side, note, _ = _rst_origin(t.rst[2], server_ttls, t.after_rst)
+            add("reset_mid_transfer", "teardown", "likely" if unfinished or uploading else "inconclusive", side,
+                [proof or ("클라이언트가 데이터를 보내던 중에 연결이 강제로 끊겼습니다(RST)." if uploading else _ABORTED), note], t.rst[1], by="s", direction=code[d])
+            return True
+        if by == client_dir and d == server_dir and unfinished:
+            add("reset_mid_transfer", "teardown", "inconclusive", "client",
+                [proof, "RST 를 클라이언트가 보냈습니다."],
+                t.rst[1], by="c", direction="s")
+            return True
+    elif not t.rst and unfinished and not (t.sides["fwd"].fin or t.sides["rev"].fin) \
+            and capture_end - t.last_ts >= HALT_S:
+        add("transfer_halted", "response", "inconclusive", "unknown",
+            [f"{name[d]}의 전송이 끝나는 모양 없이 멎고 {capture_end - t.last_ts:.0f}초 동안 아무 패킷도 없습니다.",
+             "연결을 닫는 패킷도 없어 다 보낸 것인지 멈춘 것인지 알 수 없습니다."], ts, direction=code[d])
+        return True
+    return False

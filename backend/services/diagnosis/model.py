@@ -11,6 +11,9 @@ WAIT_S = 3.0
 DUP_WINDOW_S = 0.010
 SLOW_RESPONSE_S = 1.0
 HIGH_RTT_S = 0.5
+SLOW_CONNECT_S = 3.0        # SYN 을 두 번 다시 보내야 이만큼 걸린다
+ABORT_S = 1.0               # 데이터를 보내고 이 안에 온 서버의 RST 는 유휴 정리가 아니라 급히 끊은 것
+HALT_S = 10.0               # 전송 중간 모양으로 이만큼 조용하면 끝난 것인지 알 수 없다고 한다
 BIG_SEGMENT = 1000  # MTU 문제를 의심할 만한 페이로드 크기
 MAX_EVIDENCE = 6
 
@@ -51,6 +54,7 @@ class FlowResult:
     truncated: bool = False         # 저장 상한 때문에 뒷부분을 못 봄
     capture_loss: bool = False      # 상대가 확인한 데이터가 캡처에는 없음
     error: bool = False
+    unclear: bool = False           # 못 본 부분이 결론을 바꿀 수 있음
     duplicates: int = 0
     target: Target | None = None
     observations: list[Obs] = field(default_factory=list)
@@ -78,13 +82,21 @@ def has(p, flag: str) -> bool:
 
 def drop_duplicates(pkts: list) -> tuple[list[tuple[int, object]], int]:
     """중복 캡처를 뺀 (원래 순번, 패킷) 목록과 뺀 개수. 순번은 /api/flow 의 packets 순서와 같다."""
-    last: dict[tuple, float] = {}
+    last: dict[tuple, tuple[float, int]] = {}
+    acks: dict[str, int] = {}                       # 방향별 마지막 ACK 번호
+    repeats = {"fwd": 0, "rev": 0}                  # 방향별 되풀이한 ACK 수
     out, dropped = [], 0
     for i, p in enumerate(pkts):
         key = (p.direction, p.seq, p.ack, p.flags, p.payload_len, p.ip_id, p.window, p.payload_hex[:64])
-        prev = last.get(key)
-        last[key] = p.ts
-        if prev is not None and 0 <= p.ts - prev < DUP_WINDOW_S:
+        prev, seen = last.get(key, (None, 0))
+        other = repeats["rev" if p.direction == "fwd" else "fwd"]
+        last[key] = (p.ts, other)
+        # 그사이 상대가 같은 ACK 를 3번 이상 되풀이했으면 빠른 재전송이다 (RFC 5681 3.2)
+        resent = p.payload_len > 0 and other - seen >= 3
+        if p.payload_len == 0 and acks.get(p.direction) == p.ack:
+            repeats[p.direction] += 1
+        acks[p.direction] = p.ack
+        if prev is not None and 0 <= p.ts - prev < DUP_WINDOW_S and not resent:
             dropped += 1
             continue
         out.append((i, p))

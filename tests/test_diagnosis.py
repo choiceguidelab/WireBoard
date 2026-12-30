@@ -472,7 +472,7 @@ class TestLongFlows:
             c.c(t, bytes(1000), ack=i % 2 == 0)
             if i in lose:
                 cap.tcp(t + late, C, c.sp, S, 80, ACK, c.cs - 1000, c.ss, bytes(1000))
-        c.s(t + 1, OK200); c.close(t + 1.1)
+        c.s(t + .1, OK200); c.close(t + .2)
         if dup:
             cap.pkts += [(ts + .0002, p) for ts, p in cap.pkts]
         return cap
@@ -490,7 +490,8 @@ class TestLongFlows:
         for i in range(1000):
             t += .001
             if i % 25 == 7:
-                cap.tcp(t + .03, S, 80, C, c.sp, ACK, c.ss, c.cs, bytes(1000), ttl=60); c.ss += 1000
+                cap.tcp(t + .03, S, 80, C, c.sp, ACK, c.ss, c.cs, bytes(1000), ttl=60,
+                        ipid=cap.n + 60); c.ss += 1000       # 30ms 뒤에 보낸 것이라 IP ID 도 뒤다
             else:
                 c.s(t, bytes(1000))
         c.close(t + 1)
@@ -522,12 +523,14 @@ class TestLongFlows:
     def test_counter_memory_is_bounded(self):
         from models.packet import PacketRecord
         from services.parser.flow_tail import FlowTail
-        t = FlowTail([])
+        t = FlowTail()
         for i in range(20000):      # 홀수 조각만 와서 빈자리가 끝없이 생기는 연결
             t.add(PacketRecord(ts=i * .001, direction="fwd", proto="TCP", seq=i * 2000, ack=1, flags="ACK",
                                length=1054, payload_len=1000, payload_hex="", ip_id=i & 0xFFFF))
         assert t.data == 20000 and t.resent == 0
-        assert sum(len(x) for x in t.holes.values()) <= 32 and len(t.recent) <= 32
+        assert all(len(s.holes) <= 16 for s in t.sides.values()) and len(t.recent) <= 32
+        t.finish()
+        assert not t.recent and not any(s.holes for s in t.sides.values())     # 다 읽은 뒤에는 요약만 남는다
 
     def test_stored_packets_do_not_grow(self):
         from services.parser.pcap_parser import PcapParser

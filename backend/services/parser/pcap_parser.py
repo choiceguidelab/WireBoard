@@ -736,7 +736,7 @@ class PcapParser:
             ))
             key = (src_ip, dst_ip, src_port, dst_port, proto)
             pkts = session_pkt_map[sid] = pkt_map.get(key, [])
-            if pkts and pkts[-1].flow_tail is not None:     # 세는 데 쓴 상태는 버리고 결과만 남긴다
-                pkts[-1].flow_tail = (pkts[-1].flow_tail.data, pkts[-1].flow_tail.resent)
+            if pkts and pkts[-1].flow_tail is not None:     # 세는 데 쓴 상태는 버리고 요약만 남긴다
+                pkts[-1].flow_tail.finish()
 
         return sessions, session_pkt_map

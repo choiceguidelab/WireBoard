@@ -104,9 +104,11 @@ def diagnose(capture) -> dict:
     no_packets = 0 if capture.source_type == "har" else len(sessions) - len(with_packets)
     unjudged += no_packets
 
+    # 못 본 세션이나 구간이 있으면 '문제없음'이라고 할 수 없다
+    unclear = any(r.unclear or r.error for r in flows.values()) or bool(stats.get("dropped_flow_packets"))
     if any(f["confidence"] != "inconclusive" for f in findings):
         status = "problem"
-    elif findings or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
+    elif findings or unclear or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
         status = "inconclusive"
     else:
         status = "no_problem_found"
@@ -311,7 +313,7 @@ def _analyze_har(s) -> FlowResult:
 def _loss(flows, observations) -> list[Obs]:
     """재전송을 같은 두 주소끼리 합쳐, 우연한 한두 번이 아닐 때만 결론으로 만든다."""
     explained = {o.session_id for o in observations
-                 if o.kind in ("large_packet_stall", "data_not_acked", "missing_data", "zero_window")}
+                 if o.kind in ("large_packet_stall", "data_not_acked", "missing_data", "zero_window", "loss_stall", "peer_silent")}
     pairs: dict[tuple, list] = defaultdict(list)
     for sid, r in flows.items():
         if r.target and r.data_packets and sid not in explained:
@@ -515,7 +517,10 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture) -> 
     if n := count(lambda r: r.one_way):
         out.append(f"TCP 연결 {n}개는 한쪽 방향만 보입니다. 반대쪽 패킷이 다른 경로로 갔거나 캡처 필터에서 빠졌습니다.")
     if n := count(lambda r: r.truncated):
-        out.append(f"긴 TCP 연결 {n}개는 앞 200개 패킷만 저장됩니다. 그 뒤는 재전송만 셌고, 멈춤·느린 응답·강제 종료는 보지 못했습니다.")
+        out.append(f"긴 TCP 연결 {n}개는 앞 200개 패킷만 저장됩니다. 그 뒤는 손실, 멈춤, 끊긴 모습을 요약해 판정했고 "
+                   "패킷을 열어 볼 수는 없습니다.")
+    if n := count(lambda r: r.unclear):
+        out.append(f"TCP 연결 {n}개는 저장되지 않은 뒷부분에서 같은 포트로 새 연결이 시작돼 판단하지 못했습니다.")
     if n := count(lambda r: r.capture_loss):
         out.append(f"TCP 연결 {n}개에서 상대가 받았다고 한 데이터가 캡처에 없습니다. 캡처 장비가 패킷을 놓쳤습니다.")
     if n := sum(r.duplicates for r in rs):

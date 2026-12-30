@@ -29,6 +29,7 @@ SEVERITY = {
     "large_packet_stall": 0, "data_not_acked": 0, "missing_data": 0,
     "no_reply": 1, "reset_on_request": 1, "closed_without_reply": 1, "http_error": 1, "reset_mid_transfer": 1,
     "dns_nxdomain": 1,
+    "loss_stall": 1, "peer_silent": 1, "slow_connect": 2, "transfer_halted": 3,
     "zero_window": 2, "slow_response": 2, "packet_loss": 2, "high_latency": 2, "dns_slow": 2,
     "many_ports": 3, "many_hosts": 3, "one_way": 3, "ping_no_reply": 3, "har_no_status": 3,
 }
@@ -235,6 +236,24 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
         return _t(f"{path} 전송이 {o.info['seconds']:.1f}초 멈췄습니다. {frm}가 데이터를 처리하지 못해 받기를 멈췄습니다.",
                   [f"{frm} 프로그램이 왜 데이터를 늦게 읽는지"],
                   [_step(f"{frm}({t.server if o.side == 'server' else t.client})의 CPU·메모리와 프로그램 상태 확인")])
+    if k == "loss_stall":
+        return _t(f"{path} 전송이 모두 {o.info['seconds']:.1f}초 멈췄습니다({o.info['count']}번). 사라진 패킷을 다시 보내기를 기다린 시간입니다.",
+                  ["어느 구간에서 사라졌는지. 양 끝에서 동시에 캡처해야 알 수 있습니다."],
+                  [_step("경로에 있는 인터페이스의 오류·드롭 카운터 확인"),
+                   _step("손실이 시작되는 구간 찾기(Windows)", f"pathping -n {t.server}")])
+    if k == "slow_connect":
+        return _t(f"{path} 연결되기까지 {o.info['seconds']:.1f}초 걸렸습니다. 처음 보낸 연결 요청에는 답이 없었습니다.",
+                  ["앞선 요청이 경로에서 사라졌는지, 서버가 바빠 받지 못했는지"],
+                  [_step(f"서버 {t.server} 의 연결 대기열이 넘쳤는지 확인(Linux)", "nstat -az TcpExtListenDrops TcpExtListenOverflows"),
+                   capture_both])
+    if k == "peer_silent":
+        gone = "서버" if o.info["who"] == "s" else "클라이언트"
+        return _t(f"{path} 통신 도중 {gone}의 답이 끊겼습니다.",
+                  [f"{gone}가 꺼진 것인지, 중간에서 세션이 정리되거나 길이 끊긴 것인지"],
+                  [_step("방화벽의 세션 유지 시간과 그 시각의 세션 종료 로그 확인"), capture_both])
+    if k == "transfer_halted":
+        return _t(f"{path} {sender}의 전송이 끝나는 모습 없이 조용해졌습니다.",
+                  ["다 보낸 것인지 중간에 멈춘 것인지"], [server_log, capture_both])
     if k == "packet_loss":
         return _t(f"{t.client} ↔ {t.server} 사이에서 패킷을 다시 보낸 비율이 {o.info['rate']:.1%} 입니다. 손실이 의심됩니다.",
                   ["어느 구간에서 빠졌는지. 양 끝에서 동시에 캡처해야 알 수 있습니다."],
@@ -246,7 +265,10 @@ def describe(o: Obs, affected: int, clients: int, names: list[str]) -> dict:
                   [_step("느려지는 구간 찾기(Windows)", f"pathping -n {t.server}")])
     if k == "reset_mid_transfer":
         by = "클라이언트" if o.info["by"] == "c" else "서버 쪽"
-        return _t(f"{path} 데이터를 받던 중 {by}에서 연결을 강제로 끊었습니다.",
+        doing = "보내던" if o.info.get("direction") == "c" else "받던"
+        if o.side == "network":
+            by = "중간 장비로 보이는 곳"
+        return _t(f"{path} 데이터를 {doing} 중 {by}에서 연결을 강제로 끊었습니다.",
                   ["사용자가 취소한 것인지, 프로그램이나 중간 장비가 끊은 것인지"], [server_log, capture_both])
     if k == "har_no_status":
         return _t(f"{clean(o.info['host'])} 요청이 끝났는지 알 수 없습니다. HTTP 상태가 없습니다.",
