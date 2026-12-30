@@ -1,6 +1,7 @@
 """시나리오와 채점기 자체의 시험. 제품 판정의 맞고 틀림은 여기서 보지 않는다."""
 import ipaddress
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import build_scenarios  # noqa: E402
 import score  # noqa: E402
+import score_holdout  # noqa: E402
 
 TRUTH = json.loads((HERE / "truth.json").read_text(encoding="utf-8"))
 DOC = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
@@ -83,3 +85,46 @@ def test_diagnosis_adapter_reads_the_agreed_shape(monkeypatch):
     res = score.run("diagnosis", "/x/{upload_id}", only=["slow_server", "normal_ping"])
     assert {r["grade"] for r in res.values()} == {score.RIGHT}
     assert "slow_server" in score.markdown(res, "diagnosis")
+
+
+def test_holdout_uses_doc_addresses_and_example_names():
+    ok = lambda a: any(ipaddress.ip_address(a) in n for n in DOC if n.version == ipaddress.ip_address(a).version)
+    for mod in score_holdout.SETS.values():
+        assert set(mod.TRUTH) == set(mod.H) | set(mod.HAR if hasattr(mod, "HAR") else {})
+        for i, fn in mod.H.items():
+            cap = score_holdout.holdout1.HCap()
+            fn(cap)
+            for _, b in cap.pkts:
+                raw = (b[26:30], b[30:34]) if b[12:14] == b"\x08\x00" else (b[22:38], b[38:54])
+                assert all(ok(ipaddress.ip_address(a)) for a in raw), i
+                for m in re.findall(rb"[Hh]ost: ([^\r]+)", b):
+                    assert m.endswith(b"example.com"), i
+        for i, har in getattr(mod, "HAR", {}).items():
+            for e in har["log"]["entries"]:
+                assert re.match(r"https://[a-z]+\.example\.com/", e["request"]["url"]), i
+                try:
+                    addr = ipaddress.ip_address(e.get("serverIPAddress", "").strip("[]"))
+                except ValueError:
+                    continue  # 없거나 일부러 잘못 쓴 값
+                assert ok(addr), i
+
+
+def test_holdout_criteria():
+    t3 = score_holdout.holdout3.TRUTH
+
+    def fake(i, **kw):
+        e = t3[i]["expect"]
+        f = dict(title="www.example.com 느림", failed_stage=e["stage"][0], side=e["side"][0], confidence="likely",
+                 endpoints=dict(dst=e["dst"], dport=e["dport"]), why=[], cannot_tell=["일부러 늦게 답하는 통신인지"])
+        return dict(status="problem", findings=[{**f, **kw}])
+
+    def gr(i, d):
+        return score_holdout.grade(t3[i], d)["grade"]
+
+    for i, t in t3.items():
+        assert gr(i, fake(i) if t["status"][0] == "problem" else dict(status=t["status"][0], findings=[])) == score.RIGHT, i
+    assert gr("u3_tls_wait", fake("u3_tls_wait")) == score.RIGHT
+    assert gr("u3_tls_wait", fake("u3_tls_wait", cannot_tell=[])) == score.WRONG
+    assert gr("u3_tls_wait", fake("u3_tls_wait", confidence="confirmed")) == score.WRONG
+    assert gr("h3_f_noip", fake("h3_f_noip", endpoints=dict(dst="198.18.0.1", dport=443))) == score.WRONG
+    assert gr("h3_f_junkip", fake("h3_f_junkip", next_steps=["echo x"])) == score.WRONG

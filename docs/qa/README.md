@@ -1,6 +1,6 @@
 # 진단 채점
 
-제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md), [새 진단 API](diagnosis-api.md).
+제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md), [새 진단 API](diagnosis-api.md), [확인용 캡처](holdout.md)(가장 최근).
 
 | 파일 (`tests/scenarios/`) | 하는 일 |
 | --- | --- |
@@ -9,6 +9,8 @@
 | `score.py` | 제품의 답을 받아 채점 |
 | `measure_clicks.cjs` | 답이 보일 때까지 누른 횟수를 실제 브라우저로 측정 |
 | `sweep_loss.py` | 손실률·길이·왕복 시간을 바꿔 가며 기준이 뒤집히는 곳을 본다 |
+| `holdout1.py`, `holdout2.py`, `holdout3.py` | 확인용 캡처 1~3차와 정답 |
+| `score_holdout.py` | 확인용 캡처 채점 |
 | `test_scoring.py` | 위 도구 자체의 시험 |
 
 ## 실행
