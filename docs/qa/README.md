@@ -1,6 +1,6 @@
 # 진단 채점
 
-제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md).
+제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md), [새 진단 API](diagnosis-api.md).
 
 | 파일 (`tests/scenarios/`) | 하는 일 |
 | --- | --- |
@@ -18,7 +18,7 @@ python tests/scenarios/score.py --adapter diagnosis --path /api/diagnosis/{uploa
 python tests/scenarios/score.py --adapter v7 --only slow_server --show                  # 하나만 자세히
 ```
 
-`--path` 는 이슈 #4 에서 정한 주소로 바꾼다. `--strict` 를 주면 하나라도 맞음이 아닐 때 종료 코드가 1 이다.
+`--strict` 를 주면 하나라도 맞음이 아닐 때 종료 코드가 1 이다.
 클릭 측정 방법은 `measure_clicks.cjs` 맨 위에 있다(Node 와 Playwright 필요).
 
 ## 채점 규칙
@@ -30,7 +30,7 @@ python tests/scenarios/score.py --adapter v7 --only slow_server --show          
 - **판단 없음**: 문제 캡처에서 판단 불가라고 함, 또는 정상 캡처에서 판단 불가라고 함.
 
 캡처의 한계(`limit_*`)는 "문제를 찾지 못함"과 "판단 불가" 둘 다 맞음으로 본다.
-정답 범위는 넉넉하다. 원인 이름까지 맞는지는 보지 않으므로 결과표의 문장을 같이 읽는다.
+정답 범위는 넉넉하다. 원인 이름과 설명이 맞는지는 보지 않으므로 결과표의 문장을 같이 읽는다. `truth.json` 의 `do_not_claim` 은 사람이 읽고 확인한다.
 
 ## v7.13.5 를 옮긴 방법
 
