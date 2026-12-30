@@ -442,7 +442,7 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
     """HAR 은 브라우저가 적은 기록이라 패킷이 없다. HTTP 상태와 단계별 시간만 본다."""
     meta = s.meta or {}
     # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 dst_ip 는 파서가 채운 자리 값이다. 기록에 적힌 주소가 있으면 그것을 쓴다
-    t = Target("", 0, plain_ip(meta.get("server_ip")) or ("" if s.confidence == "low" else s.dst_ip), s.dst_port, "TCP")
+    t = Target("", 0, plain_ip(meta.get("server_ip")) or ("" if s.confidence == "low" else plain_ip(s.dst_ip)), s.dst_port, "TCP")
     r = FlowResult(target=t, judged=True)
     host = wording.captured(meta.get("hostname") or t.server) if meta.get("hostname") or t.server else say("har.unknown_host")
     try:
@@ -599,7 +599,7 @@ def _group(observations: list[Obs], ok_targets: dict, resolved: set, clock: _Clo
 
 
 def _addresses(values) -> list[str]:
-    return sorted({v for v in values if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
+    return sorted({v for v in map(plain_ip, values) if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
 
 
 def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set, clock: _Clock) -> dict:
@@ -649,8 +649,8 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set, clock: _
         "side": rep.side,
         "confidence": rep.confidence,
         "why": why,
-        "endpoints": {"src": t.client, "sport": t.sport if same_port else 0,
-                      "dst": t.server, "dport": 0 if rep.kind in ("many_ports", "client_wide", "many_hosts") else t.dport,
+        "endpoints": {"src": plain_ip(t.client), "sport": t.sport if same_port else 0,
+                      "dst": plain_ip(t.server), "dport": 0 if rep.kind in ("many_ports", "client_wide", "many_hosts") else t.dport,
                       "proto": t.proto},
         "stages": [{"name": n, "result": stages[n]} for n in STAGES],
         "evidence": evidence[:MAX_EVIDENCE],
@@ -684,21 +684,22 @@ def _security(sessions, packet_map, findings) -> list[dict]:
             continue
         related = [s for s in sessions if s.src_ip == res.src_ip] if res.src_ip else []
         first = related[0] if related else None
-        text = wording.security(res.attack_type, res.src_ip)
+        src = plain_ip(res.src_ip)
+        text = wording.security(res.attack_type, src)
         out.append({
             "kind": "security_" + res.attack_type.lower(),
             "category": "security",
             "title": text["title"],
             "failed_stage": None, "side": "unknown", "confidence": "inconclusive",
-            "why": [say("why.security", rule=res.attack_type, detail=res.description)],
-            "endpoints": {"src": res.src_ip, "sport": 0, "dst": "", "dport": 0,
+            "why": [say("why.security", rule=res.attack_type, detail=wording.captured(res.description))],
+            "endpoints": {"src": src, "sport": 0, "dst": "", "dport": 0,
                           "proto": first.protocol if first else ""},
             "stages": [{"name": n, "result": "unknown"} for n in STAGES],
             "evidence": [{"session_id": s.session_id, "packet_index": 0, "note": say("ev.security")}
                          for s in related if packet_map.get(s.session_id)][:3],
             "cannot_tell": text["cannot_tell"], "next_steps": text["next_steps"],
             "affected_sessions": len(related),
-            "clients": [res.src_ip] if res.src_ip else [], "servers": [],
+            "clients": [src] if src else [], "servers": [],
             "first_seen": _real_time(min((s.start_ts for s in related), default=0.0)),
             "last_seen": _real_time(max((s.end_ts for s in related), default=0.0)),
             "_sessions": {s.session_id for s in related},

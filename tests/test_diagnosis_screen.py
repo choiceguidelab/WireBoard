@@ -74,17 +74,17 @@ class TestCommandRules:
         t = _TEMPLATES[name]
         ok = command(name, **GOOD)
         assert ok["command_status"] == "ok" and ok["where"] in ("fortigate", "linux_server", "linux", "windows")
-        want = t.command.replace("{ip}", "192.0.2.10").replace("{host}", "192.0.2.10").replace("{peer}", S).replace("{port}", "443")
+        want = t.command.replace("{ip}", "192.0.2.10").replace("{endpoint}", "192.0.2.10:443").replace("{peer}", S).replace("{port}", "443")
         assert ok["command"] == want and not ok["command"].endswith("\n") and not ok["stop_command"].endswith("\n")
         assert ("{" not in ok["command"]) and (name == "policy_flow" or "\n" not in ok["command"])
-        assert set(re.findall(r"\{(\w+)\}", t.command)) <= {"ip", "peer", "host", "port"}
+        assert set(re.findall(r"\{(\w+)\}", t.command)) <= {"ip", "peer", "endpoint", "port"}
 
     @pytest.mark.parametrize("name", list(_TEMPLATES))
     @pytest.mark.parametrize("bad", ["", None, 3405803856, "host", "999.1.1.1", "192.0.2.1/24", "fe80::1%eth0", "x;reboot", "::1]:1",
                                      "１９２.0.2.1", "192.0.2.01", *(f"192.0.2.1{x}" for x in EVIL), *(f"{x}192.0.2.1" for x in EVIL)])
     def test_bad_address_blocks_the_whole_command(self, name, bad):
         t = _TEMPLATES[name].command
-        for slot, holes in (("ip", ("{ip}", "{host}")), ("peer", ("{peer}",))):
+        for slot, holes in (("ip", ("{ip}", "{endpoint}")), ("peer", ("{peer}",))):
             got = command(name, **{**GOOD, slot: bad})
             if any(h in t for h in holes):
                 assert (got["command"], got["stop_command"], got["command_status"]) == ("", "", "blocked"), (name, slot)
@@ -96,7 +96,32 @@ class TestCommandRules:
     @pytest.mark.parametrize("port", [0, -1, 65536, 10 ** 9, None, True, 443.0, "443", "443; reboot", "4\n43"])
     def test_bad_port_blocks_the_whole_command(self, name, port):
         got = command(name, **{**GOOD, "port": port})
-        assert bool(got["command"]) == ("{port}" not in _TEMPLATES[name].command)
+        assert bool(got["command"]) == (not re.search("{port}|{endpoint}", _TEMPLATES[name].command))
+        if not got["command"]:
+            assert [m.key for m in got["notices"]] == ["notice.blocked_port"]
+            assert [m.key for m in command(name, **{**GOOD, "ip": "x", "port": port})["notices"]] == [
+                "notice.blocked_both" if name != "listening" else "notice.blocked_port"]
+
+    @pytest.mark.parametrize("name", [n for n, t in _TEMPLATES.items() if re.search("{ip}|{peer}|{endpoint}", t.command)])
+    @pytest.mark.parametrize("ip", ["0.0.0.0", "0.1.2.3", "127.0.0.1", "127.9.9.9", "224.0.0.1", "239.255.255.250", "255.255.255.255", "::", "::1",
+                                    "ff02::1", "ff0e::1:2", "::ffff:127.0.0.1", "::ffff:0.0.0.0", "::ffff:224.0.0.1", "::127.0.0.1"])
+    def test_addresses_that_are_not_one_device(self, name, ip):
+        for slot in ("ip", "peer"):
+            if slot == "ip" or "{peer}" in _TEMPLATES[name].command:
+                got = command(name, **{**GOOD, slot: ip})
+                assert (got["command"], got["command_status"], got["notices"][0].key) == ("", "blocked", "notice.blocked"), slot
+
+    @pytest.mark.parametrize("ip", ["192.0.2.0", "198.51.100.255", "203.0.113.1", "2001:db8::1", "169.254.10.20"])
+    def test_ordinary_addresses(self, ip):
+        assert command("sniffer_hosts", ip, S)["command_status"] == command("pathping", ip)["command_status"] == "ok"
+
+    def test_link_local(self):
+        """거르기만 하는 명령에는 쓸모가 있지만, 직접 접속하는 명령은 네트워크 카드까지 적어야 동작한다."""
+        for name in ("sniffer", "sniffer_hosts", "recapture_host", "tcpdump"):
+            assert "fe80::1" in command(name, "fe80::1", "fe80::2", 443)["command"]
+        for name in ("connect", "ping_big", "openssl", "nslookup", "pathping"):
+            got = command(name, "fe80::1", port=443)
+            assert (got["command"], got["command_status"], got["notices"][0].key) == ("", "blocked", "notice.link_local")
 
     @pytest.mark.parametrize("port", [1, 65535])
     def test_port_limits(self, port):
@@ -115,7 +140,7 @@ class TestCommandRules:
         for name, t in _TEMPLATES.items():
             if "sniffer" in t.command or "tcpdump" in t.command:
                 keys = [m.key for m in command(name, **GOOD)["notices"]]
-                assert keys == ["notice.capture"] + ["notice.nat"] * ("tcpdump" in t.command)
+                assert keys == ["notice.capture", "notice.nat"]
 
     def test_debug_flow_bundle(self):
         """M1~M6: 줄 수와 순서가 고정이고, 켜는 줄이 맨 뒤이며, 끄는 명령은 따로 준다."""
@@ -204,7 +229,8 @@ class TestTableOfHostileNames:
         assert len(clean("\u202e" * 10000)) == 121
 
     @pytest.mark.parametrize("ch,shown", [("\n", "\\n"), ("\u202e", "\\u202e"), ("\u200b", "\\u200b"), ("\u2028", "\\u2028"), ("\x1b", "\\u001b"),
-                                          ("\u3164", "\\u3164"), ("\ufeff", "\\ufeff"), ("\U000e0041", "\\U000e0041"), ("\ud800", "\\ud800")])
+                                          ("\u3164", "\\u3164"), ("\ufeff", "\\ufeff"), ("\U000e0041", "\\U000e0041"), ("\ud800", "\\ud800"),
+                                          ("\U000e0100", "\\U000e0100"), ("\U000e01ef", "\\U000e01ef"), ("\U0001d159", "\\U0001d159")])
     def test_invisible_letters_are_shown(self, ch, shown):
         assert clean(f"a{ch}b") == f"a{shown}b"
 
@@ -395,6 +421,11 @@ class TestSearch:
         assert [(x["command"], x["command_status"]) for x in s["next_steps"]] == [("", "blocked")]
         assert "\u202e" not in s["title"] and "\n" not in s["title"]
 
+    @pytest.mark.parametrize("q", ["0.0.0.0", "127.0.0.1", "224.0.0.251", "255.255.255.255", "::1", "ff02::1"])
+    def test_no_command_for_addresses_that_are_not_one_device(self, ask, q):
+        s = ask(self.capture(), q)[0]["search"]
+        assert s["result"] == "not_in_capture" and [x["command_status"] for x in s["next_steps"]] == ["blocked"]
+
     def test_empty_query_is_no_query(self, ask):
         assert all("search" not in o for o in ask(self.capture(), "", "  "))
 
@@ -472,3 +503,53 @@ def test_old_fields_are_unchanged(run):  # noqa: F811
     assert {"kind", "category", "title", "failed_stage", "side", "confidence", "why", "endpoints", "stages", "evidence", "cannot_tell",
             "next_steps", "affected_sessions"} <= set(only(out))
     assert "_sessions" not in only(out) and "_order" not in only(out)
+
+
+class TestAddressFields:
+    """주소 칸에는 해석한 주소만 넣고, 아니면 비운다."""
+
+    @pytest.mark.parametrize("text", ["fe80::1%eth0", "fe80::1%<b>x", "fe80::1%a b"])
+    @pytest.mark.parametrize("server_ip", [None, "fe80::2%eth0"])
+    def test_har(self, text, server_ip):
+        from models.session import SessionModel
+        from services.diagnosis import diagnose
+        from store.session_store import ParsedCapture
+        s = SessionModel(session_id="00000000-0000-4000-8000-000000000001", src_ip="127.0.0.1", dst_ip=text, src_port=1, dst_port=443, protocol="TCP",
+                         start_ts=T0, end_ts=T0 + 1, bytes_sent=0, bytes_recv=0, packet_count=1, payload_length=0,
+                         meta={"hostname": "a.example.com", "status_code": 503, "url": "https://a.example.com/", "server_ip": server_ip})
+        for q in (None, "a.example.com", text):
+            out = diagnose(ParsedCapture(sessions=[s], source_type="har"), q)
+            f = only(out)
+            assert (f["endpoints"]["dst"], f["servers"], f["clients"]) == ("", [], []) and "a.example.com" in f["title"]
+            assert "%" not in json.dumps({**out, "search": None})
+
+    def test_security_signal(self, monkeypatch):
+        from models.session import SessionModel
+        from services.attack_detector.base import AttackResult
+        from services.diagnosis import diagnose, engine
+        from store.session_store import ParsedCapture
+        ip = "fe80::1%<b>\u202ex"
+
+        class Detector:
+            def detect(self, sessions):
+                return AttackResult(attack_type="PortScan", severity="high", mitre_id="T1046", src_ip=ip, description=f"{ip} scanned")
+        monkeypatch.setattr(engine, "_SECURITY_DETECTORS", (Detector,))
+        s = SessionModel(session_id="00000000-0000-4000-8000-000000000001", src_ip=ip, dst_ip="192.0.2.1", src_port=1, dst_port=443, protocol="TCP",
+                         start_ts=T0, end_ts=T0 + 1, bytes_sent=0, bytes_recv=0, packet_count=1, payload_length=0)
+        f = diagnose(ParsedCapture(sessions=[s], source_type="fortigate"))["findings"][0]
+        assert f["endpoints"]["src"] == "" and f["clients"] == [] and "<b>" not in f["title"] and "\u202e" not in str(f["why"])
+
+
+def test_query_is_not_written_to_the_console():
+    """주소 줄을 통째로 적는 서버 기록은 끄고, 앱의 기록(경로만)은 남긴다."""
+    root = Path(__file__).parent.parent
+    for name in ("launcher.py", "backend/main.py"):
+        calls = [n for n in ast.walk(ast.parse((root / name).read_text(encoding="utf-8-sig"))) if isinstance(n, ast.Call)
+                 and ast.unparse(n.func) == "uvicorn.run"]
+        assert calls and all(any(k.arg == "access_log" and k.value.value is False for k in c.keywords) for c in calls), name
+
+
+def test_app_log_keeps_the_path_only(ask, capsys):
+    ask(TestSearch().capture(), "192.0.2.123")
+    text = capsys.readouterr().out
+    assert "/api/diagnosis/" in text and "192.0.2.123" not in text

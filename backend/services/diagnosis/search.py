@@ -123,7 +123,7 @@ def _addresses(s, source: str) -> list[str]:
     if source == "har":                     # 기록에 적힌 주소만. 파서가 채운 자리 값은 주소가 아니다
         real = (s.meta or {}).get("server_ip") or ("" if s.confidence == "low" else s.dst_ip)
         return [real] if address(real) else []
-    return [s.src_ip, s.dst_ip]
+    return [a for a in (address(s.src_ip), address(s.dst_ip)) if a]
 
 
 def _has_address(s, ip: str, port: int, source: str) -> bool:

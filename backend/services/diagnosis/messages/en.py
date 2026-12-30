@@ -183,9 +183,12 @@ EN = {
     "step.pick_address": 'Search again with the address of one PC or server in this range. A capture command for that address will be shown',
     # 명령 옆의 안내
     "notice.capture": 'Ctrl+C to stop. Run when traffic is low. Output includes traffic content.',
-    "notice.nat": 'With NAT the PC address differs.',
+    "notice.nat": 'With NAT, the PC or server address may change and packets may not appear. That does not mean they were blocked.',
     "notice.debug_flow": 'Pasting runs every line except the last. If a filter line shows an error, do not press Enter. Debug settings already in use may change.',
     "notice.blocked": 'Command not created: the address could not be verified',
+    "notice.blocked_port": 'Command not created: the port could not be verified',
+    "notice.blocked_both": 'Command not created: the address and port could not be verified',
+    "notice.link_local": 'Command not created: a link-local address also needs the network interface',
     # 증거 설명
     "ev.syn": 'Connection request',
     "ev.syn_first": 'First connection request',

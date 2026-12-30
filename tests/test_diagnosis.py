@@ -760,7 +760,7 @@ class TestCommands:
         from services.diagnosis.wording import command
         assert command("connect", "2001:DB8:0:0::1", port=443)["command"] == \
             "Test-NetConnection -ComputerName 2001:db8::1 -Port 443"
-        assert command("openssl", "2001:db8::1", port=443)["command"] == "openssl s_client -connect [2001:db8::1]:443"
+        assert command("openssl", "2001:db8::1", port=443)["command"] == "openssl s_client -connect '[2001:db8::1]:443'"
 
     def test_every_command_says_where_to_run(self):
         from services.diagnosis.wording import command
