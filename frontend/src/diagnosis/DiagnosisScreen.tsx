@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { getDiagnosis, getFlow, getHar, HttpError, type FlowData } from '../api'
+import { getDiagnosis, getFlow, getHar, HttpError, type FlowData, type HarEntry } from '../api'
 import type { Diagnosis, Evidence, Finding, Lang, Limit, Step } from './types'
 import { say } from './say'
 import { translator, type T, type UiKey } from './ui'
+import { drawFinding, example, took } from './flow'
+import { FlowPicture, Requests } from './Picture'
 import {
-  clock, firstRow, handoff, handoffPlain, isProblem, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
+  clock, firstRow, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
   placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, whoWhere, zone,
 } from './rules'
 import './diagnosis.css'
@@ -46,17 +48,17 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const [all, setAll] = useState(false)
   const [openNotes, setOpenNotes] = useState(false)
   const [openSecurity, setOpenSecurity] = useState(false)
-  const [hosts, setHosts] = useState<Record<string, string>>({})
+  const [entries, setEntries] = useState<HarEntry[]>([])
   const search = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const stop = new AbortController()
-    setBase(null); setFound(null); setError(null); setInput(''); setSel(null)
+    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([])
     getDiagnosis(uploadId, undefined, stop.signal)
       .then(d => { setBase(d); setSel(firstRow(d)) })
       .catch(e => { if (!stop.signal.aborted) setError(e instanceof HttpError ? e.status : 0) })
     if (har) {
-      getHar(uploadId).then(h => { if (!stop.signal.aborted) setHosts(Object.fromEntries(h.entries.map(e => [e.session_id, e.host]))) }).catch(() => { /* 없으면 주소 기록 없음 */ })
+      getHar(uploadId).then(h => { if (!stop.signal.aborted) setEntries(h.entries) }).catch(() => { /* 없으면 주소 기록 없음 */ })
     }
     return () => { stop.abort(); search.current?.abort() }
   }, [uploadId, har, attempt])
@@ -76,7 +78,8 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const copy = useCallback(async (text: string) => toast(await copyText(text) ? t('copied') : t('copy.failed')), [t, toast])
 
   const d = found?.d ?? base
-  const hostOf = useCallback((e: Evidence) => hosts[e.session_id], [hosts])
+  const hosts = useMemo(() => Object.fromEntries(entries.map(e => [e.session_id, e.host])), [entries])
+  const hostOf = useCallback((e: Evidence): string | undefined => hosts[e.session_id], [hosts])
   const header = (
     <header className="dx-head">
       <b className="dx-brand">WireBoard</b>
@@ -177,7 +180,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
                 </tbody>
               </table>
             </section>
-            <EvidenceCard key={sel ?? 'none'} uploadId={uploadId} f={picked} t={t} lang={lang} har={har} hostOf={hostOf} onFlow={onFlow} />
+            <PictureCard key={sel ?? 'none'} uploadId={uploadId} d={d} f={picked} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} />
           </div>
           <Answer key={`${sel}-${found?.text ?? ''}`} d={d} f={picked} asked={found?.text ?? ''} byAddress={!!d.search && sel !== null && d.search.by_address.includes(sel)}
             t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} />
@@ -213,43 +216,65 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
   )
 }
 
-// ── 증거 ─────────────────────────────────────────────────────────────────────
+// ── 패킷 그림 ─────────────────────────────────────────────────────────────────────
 
-function EvidenceCard({ uploadId, f, t, lang, har, hostOf, onFlow }: {
-  uploadId: string; f?: Finding; t: T; lang: Lang; har: boolean; hostOf: HostOf; onFlow: Props['onFlow']
+const EVERY = 5000       // 화면에 한꺼번에 그릴 HAR 요청의 상한
+
+function PictureCard({ uploadId, d, f, t, lang, har, entries, onFlow }: {
+  uploadId: string; d: Diagnosis; f?: Finding; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']
 }) {
   const [flows, setFlows] = useState<Record<string, FlowData>>({})
   useEffect(() => {
     if (!f || har) return
     let gone = false
     for (const id of new Set(f.evidence.map(e => e.session_id))) {
-      getFlow(uploadId, id).then(x => { if (!gone) setFlows(v => ({ ...v, [id]: x })) }).catch(() => { /* 시각 없이 보인다 */ })
+      getFlow(uploadId, id).then(x => { if (!gone) setFlows(v => ({ ...v, [id]: x })) }).catch(() => { /* 그리지 못하면 목록으로 남는다 */ })
     }
     return () => { gone = true }
   }, [uploadId, f, har])
-  if (!f) return null
-  // 요청 하나에 순번 0 과 1 이 함께 오는 HAR 은 요청마다 한 줄로 보인다
-  const list = har ? f.evidence.filter((e, i) => f.evidence.findIndex(x => x.session_id === e.session_id) === i) : f.evidence
-  if (!list.length) return null
+
+  if (har) {
+    if (!entries.length) return null
+    const picked = new Set(f?.evidence.map(e => e.session_id))
+    const states = new Map(d.findings.filter(x => x.category === 'failure').reverse().flatMap(x => x.evidence.map(e => [e.session_id, stateOf(x)] as const)))
+    const list = entries.slice(0, EVERY).map(e => ({
+      id: e.session_id, name: pathOf(e.url), start: e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
+      state: states.get(e.session_id) ?? 'unk' as const, on: picked.has(e.session_id),
+    }))
+    return (
+      <section className="dx-card dx-pic"><h2>{t('flow.requests')} <small>{t('evidence.hint')}</small></h2>
+        <Requests list={list} label={t('flow.requests')} seconds={ms => took(ms, lang)} onOpen={id => onFlow(id, null)} /></section>
+    )
+  }
+  if (!f?.evidence.length) return null
+  const drawn = drawFinding(f, flows, lang, t, onFlow)
+  const state = stateOf(f)
   return (
-    <section className="dx-card dx-ev">
-      <h2>{t(har ? 'evidence.title.har' : 'evidence.title')} <small>{t('evidence.hint')}</small></h2>
-      <ol>
-        {list.map((e, i) => {
-          const p = flows[e.session_id]?.packets[e.packet_index], s = flows[e.session_id]?.session
-          return (
-            <li key={i}><button onClick={() => onFlow(e.session_id, har ? null : e.packet_index)}>
-              <span className="dx-mono dx-t2">{p ? clock(p.ts) : ''}</span>
-              <span className="dx-mono">{p && s ? `${p.direction === 'fwd' ? s.src_ip : s.dst_ip} →` : har ? hostOf(e) ?? '' : ''}</span>
-              <span>{say(lang, e.note_msg, e.note)}{p?.flags && p.flags !== '—' && <small className="dx-mono"> {p.flags}</small>}</span>
-              <small className="dx-t2">{har ? '' : t('evidence.index', { n: e.packet_index + 1 })}</small>
-            </button></li>
-          )
-        })}
-      </ol>
+    <section className="dx-card dx-pic">
+      <div className="dx-pair">
+        <div><h2>{t(state === 'bad' ? 'flow.title' : state === 'slow' ? 'flow.title.slow' : 'flow.title.seen')} <small>{t('evidence.hint')}</small></h2>
+          {drawn && <FlowPicture flow={drawn.flow} label={t('flow.title.seen')} />}</div>
+        <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(f, t)} label={t('flow.example')} example /></div>
+      </div>
+      {drawn && drawn.others.length > 0 && (
+        <div className="dx-others"><span className="dx-t2">{t('flow.others')}</span>
+          {drawn.others.map((e, i) => {
+            const x = flows[e.session_id], p = x?.packets[e.packet_index]
+            return <button key={i} className="dx-b dx-mono" onClick={() => onFlow(e.session_id, e.packet_index)}>
+              {p ? `${clock(p.ts)} ${p.direction === 'fwd' ? x.session.src_ip : x.session.dst_ip}` : t('evidence.index', { n: e.packet_index + 1 })}</button>
+          })}
+        </div>
+      )}
     </section>
   )
 }
+
+const stateOf = (f: Finding): 'bad' | 'slow' | 'unk' => {
+  if (f.category !== 'failure' || f.confidence === 'inconclusive') return 'unk'
+  return isSlow(f.kind) ? 'slow' : 'bad'
+}
+/** 요청 주소에서 이름과 ? 뒤를 뺀 것 */
+const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#].*$/s, '') || '/'
 
 // ── 답 ──────────────────────────────────────────────────────────────────────
 

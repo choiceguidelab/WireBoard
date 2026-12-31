@@ -812,7 +812,7 @@ class TestScope:
             for t in (0, 1, 3):
                 cap.tcp(t, f"192.0.2.{20 + i}", 50000, S, 443, SYN, 5)
         f = only(run(cap))
-        assert f["affected_sessions"] == 10 and "외 9곳" in f["title"] and len(f["evidence"]) <= 6
+        assert f["affected_sessions"] == 10 and "외 9대" in f["title"] and len(f["evidence"]) <= 6
 
     def test_blocked_comes_before_slow(self, run):
         cap = Cap()

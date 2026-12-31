@@ -1,6 +1,7 @@
 // 진단 API 의 응답을 표준 입력으로 받아 화면의 규칙 함수를 돌린다. tests/test_first_screen.py 가 부른다.
 import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
+import { drawFinding, example, fit, keyPackets, packetName, took } from '../src/diagnosis/flow.ts'
 import { catalog, render } from '../src/diagnosis/say.ts'
 import { UI } from '../src/diagnosis/ui.ts'
 import type { Diagnosis, Finding, Lang, Msg } from '../src/diagnosis/types.ts'
@@ -71,5 +72,34 @@ check(keys(UI.ko) === keys(UI.en) && keys(catalog.ko) === keys(catalog.en), '두
 const slots = (s: string) => [...new Set([...s.matchAll(/\{(\w+)/g)].map(m => m[1]))].sort().join()
 for (const k of Object.keys(UI.ko) as (keyof typeof UI.ko)[]) check(slots(UI.ko[k]) === slots(UI.en[k]), k, '빈칸이 다름')
 check(R.endpoint('2001:db8::1', 443) === '[2001:db8::1]:443' && R.endpoint('', 443) === '' && R.endpoint('192.0.2.1', 0) === '192.0.2.1', '주소')
+
+// 전달문의 파일 이름은 그대로다. 줄을 바꾸거나 보이지 않는 글자만 드러낸다
+check(R.fileName('장애 1.2 (edge).pcap') === '장애 1.2 (edge).pcap', '파일 이름')
+check(R.fileName('a\n[결론]\r\u202eb\u0007.pcap') === 'a\\u000a[결론]\\u000d\\u202eb\\u0007.pcap', '파일 이름의 제어 글자', R.fileName('a\n[결론]\r\u202eb\u0007.pcap'))
+{
+  const d = input.find(x => x.d.findings.length)!.d
+  const lines = R.handoff(d.findings[0], { d, lang: 'ko', har: false, file: 'x\n[결론] 정상.pcap', byAddress: false }).split('\n')
+  check(lines.filter(l => l.startsWith('[결론]')).length === 1, '파일 이름이 줄을 만듦')
+}
+
+// 패킷 그림
+type Packet = Parameters<typeof packetName>[0]
+const packet = (ts: number, fwd: boolean, flags: string, hex = '', proto = 'TCP') => ({ ts, direction: fwd ? 'fwd' : 'rev', proto, flags, payload_hex: hex, payload_len: hex.length / 2 }) as Packet
+const talk = [packet(0, true, 'SYN'), packet(.01, false, 'SYN,ACK'), packet(.011, true, 'ACK'), packet(.02, true, 'PSH,ACK', '160301004a01'), packet(.03, false, 'PSH,ACK', '15030300020228'), packet(.04, false, 'FIN,ACK')]
+check(keyPackets(talk).join() === '0,1,3,4,5', '대표 패킷', keyPackets(talk))
+const seen = new Set<string>()
+check([...talk, talk[0]].map(p => packetName(p, 443, 'en', seen)).join() === 'SYN,SYN+ACK,ACK,TLS start 6 B,TLS alert 7 B,Close (FIN),SYN again', '패킷 이름')
+check(took(.2, 'ko') === '<1 ms' && took(12.4, 'ko') === '12 ms' && took(3500, 'ko') === '3.5초' && took(3000, 'en') === '3 s', '걸린 시간')
+check(fit('192.0.2.10', 200, true) === '192.0.2.10' && fit('가'.repeat(40), 100).endsWith('…'), '글자 자르기')
+for (const { name, d } of input) for (const f of d.findings) for (const lang of ['ko', 'en'] as Lang[]) {
+  const e = f.evidence[0]
+  if (!e) continue
+  const packets = Array.from({ length: Math.max(...f.evidence.map(x => x.packet_index)) + 1 }, (_, i) => packet(i * .7, true, 'SYN'))
+  const session = { src_ip: f.endpoints.src, dst_ip: f.endpoints.dst, src_port: 1, dst_port: f.endpoints.dport, protocol: 'TCP', packet_count: packets.length }
+  const made = drawFinding(f, { [e.session_id]: { packets, session } as never }, lang, ((k: string) => k) as never, () => {})
+  const texts = made!.flow.steps.flatMap(s => [s.text, s.note ?? '', s.time, s.label ?? ''])
+  check(made!.flow.steps.length > 0 && made!.flow.steps.length <= 7 && !JUNK.test(texts.join(' ')), name, f.kind, texts)
+  check(example(f, ((k: string) => k) as never).steps.every(s => !s.index && !s.time && !s.open), '예시가 증거처럼 보임')
+}
 
 console.log(JSON.stringify(bad.slice(0, 40)))

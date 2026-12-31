@@ -5,7 +5,7 @@ KO = {
     "who.client": '클라이언트',
     "who.server": '서버',
     "path.one": '{client} → {to}',
-    "path.many": '{client} 외 {others}곳 → {to}',
+    "path.many": '{client} 외 {others}대 → {to}',
     "path.browser": '브라우저 → {host}',
     "names.one": '{name}',
     "names.unread": '(읽지 못한 이름)',

@@ -555,7 +555,7 @@
   "one_way.title": "{path} 통신이 한쪽 방향만 보입니다.",
   "packet_loss.title": "{client} ↔ {server} 사이에서 패킷을 다시 보낸 비율이 {rate:%} 입니다. 손실이 의심됩니다.",
   "path.browser": "브라우저 → {host}",
-  "path.many": "{client} 외 {others}곳 → {to}",
+  "path.many": "{client} 외 {others}대 → {to}",
   "path.one": "{client} → {to}",
   "peer_silent.title": "{path} 통신 도중 {who}의 답이 끊겼습니다.",
   "ping_no_reply.title": "{client} → {server} 핑에 답이 없거나 일부만 왔습니다.",

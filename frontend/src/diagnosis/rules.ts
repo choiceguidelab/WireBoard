@@ -28,6 +28,8 @@ const LABELS: Record<string, [ko: string, en: string]> = {
 const has = (kind: string) => Object.prototype.hasOwnProperty.call(LABELS, kind)
 const SLOW = new Set(['slow_response', 'slow_connect', 'dns_slow', 'high_latency', 'packet_loss', 'loss_stall', 'zero_window'])
 
+export const isSlow = (kind: string) => SLOW.has(kind)
+
 export function kindLabel(kind: string, lang: Lang): string {
   if (kind.startsWith('security_')) return lang === 'ko' ? '보안 신호' : 'Security signal'
   return has(kind) ? LABELS[kind][lang === 'ko' ? 0 : 1] : translator(lang)('cell.problem')
@@ -223,6 +225,9 @@ const NAMES_IN_NOTE = 5
 /** 눌러서 열리지 않게 하고, 요청의 ? 와 # 뒤는 뺀다. 보이지 않는 글자는 서버가 이미 바꿨다 */
 const defang = (s: string) => s.replace(/[?#].*$/s, '').replace(/^(\w+:\/\/)[^/@]*@/, '$1').replace(/\./g, '[.]')
 
+/** 파일 이름은 그대로 쓰고, 줄을 바꾸거나 보이지 않는 글자만 \\u000a 처럼 보이게 적는다 */
+export const fileName = (s: string) => s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, c => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`)
+
 export interface NoteContext { d: Diagnosis; lang: Lang; har: boolean; file: string; byAddress: boolean }
 
 function tail(d: Diagnosis, lang: Lang): string[] {
@@ -265,7 +270,7 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
     `${L('시각', 'Time')} ${time ? `${time} ${zone(f.first_seen!)}` : t('time.none')}`,
     `${L('확실한 정도', 'Confidence')} ${t(`conf.${f.confidence}`)}`,
     `${L('어느 쪽', 'Which side')} ${sideText(f, t)}`,
-    `${L('증거', 'Evidence')} ${ko ? '파일' : 'File'} "${defang(file)}"`,
+    `${L('증거', 'Evidence')} ${ko ? '파일' : 'File'} "${fileName(file)}"`,
     ...evidence,
     cannot.length ? `${L('이 캡처로 알 수 없는 것', 'Cannot tell from this capture')} ${cannot.join(' / ')}` : '',
     ...tail(d, lang),
@@ -279,7 +284,7 @@ export function handoffPlain(title: string, why: string, { d, lang, file }: Pick
   return [
     `[${ko ? '결론' : 'Finding'}] ${title}`, why ? `[${ko ? '근거' : 'Basis'}] ${why}` : '',
     `[${ko ? '시각' : 'Time'}] ${time ? `${time} ${zone(d.capture.start!)}` : t('time.none')}`,
-    `[${ko ? '증거' : 'Evidence'}] ${ko ? '파일' : 'File'} "${defang(file)}"`,
+    `[${ko ? '증거' : 'Evidence'}] ${ko ? '파일' : 'File'} "${fileName(file)}"`,
     ...tail(d, lang),
     `[${ko ? '요청' : 'Request'}] ${ko ? '증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.' : 'Please send the exact time of the symptom and the PC address.'}`,
   ].filter(Boolean).join('\n')
