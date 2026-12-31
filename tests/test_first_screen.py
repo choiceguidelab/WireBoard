@@ -12,6 +12,11 @@ from test_diagnosis import C, D, S, Cap, dns, web
 from test_diagnosis_reuse import BAD
 from test_diagnosis_screen import ask  # noqa: F401
 
+from services.diagnosis.wording import clean
+
+# 화면과 서버가 같은 규칙으로 거르는지 볼 글자들
+ODD = ["보통 이름 #1.pcap", "a\nb\r\tc", "x\u202egnp.exe", "\u200b\u2066\ufeff", "\u3164\ufe0f\u2800", "\x00\x1b[31m\x7f\x85", "\u2028\u2029\u00a0\u3000", "\U000e0101\U0001d159",
+       "가" * 119, "가" * 120, "가" * 121, "\n" * 90, "😀" * 130, "e\u0301\ue000"]
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = ROOT / "frontend" / "tests" / "check.ts"
 
@@ -71,6 +76,6 @@ def test_rules_on_real_answers(ask):  # noqa: F811
     answers += [{"name": "har", "har": True, "d": d} for d in ask(json.dumps(har).encode(), None, name="a.har")]
     kinds = {f["kind"] for a in answers for f in a["d"]["findings"]}
     assert len(kinds) >= 16 and {a["d"]["status"] for a in answers} == {"problem", "no_problem_found", "inconclusive"}, kinds
-    got = subprocess.run([_node(), "--experimental-strip-types", "--no-warnings", str(CHECK)], input=json.dumps(answers), capture_output=True, text=True, encoding="utf-8")
+    got = subprocess.run([_node(), "--experimental-strip-types", "--no-warnings", str(CHECK), json.dumps([{"raw": x, "out": clean(x)} for x in ODD])], input=json.dumps(answers), capture_output=True, text=True, encoding="utf-8")
     assert got.returncode == 0, got.stderr
     assert json.loads(got.stdout) == []

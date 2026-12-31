@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
 import { drawFinding, example, fit, keyPackets, packetName, drawOne } from '../src/diagnosis/flow.ts'
 import { took } from '../src/diagnosis/took.ts'
+import { clean } from '../src/diagnosis/clean.ts'
 import { catalog, render } from '../src/diagnosis/say.ts'
 import { translator, UI } from '../src/diagnosis/ui.ts'
 import type { Diagnosis, Finding, Lang, Msg } from '../src/diagnosis/types.ts'
@@ -88,9 +89,11 @@ const slots = (s: string) => [...new Set([...s.matchAll(/\{(\w+)/g)].map(m => m[
 for (const k of Object.keys(UI.ko) as (keyof typeof UI.ko)[]) check(slots(UI.ko[k]) === slots(UI.en[k]), k, '빈칸이 다름')
 check(R.endpoint('2001:db8::1', 443) === '[2001:db8::1]:443' && R.endpoint('', 443) === '' && R.endpoint('192.0.2.1', 0) === '192.0.2.1', '주소')
 
-// 전달문의 파일 이름은 그대로다. 줄을 바꾸거나 보이지 않는 글자만 드러낸다
-check(R.fileName('장애 1.2 (edge).pcap') === '장애 1.2 (edge).pcap', '파일 이름')
-check(R.fileName('a\n[결론]\r\u202eb\u0007.pcap') === 'a\\u000a[결론]\\u000d\\u202eb\\u0007.pcap', '파일 이름의 제어 글자', R.fileName('a\n[결론]\r\u202eb\u0007.pcap'))
+// 파일 이름은 그대로 쓴다. 줄바꿈, 제어 글자, 방향을 바꾸거나 보이지 않는 글자만 드러낸다
+check(clean('장애 #3 1.2 (edge)?.pcap') === '장애 #3 1.2 (edge)?.pcap', '파일 이름')
+for (const { raw, out } of JSON.parse(process.argv[2] ?? '[]') as { raw: string; out: string }[]) check(clean(raw) === out && clean(out) === out, '서버의 규칙과 다름', raw, clean(raw), out)
+for (const [text, host] of [['https://user:pw@erp.example.com:8443/a/b?token=SECRET#x', 'erp[.]example[.]com:8443'], ['erp.example.com/a?token=SECRET', 'erp[.]example[.]com'], ['//erp.example.com?SECRET', 'erp[.]example[.]com'],
+  ['192.0.2.10', '192.0.2.10'], ['198.51.100.0/24', '198.51.100.0/24'], ['2001:db8::1', '2001:db8::1'], ['http://192.0.2.10/?SECRET', '192.0.2.10']]) check(R.askedHost(text) === host, '찾은 글자', text, R.askedHost(text))
 {
   const d = input.find(x => x.d.findings.length)!.d
   const lines = R.handoff(d.findings[0], { d, lang: 'ko', har: false, file: 'x\n[결론] 정상.pcap', byAddress: false }).split('\n')

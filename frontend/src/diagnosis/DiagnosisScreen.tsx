@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getDiagnosis, getFlow, getHar, HttpError, type FlowData, type HarEntry } from '../api'
 import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Step } from './types'
+import { clean } from './clean'
 import { say } from './say'
 import { translator, type T, type UiKey } from './ui'
 import { drawFinding, drawOne, example, type Flow } from './flow'
 import { FlowPicture, Requests, TimeBand } from './Picture'
 import { took } from './took'
 import {
-  bandsOf, clock, firstRow, GROUP_ROWS, TABLE_ROWS, groupCell, groupEnds, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
+  askedHost, bandsOf, clock, firstRow, GROUP_ROWS, TABLE_ROWS, groupCell, groupEnds, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
   placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, whoWhere, zone,
 } from './rules'
 import './diagnosis.css'
@@ -18,6 +19,8 @@ interface Props {
   onFlow: (sessionId: string, packet: number | null) => void
   onPackets: () => void; onTools: () => void; onNew: () => void
   exports: { label: string; run: () => void }[]
+  /** 다른 화면에 갔다 와도 남길, 찾던 글자 */
+  asked: { current: { id: string; text: string } }
   toast: (text: string) => void
 }
 
@@ -35,7 +38,7 @@ async function copyText(text: string): Promise<boolean> {
   return done
 }
 
-export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, onFlow, onPackets, onTools, onNew, exports, toast }: Props) {
+export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, onFlow, onPackets, onTools, onNew, exports, asked, toast }: Props) {
   const t = useMemo(() => translator(lang), [lang])
   const har = sourceType === 'har'
   const [base, setBase] = useState<Diagnosis | null>(null)
@@ -53,42 +56,45 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const [openSecurity, setOpenSecurity] = useState(false)
   const [entries, setEntries] = useState<HarEntry[]>([])
   const search = useRef<AbortController | null>(null)
-
-  useEffect(() => {
-    const stop = new AbortController()
-    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([]); setGroup(null); setOpenGroups(false)
-    getDiagnosis(uploadId, undefined, stop.signal)
-      .then(d => { setBase(d); setSel(firstRow(d)) })
-      .catch(e => { if (!stop.signal.aborted) setError(e instanceof HttpError ? e.status : 0) })
-    if (har) {
-      getHar(uploadId).then(h => { if (!stop.signal.aborted) setEntries(h.entries) }).catch(() => { /* 없으면 주소 기록 없음 */ })
-    }
-    return () => { stop.abort(); search.current?.abort() }
-  }, [uploadId, har, attempt])
+  const whole = useRef<Diagnosis | null>(null)
 
   const ask = useCallback((text: string) => {
     search.current?.abort()
     setSearchFailed(false); setOpenNotes(false); setAll(false); setGroup(null); setOpenGroups(false)
     const q = text.trim()
-    if (!q) { setBusy(false); setFound(null); setSel(base ? firstRow(base) : null); return }
+    asked.current = { id: uploadId, text: q }
+    if (!q) { setBusy(false); setFound(null); setSel(whole.current ? firstRow(whole.current) : null); return }
     const stop = search.current = new AbortController()
     setBusy(true)
     getDiagnosis(uploadId, q, stop.signal)
       .then(d => { setFound({ text: q, d }); setSel(firstRow(d)); setOpenNotes(!!d.search?.notes.length); setBusy(false) })
       .catch(() => { if (!stop.signal.aborted) { setBusy(false); setSearchFailed(true) } })
-  }, [uploadId, base])
+  }, [uploadId, asked])
+
+  useEffect(() => {
+    const stop = new AbortController()
+    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([]); setGroup(null); setOpenGroups(false)
+    getDiagnosis(uploadId, undefined, stop.signal)
+      .then(d => { setBase(d); setSel(firstRow(d)); if (asked.current.id === uploadId && asked.current.text) { setInput(asked.current.text); ask(asked.current.text) } })
+      .catch(e => { if (!stop.signal.aborted) setError(e instanceof HttpError ? e.status : 0) })
+    if (har) {
+      getHar(uploadId).then(h => { if (!stop.signal.aborted) setEntries(h.entries) }).catch(() => { /* 없으면 주소 기록 없음 */ })
+    }
+    return () => { stop.abort(); search.current?.abort() }
+  }, [uploadId, har, attempt, ask, asked])
 
   const copy = useCallback(async (text: string) => toast(await copyText(text) ? t('copied') : t('copy.failed')), [t, toast])
 
+  whole.current = base
   const d = found?.d ?? base
-  const hosts = useMemo(() => Object.fromEntries(entries.map(e => [e.session_id, e.host])), [entries])
+  const hosts = useMemo(() => Object.fromEntries(entries.map(e => [e.session_id, clean(e.host)])), [entries])
   const hostOf = useCallback((e: Evidence): string | undefined => hosts[e.session_id], [hosts])
   const header = (
     <header className="dx-head">
       <b className="dx-brand">WireBoard</b>
       <span className="dx-mono dx-file" title={filename}>{filename}</span>
       {d && <span className="dx-t2">{t(har ? 'head.requests' : d.partial ? 'head.read' : 'head.connections', { n: d.coverage.connections })} · {
-        span(d.capture.start, d.capture.end) ?? t('time.none')}{d.capture.start !== null && ` (${zone(d.capture.start)})`}</span>}
+        span(d.capture.start, d.capture.end, true) ?? t('time.none')}{d.capture.start !== null && ` (${zone(d.capture.start)})`}</span>}
       <nav>
         <button className="dx-b" onClick={onPackets}>{t('nav.packets')}</button>
         <button className="dx-b" onClick={onTools}>{t('nav.tools')}</button>
@@ -234,7 +240,7 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
   return (
     <tr className={selected ? 'dx-on' : ''} onClick={onPick}>
       <td><button className="dx-who" aria-pressed={selected} onClick={e => { e.stopPropagation(); onPick() }}>
-        <span className="dx-mono">{who} → {where}</span><small>{small}</small></button></td>
+        <Ends who={who} where={where} /><small>{small}</small></button></td>
       {STAGES.map(s => {
         const c = stageCell(f, s, lang)
         return <td key={s}><span className={`dx-tag dx-${c.state}`} title={c.label} aria-label={c.label}>{MARK[c.state]}{c.text && ` ${c.text}`}</span></td>
@@ -243,13 +249,17 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
   )
 }
 
+/** 주소와 포트는 숫자 중간에서 나뉘지 않게 한 덩어리로 둔다. 긴 이름은 접힌다 */
+const Ends = ({ who, where }: { who: string; where: string }) =>
+  <span className="dx-mono"><span className="dx-end">{who} →</span> <span className={where.length <= 21 ? 'dx-end dx-nw' : 'dx-end'}>{where}</span></span>
+
 function GroupRow({ g, selected, onPick, lang, t, calm, count }: { g: Group; selected: boolean; onPick: () => void; lang: Lang; t: T; calm: boolean; count: string }) {
   const { who, where } = groupEnds(g, t)
   const small = [g.kind === 'dns' ? t('normal.dns') : g.kind === 'ping' ? 'ICMP' : g.kind === 'har' ? '' : g.name, count].filter(Boolean).join(' · ')
   return (
     <tr className={selected ? 'dx-on' : ''} onClick={onPick}>
       <td><button className="dx-who" aria-pressed={selected} onClick={e => { e.stopPropagation(); onPick() }}>
-        <span className="dx-mono">{who} → {where}</span><small>{small}</small></button></td>
+        <Ends who={who} where={where} /><small>{small}</small></button></td>
       {STAGES.map(s => {
         const c = groupCell(g, s, lang, calm)
         return <td key={s}><span className={`dx-tag dx-${c.state}`} title={c.label} aria-label={c.label}>{c.mark}{c.text && ` ${c.text}`}</span></td>
@@ -282,7 +292,7 @@ function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow 
     const picked = new Set(f ? f.evidence.map(e => e.session_id) : g ? [g.session_id] : [])
     const states = new Map(d.findings.filter(x => x.category === 'failure').reverse().flatMap(x => x.evidence.map(e => [e.session_id, stateOf(x)] as const)))
     const list = entries.slice(0, EVERY).map(e => ({
-      id: e.session_id, name: pathOf(e.url), start: e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
+      id: e.session_id, name: pathOf(e.url), at: d.capture.start !== null ? clock(d.capture.start + e.start_offset_ms / 1000) : '', start: e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
       state: states.get(e.session_id) ?? 'unk' as const, on: picked.has(e.session_id),
     }))
     return (
@@ -332,7 +342,7 @@ const stateOf = (f: Finding): 'bad' | 'slow' | 'unk' => {
   return isSlow(f.kind) ? 'slow' : 'bad'
 }
 /** 요청 주소에서 이름과 ? 뒤를 뺀 것 */
-const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#].*$/s, '') || '/'
+const pathOf = (url: string) => clean(url.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#].*$/s, '') || '/')
 
 // ── 답 ──────────────────────────────────────────────────────────────────────
 
@@ -350,13 +360,18 @@ const localStep = (text: string): Step => ({ text, text_msg: undefined as never,
 function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf, copy, onPick, onAsk }: AnswerProps) {
   const places = placeLimits(d), s = d.search, result = modeOfSearch(d), info = f?.category === 'info'
   const lines = (list: Limit[]) => list.map(x => limitText(x, d, lang))
-  let title = '', body: string[] = [], steps: Step[], cannot: string[] = []
+  let title = '', lead = '', body: string[] = [], steps: Step[], cannot: string[] = []
   const above: string[] = []
+  /** text: 찾은 글자를 어떻게 쓸지. 전달문에는 URL 의 뒷부분을 넣지 않는다 */
+  const searchTitle = (text: string) => !s ? '' : result === 'no_problem' ? t('answer.search.none') : result === 'not_in_capture' ? t('answer.search.absent', { text })
+    : say(lang, s.result === 'no_problem' ? { key: 'search.partly_read', params: { text: { text } } } : s.title_msg, s.title, () => text)
   const inGroup = !!f && !!asked && !byAddress && f.kind.startsWith('dns_') && f.names_total > 1 && isName(asked) && f.names[0]?.toLowerCase() !== asked.toLowerCase()
 
   if (f) {
     title = say(lang, f.title_msg, f.title)
     body = f.why.slice(0, 2).map((x, i) => say(lang, f.why_msg?.[i], x))
+    // 근거가 모자란 결론은 실패처럼 읽히지 않게, 판단할 수 없다는 말을 먼저 한다
+    if (f.category === 'failure' && f.confidence === 'inconclusive') { lead = title; title = t('answer.unsure') }
     cannot = f.cannot_tell.map((x, i) => say(lang, f.cannot_tell_msg?.[i], x))
     steps = f.next_steps
     if (byAddress) above.push(f.kind.startsWith('dns_') ? t('answer.by_address.dns') : t('answer.by_address', { text: asked }))
@@ -369,8 +384,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
     body = [`${who} → ${where}`]
     steps = []
   } else if (s) {
-    title = result === 'no_problem' ? t('answer.search.none') : result === 'not_in_capture' ? t('answer.search.absent', { text: asked })
-      : s.result === 'no_problem' ? say(lang, { key: 'search.partly_read', params: { text: { text: asked } } }, t('answer.unsure')) : say(lang, s.title_msg, s.title)
+    title = searchTitle(asked)
     if (result === 'not_in_capture') body = [t('answer.search.absent.why')]
     if (result === 'no_problem') body = [span(d.capture.start, d.capture.end) ?? t('time.none')]
     steps = s.next_steps
@@ -390,7 +404,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
   const missing = lines(places.body)
   const checked = !f && !g && !s && modeOf(d) === 'none' ? (['tcp', 'dns', 'udp', 'ping', 'har'] as const).filter(k => d.traffic.normal.kinds[k]).map(k => t(`checked.${k}`, { n: d.traffic.normal.kinds[k]! })) : []
   const pcList = !f && !g && !s ? d.traffic.pcs.slice(0, PCS_SHOWN) : []
-  const note = result === 'unsupported' || (g && !f) ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file }, checked)
+  const note = result === 'unsupported' || (g && !f) ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(s ? searchTitle(askedHost(asked)) : title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file }, checked)
   const about = f ?? g, time = about && span(about.first_seen, about.last_seen)
 
   return (
@@ -399,6 +413,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
         {info && <span className="dx-itag">{t('answer.note')}</span>}
         {above.map(x => <p key={x} className="dx-t2 dx-s">{x}</p>)}
         <h1>{title}</h1>
+        {lead && <p><b>{lead}</b></p>}
         {body.filter(Boolean).map((x, i) => <p key={i} className="dx-t2">{x}</p>)}
       </div>
       {places.partly.length > 0 && <div className="dx-partly" role="note"><b>{t('answer.partial')}</b> {lines(places.partly).join(' ')}</div>}
@@ -425,7 +440,8 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
         </dl>
       )}
       {checked.length > 0 && <div className="dx-checked"><h2>{t('checked.title')}</h2><ul>{checked.map(x => <li key={x}>{x}</li>)}</ul></div>}
-      {cannot.length > 0 && <p><b>{t('cannot.title')}:</b> <span className="dx-t2">{cannot.join(' ')}</span></p>}
+      {cannot.length === 1 && <p><b>{t('cannot.title')}:</b> <span className="dx-t2">{cannot[0]}</span></p>}
+      {cannot.length > 1 && <div className="dx-cannot"><b>{t('cannot.title')}</b><ul>{cannot.map(x => <li key={x}>{x}</li>)}</ul></div>}
       {places.folded.length > 0 && (
         <details className="dx-limits"><summary>{t('answer.limits', { n: places.folded.length })}</summary>
           <ul>{lines(places.folded).map(x => <li key={x}>{x}</li>)}</ul></details>

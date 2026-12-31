@@ -21,6 +21,7 @@ import { HarWaterfall } from './panels/HarWaterfall'
 import { TrafficOverview } from './panels/TrafficOverview'
 import { HttpError, uploadWithProgress } from './api'
 import { DiagnosisScreen, FileError, Waiting } from './diagnosis/DiagnosisScreen'
+import { clean } from './diagnosis/clean'
 import { translator } from './diagnosis/ui'
 import type { Lang } from './diagnosis/types'
 import './App.css'
@@ -340,6 +341,7 @@ export default function App() {
   const [flowPacket, setFlowPacket] = useState<number | null>(null)
   const setFlowSessionId = useCallback((id: string | null, packet: number | null = null) => { setFlowId(id); setFlowPacket(packet) }, [])
   const [diagnosis, setDiagnosis] = useState(false)
+  const asked = useRef({ id: '', text: '' })      // 진단 화면에서 찾던 글자
   const [lang, setLang] = useState<Lang>(firstLang)
   const [sent, setSent] = useState<number | undefined>(undefined)
   const [fileError, setFileError] = useState<number | null>(null)
@@ -379,6 +381,7 @@ export default function App() {
       setError('Supported formats: .pcap · .pcapng · .cap · .har · .log · .txt · .tcpdump')
       return
     }
+    const name = clean(file.name)           // 화면, 전달문, 최근 목록이 모두 이 이름을 쓴다
     const turn = ++latest.current
     setLoading(true)
     setLoadStep(0)
@@ -395,7 +398,7 @@ export default function App() {
       const up = DIAGNOSIS_FIRST ? await uploadWithProgress(file, setSent) : await uploadPcap(file)
       if (up.parse_warnings?.length) console.warn('Parse warnings:', up.parse_warnings)
 
-      const early = { uploadId: up.upload_id, filename: file.name, sessionCount: up.session_count, sourceType: up.source_type, pcapAvailable: !!up.pcap_available }
+      const early = { uploadId: up.upload_id, filename: name, sessionCount: up.session_count, sourceType: up.source_type, pcapAvailable: !!up.pcap_available }
       if (DIAGNOSIS_FIRST) { setMeta(early); setLoading(false); shown = true }
       setLoadStep(1)
       setLoadingMsg(`Analyzing patterns across ${up.session_count.toLocaleString()} sessions...`)
@@ -426,7 +429,7 @@ export default function App() {
         setLayer('overview')
       }
       setRecent(saveRecent({
-        filename: file.name,
+        filename: name,
         sessionCount: up.session_count,
         riskLevel: sum.risk_level,
         attackCount: data.panel10_attacks.length,
@@ -742,10 +745,7 @@ export default function App() {
         <DiagnosisScreen
           uploadId={meta.uploadId} filename={meta.filename} sourceType={meta.sourceType}
           lang={lang} onLang={changeLang} toast={showToast}
-          onFlow={(id, packet) => {
-            if (meta.sourceType === 'har') { setDiagnosis(false); setLayer('investigate'); setInvTab('har') }
-            else setFlowSessionId(id, packet)
-          }}
+          onFlow={setFlowSessionId} asked={asked}
           onPackets={() => { setDiagnosis(false); setLayer('investigate'); setInvTab('sessions') }}
           onTools={() => { setDiagnosis(false); setLayer('overview') }}
           onNew={resetToUpload}
@@ -790,7 +790,7 @@ export default function App() {
         <FlowViewer
           uploadId={meta.uploadId}
           sessionId={flowSessionId}
-          focusPacket={flowPacket}
+          focusPacket={flowPacket} noScore={!!onDiagnosis}
           onClose={() => setFlowSessionId(null)}
         />
       )}

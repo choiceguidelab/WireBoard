@@ -1,5 +1,6 @@
 // 진단 API 의 값을 화면의 자리와 글자로 바꾸는 규칙. 새로 판정하지 않는다. 뜻은 docs/design/first-screen/SPEC.md
 import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Span, Stage, StageName } from './types.ts'
+import { clean } from './clean.ts'
 import { say } from './say.ts'
 import { took } from './took.ts'
 import { translator, type T, type UiKey } from './ui.ts'
@@ -270,8 +271,12 @@ const NAMES_IN_NOTE = 5
 /** 눌러서 열리지 않게 하고, 요청의 ? 와 # 뒤는 뺀다. 보이지 않는 글자는 서버가 이미 바꿨다 */
 const defang = (s: string) => s.replace(/[?#].*$/s, '').replace(/^(\w+:\/\/)[^/@]*@/, '$1').replace(/\./g, '[.]')
 
-/** 파일 이름은 그대로 쓰고, 줄을 바꾸거나 보이지 않는 글자만 \\u000a 처럼 보이게 적는다 */
-export const fileName = (s: string) => s.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, c => `\\u${c.codePointAt(0)!.toString(16).padStart(4, '0')}`)
+/** 찾은 글자를 전달문에 쓸 때. URL 에는 로그인 값이 있을 수 있으므로 서버 이름만 남기고, 이름은 눌러지지 않게 쓴다 */
+export function askedHost(text: string): string {
+  const range = /^[\da-f.:]+\/\d{1,3}$/i.test(text.trim())
+  const host = range ? text.trim() : text.trim().replace(/^([a-z][\w+.-]*:)?\/\//i, '').replace(/[/?#\\].*$/s, '').replace(/^.*@/s, '')
+  return /[a-z\u0080-\uffff]/i.test(host) && (host.match(/:/g)?.length ?? 0) < 2 ? host.replace(/\./g, '[.]') : host
+}
 
 export interface NoteContext { d: Diagnosis; lang: Lang; har: boolean; file: string; byAddress: boolean }
 
@@ -305,7 +310,7 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
       : (ko ? '위 시각에 이 통신이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.' : 'Please check whether this traffic passed the device at the time above and, if blocked, by which policy.')
   const L = (k: string, e: string) => `[${ko ? k : e}]`
   return [
-    info ? `${L('참고', 'Note')} ${ko ? '문제로 세지 않음.' : 'Not counted as a problem.'} ${title}` : `${L('결론', 'Finding')} ${title}`,
+    info ? `${L('참고', 'Note')} ${ko ? '문제로 세지 않음.' : 'Not counted as a problem.'} ${title}` : `${L('결론', 'Finding')} ${f.category === 'failure' && f.confidence === 'inconclusive' ? `${t('answer.unsure')}. ` : ''}${title}`,
     `${L('근거', 'Basis')} ${why}`,
     `${L('대상', 'Endpoints')} ${from} → ${har && !f.endpoints.dst ? server : where}`,
     byAddress ? `${L('찾은 방법', 'Matched by')} ${ko ? '이름이 아니라 같은 주소로 찾음' : 'Same address, not the name'}` : '',
@@ -315,7 +320,7 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
     `${L('시각', 'Time')} ${time ? `${time} ${zone(f.first_seen!)}` : t('time.none')}`,
     `${L('확실한 정도', 'Confidence')} ${t(`conf.${f.confidence}`)}`,
     `${L('어느 쪽', 'Which side')} ${sideText(f, t)}`,
-    `${L('증거', 'Evidence')} ${ko ? '파일' : 'File'} "${fileName(file)}"`,
+    `${L('증거', 'Evidence')} ${ko ? '파일' : 'File'} "${clean(file)}"`,
     ...evidence,
     cannot.length ? `${L('이 캡처로 알 수 없는 것', 'Cannot tell from this capture')} ${cannot.join(' / ')}` : '',
     ...tail(d, lang),
@@ -330,7 +335,7 @@ export function handoffPlain(title: string, why: string, { d, lang, file }: Pick
     `[${ko ? '결론' : 'Finding'}] ${title}`, why ? `[${ko ? '근거' : 'Basis'}] ${why}` : '',
     ...checked.map(x => `[${ko ? '확인한 것' : 'Checked'}] ${x}`),
     `[${ko ? '시각' : 'Time'}] ${time ? `${time} ${zone(d.capture.start!)}` : t('time.none')}`,
-    `[${ko ? '증거' : 'Evidence'}] ${ko ? '파일' : 'File'} "${fileName(file)}"`,
+    `[${ko ? '증거' : 'Evidence'}] ${ko ? '파일' : 'File'} "${clean(file)}"`,
     ...tail(d, lang),
     `[${ko ? '요청' : 'Request'}] ${ko ? '증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.' : 'Please send the exact time of the symptom and the PC address.'}`,
   ].filter(Boolean).join('\n')

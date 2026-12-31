@@ -28,7 +28,7 @@ export function FlowPicture({ flow, label, example = false, tall = 96 }: { flow:
       const x1 = example ? 22 : 66, x2 = W - (example ? 22 : 40), mid = (x1 + x2) / 2
       const gaps = flow.steps.filter(s => s.gap).length
       const fixed = 32 + (flow.start ? 32 : 0) + gaps * 34 + (flow.end ? 24 : 4)
-      const row = Math.max(26, Math.min(tall, (H - fixed) / Math.max(flow.steps.length, 1)))
+      const row = Math.max(23, Math.min(tall, (H - fixed) / Math.max(flow.steps.length, 1)))
       const height = Math.max(fixed + row * flow.steps.length, Math.min(H, 60))
       let y = 30
       const shapes: ReactNode[] = []
@@ -111,11 +111,11 @@ export function TimeBand({ bands, start, end, cut, picked, label, unread, clock,
 }
 
 /** HAR 의 요청마다 시작과 걸린 시간 */
-export interface Request { id: string; name: string; start: number; ms: number; status: string; state: 'bad' | 'slow' | 'unk'; on: boolean }
+export interface Request { id: string; name: string; at: string; start: number; ms: number; status: string; state: 'bad' | 'slow' | 'unk'; on: boolean }
 export function Requests({ list, label, seconds, onOpen }: { list: Request[]; label: string; seconds: (ms: number) => string; onOpen: (id: string) => void }) {
   return (
     <Sized className="dx-fall">{(W, H) => {
-      const row = Math.max(22, Math.min(34, (H - 24) / Math.max(list.length, 1))), left = Math.min(230, W * .36), right = W - 96
+      const row = Math.max(22, Math.min(34, (H - 24) / Math.max(list.length, 1))), left = Math.min(300, W * .42), right = W - 96
       const total = Math.max(...list.map(r => r.start + r.ms), 1), X = (ms: number) => left + (right - left) * ms / total
       const height = row * list.length + 22
       return (
@@ -123,9 +123,9 @@ export function Requests({ list, label, seconds, onOpen }: { list: Request[]; la
           {list.map((r, i) => {
             const y = i * row, text = [r.status, seconds(r.ms)].filter(Boolean).join(' · ')
             return (
-              <g key={r.id} className={`dx-step-row${r.on ? ' dx-sel' : ''}`} tabIndex={0} role="button" aria-label={`${r.name} ${text}`} onClick={() => onOpen(r.id)} onKeyDown={onKey(() => onOpen(r.id))}>
+              <g key={r.id} className={`dx-step-row${r.on ? ' dx-sel' : ''}`} tabIndex={0} role="button" aria-label={`${r.at} ${r.name} ${text}`} onClick={() => onOpen(r.id)} onKeyDown={onKey(() => onOpen(r.id))}>
                 <title>{r.name}</title><rect className="dx-hit" x="0" y={y} width={W} height={row} />
-                <text className={`dx-m${r.on ? ' dx-k' : ''}`} x="4" y={y + row / 2 + 4}>{fit(r.name, left - 12, true)}</text>
+                <text className={`dx-m${r.on ? ' dx-k' : ''}`} x="4" y={y + row / 2 + 4}>{r.at && <tspan>{r.at} </tspan>}{fit(r.name, left - (r.at ? 82 : 12), true)}</text>
                 <rect x={X(r.start)} y={y + row * .25} width={Math.max(3, X(r.start + r.ms) - X(r.start))} height={row * .5} rx="2" fill={COLOR[r.state]} />
                 <text className={r.state === 'unk' ? '' : 'dx-k'} x={W - 4} y={y + row / 2 + 4} textAnchor="end">{text}</text>
               </g>

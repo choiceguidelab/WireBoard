@@ -365,7 +365,7 @@ function buildExpertEvents(packets: FlowPacket[]): ExpertEvent[] {
   return events
 }
 
-function ConnAnalysisView({ packets, session }: { packets: FlowPacket[]; session: FlowData['session'] | null }) {
+function ConnAnalysisView({ packets, session, noScore }: { packets: FlowPacket[]; session: FlowData['session'] | null; noScore: boolean }) {
   const a = useMemo(() => computeFlowAnalysis(packets), [packets])
   const expertEvents = useMemo(() => buildExpertEvents(packets), [packets])
   if (!session) return null
@@ -379,10 +379,10 @@ function ConnAnalysisView({ packets, session }: { packets: FlowPacket[]; session
   return (
     <div className="conn-analysis">
       <div className="conn-score-row">
-        <div className="conn-score-circle" style={{ borderColor: scoreColor }}>
+        {!noScore && <div className="conn-score-circle" style={{ borderColor: scoreColor }}>
           <span className="conn-score-num" style={{ color: scoreColor }}>{a.score}</span>
           <span className="conn-score-label">{a.status}</span>
-        </div>
+        </div>}
         <div className="conn-metrics">
           <MetricRow label="Handshake"  value={hsLabel[a.handshake] ?? a.handshake}    cls={hsClass[a.handshake] ?? 'neutral'} />
           <MetricRow label="RTT"        value={a.rttMs !== null ? `${a.rttMs.toFixed(1)} ms` : 'Not measurable'} cls={a.rttMs !== null && a.rttMs > 150 ? 'warn' : 'ok'} />
@@ -392,7 +392,7 @@ function ConnAnalysisView({ packets, session }: { packets: FlowPacket[]; session
           <MetricRow label="Sent/Received"  value={`${fmtBytes(session.bytes_sent)} / ${fmtBytes(session.bytes_recv)}`} cls="neutral" />
         </div>
       </div>
-      {a.issues.length > 0 ? (
+      {noScore ? null : a.issues.length > 0 ? (
         <div className="conn-issues">
           <div className="conn-issues-title">Diagnosis</div>
           {a.issues.map((issue, i) => (
@@ -561,10 +561,10 @@ function TlsView({ tls }: { tls: TlsInfo }) {
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
-interface Props { uploadId: string; sessionId: string; onClose: () => void; focusPacket?: number | null }
+interface Props { uploadId: string; sessionId: string; onClose: () => void; focusPacket?: number | null; /** 진단 화면에서 열었다. 결론과 다르게 읽힐 수 있는 점수와 평가를 숨긴다 */ noScore?: boolean }
 type ViewTab = 'ladder' | 'packets' | 'replay' | 'stream' | 'analysis' | 'tls'
 
-export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null }: Props) {
+export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, noScore = false }: Props) {
   const [data, setData]   = useState<FlowData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [view, setView]   = useState<ViewTab>('ladder')
@@ -593,7 +593,7 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null }:
                 <span className="flow-dst">{s.dst_ip}:{s.dst_port}</span>
                 <span className="flow-proto-badge">{s.protocol}</span>
                 {s.rst && <span className="flow-rst-badge">RST</span>}
-                {analysis && (
+                {analysis && !noScore && (
                   <span className="flow-score-badge" style={{ background: scoreColor, color: '#111' }}>
                     {analysis.status} {analysis.score}
                   </span>
@@ -675,7 +675,7 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null }:
         {data && view === 'ladder'   && <LadderView packets={data.packets} session={s ?? null} focus={focusPacket} />}
         {data && view === 'stream'   && <FollowStreamView uploadId={uploadId} sessionId={sessionId} session={s ?? null} />}
         {data && view === 'replay'   && <ReplayView packets={data.packets} />}
-        {data && view === 'analysis' && <ConnAnalysisView packets={data.packets} session={s ?? null} />}
+        {data && view === 'analysis' && <ConnAnalysisView packets={data.packets} session={s ?? null} noScore={noScore} />}
         {data && view === 'tls' && data.tls && <TlsView tls={data.tls} />}
       </div>
     </div>

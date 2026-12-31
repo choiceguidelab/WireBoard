@@ -43,6 +43,7 @@
 .dx-table tbody tr:not(.dx-line,.dx-group){cursor:pointer}.dx-table tbody tr:not(.dx-line,.dx-group):hover{background:var(--dhover)}
 .dx-table .dx-on{background:var(--dhover);box-shadow:inset 0 0 0 2px var(--dblue)}
 .dx-who,.dx-more{display:block;width:100%;background:none;border:0;text-align:left;padding:7px 6px 7px 14px}
+.dx-end{display:inline-block;max-width:100%}.dx-nw{white-space:nowrap}.dx-cannot ul{padding-left:20px;color:var(--d2)}
 .dx-who small{display:block;color:var(--d2);font-size:12.5px}
 .dx-more,.dx-pad{color:var(--d2);padding:8px 14px;display:block}
 .dx-group th{text-align:left;padding:5px 14px;font-size:12.5px;font-weight:600;color:var(--d2);background:var(--dsurface)}
