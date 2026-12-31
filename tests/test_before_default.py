@@ -7,6 +7,7 @@ import struct
 
 import pytest
 from test_diagnosis import ACK, C, D, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
+from test_diagnosis_final import grows
 from test_diagnosis_ready import vpn
 from test_diagnosis_screen import ask  # noqa: F401
 from test_diagnosis_traffic import lookup
@@ -163,6 +164,10 @@ URLS = {
 }
 
 
+URLS |= {f"https://www.example.com/p{x}TOKX": "https://www.example.com/p" for x in ("%253Ft=", "%25253ft=", "%2523", "%253Bid=")}
+URLS |= {"https://www.example.com/r/https%253A%252F%252FUSERX%253APWX%2540in.example": "https://www.example.com/r/in.example", "https://www.example.com/100%25": "https://www.example.com/100%25"}
+
+
 @pytest.mark.parametrize("url", URLS)
 def test_public_url(url):
     got = public_url(url)[0]
@@ -174,6 +179,21 @@ def test_public_url(url):
                                       ("//www.example.com/n", "/n"), ("/a", "/a"), ("data:…", "data:…"), ("chrome-extension://abc/p.html", "/p.html"), ("", "")])
 def test_url_path(url, path):
     assert url_path(url) == path
+
+
+SHAPES = [(100, lambda n: ":" * n), (500, lambda n: "a" * n), (500, lambda n: ":" + "a" * n), (100, lambda n: "@" + "a:" * n), (100, lambda n: "%3a" * n),
+          (500, lambda n: "%25" * n), (500, lambda n: "%" + "25" * n), (500, lambda n: "/" * n), (500, lambda n: ";a" * n), (500, lambda n: "a:@" * n)]
+
+
+@pytest.mark.parametrize("shape", range(len(SHAPES)))
+@pytest.mark.parametrize("front", ["https://www.example.com/", "https://", ""])
+def test_work_grows_with_the_length(shape, front):
+    small, make = SHAPES[shape]
+    assert grows(lambda n: lambda u=front + make(n): [url_path(public_url(u)[0]) for _ in range(3)], small) < 9
+
+
+def test_wrapped_work_grows_with_the_length():
+    assert grows(lambda n: lambda u="blob:" * n: public_url(u), 8000) < 9
 
 
 def test_same_address_everywhere(api_client):
