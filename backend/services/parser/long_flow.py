@@ -278,7 +278,8 @@ class LongDns:
         self.kept: list[Query] = []
         self.pending: dict[tuple, Query] = {}   # 답을 기다리는 질의
         self.asking: Counter = Counter()        # 이름 -> 답을 기다리는 질의 수
-        self.unread: Counter = Counter()        # unread_kind -> 읽지 못한 패킷 수
+        self.unread = Unread()
+        self.last_key: dict[int, tuple] = {}    # 번호 -> 그 번호로 마지막에 물은 것
         self.late: dict[tuple, Query] = {}      # 저장된 부분에서 답을 받지 못한 질의의 뒷이야기
         self.late_at: dict[tuple, float] = {}   # 그 질의를 마지막으로 보낸 시각. 지우면 더 잇지 않는다
         self.answered: dict[tuple, Query] = {}  # 남긴 질의 중 답을 받은 것. 답이 또 오는지 본다
@@ -293,6 +294,8 @@ class LongDns:
         self.unseen = False
         for p in stored:
             got = read_dns(p)
+            if got is None:
+                self.unread.add(p, {})
             if got and not got[1]:
                 self.late[got[0]] = Query(got[0], p.direction == "fwd", p.ts)
                 del self.late[got[0]].sent[:]
@@ -301,16 +304,24 @@ class LongDns:
                 self.late.pop(got[0], None)
                 self.late_at.pop(got[0], None)
         self._pay(sum(500 + len(key[1]) for key in self.late))
+        waiting, self.unread = self.unread.waiting, Unread()       # 저장된 부분의 수는 따로 센다
+        self.unread.waiting = waiting
+        self.last_key.update((key[0], key) for key in self.late)
 
     def add(self, p) -> None:
         if self.unseen:
             return
         got = read_dns(p)
         if got is None:
-            self.unread[unread_kind(p)] += 1
-            return
+            code = reply_code(p)
+            if code is None or code[0] not in self.last_key:
+                self.unread.add(p, self.last_key)
+                return
+            got = self.last_key[code[0]], True, code[1], []
         key, is_reply, rcode, ips = got
         q = self.late[key] if key in self.late_at else self.pending.get(key)
+        if is_reply and q is None and self.unread.waiting:         # 질의의 이름은 깨졌지만 답의 이름은 읽힌다
+            self.unread.answer(key[0], rcode, p.ts)
         if not is_reply:
             if q is not None and q.reply is None and p.ts - (q.sent[-1] if q.sent else self.late_at[key]) > _SAME_LOOKUP_S:
                 if self.late_at.pop(key, None) is None:
@@ -326,6 +337,7 @@ class LongDns:
             if not self._pay(500 + len(key[1]), q):
                 return
             self.pending[key] = q
+            self.last_key[key[0]] = key
             self.asking[key[1]] += 1
             while self.pending:
                 old = next(iter(self.pending.values()))
@@ -373,6 +385,8 @@ class LongDns:
         self.asking[key[1]] -= 1
         if not self.asking[key[1]]:
             del self.asking[key[1]]
+        if self.last_key.get(key[0]) == key:
+            del self.last_key[key[0]]
         return self.pending.pop(key)
 
     def _pay(self, n: int, q: Query | None = None) -> bool:
@@ -520,15 +534,51 @@ def _is_dns(data: bytes) -> bool:
     return questions <= 1 and (bool(data[2] & 0x80) or questions == 1 and extra <= 4 and (answers == 0 or data[2] >> 3 & 15 in (4, 5)))
 
 
-def unread_kind(p) -> str:
-    """read_dns 가 읽지 못한 UDP 패킷. broken: 이름이 깨진 질의, other: DNS 가 아닌 통신, 빈 글자: 세지 않는 것."""
-    data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
-    if not data:
-        return ""
-    if not _is_dns(data):
-        return "other"
-    # 짧게 뜬 것(snaplen)은 따로 알리고, 이름이 빈 질의는 루트를 묻는 정상 질의다
-    if p.wire_payload_len > p.payload_len or data[2] & 0x80:
-        return ""
-    res = _extractor.extract(data)
-    return "broken" if res is None or res.query_name is None else ""
+class Unread:
+    """한 통신에서 read_dns 가 읽지 못한 UDP 패킷. 이름을 읽지 못해도 번호로 답과 짝을 지어, 답을 받았는지는 센다."""
+
+    __slots__ = ("other", "broken", "fine", "errors", "waiting")
+
+    def __init__(self):
+        self.other = self.broken = self.fine = 0        # DNS 가 아닌 패킷, 이름이 깨진 질의, 그중 정상 답을 받은 것
+        self.errors: dict[int, list] = {}               # 답 코드 -> [수, 처음, 마지막]
+        self.waiting: dict[int, int] = {}               # 답을 기다리는 번호 -> 보낸 수
+
+    def add(self, p, last_key: dict) -> None:
+        """last_key: 번호 -> 읽은 질의. 같은 번호로 새로 물었으면 앞의 것과 답을 짝짓지 않는다."""
+        data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
+        if not data:
+            return
+        if not _is_dns(data):
+            self.other += 1
+            return
+        if data[2] & 0x80:
+            self.answer(*reply_code(p), p.ts)
+            return
+        # 짧게 뜬 것(snaplen)은 따로 알리고, 이름이 빈 질의는 루트를 묻는 정상 질의다
+        if p.wire_payload_len > p.payload_len:
+            return
+        res = _extractor.extract(data)
+        txid = int.from_bytes(data[:2], "big")
+        if res is None or res.query_name is None:
+            self.broken += 1
+            self.waiting[txid] = self.waiting.get(txid, 0) + 1
+            last_key.pop(txid, None)
+            if len(self.waiting) > 4096:
+                del self.waiting[next(iter(self.waiting))]
+
+    def answer(self, txid: int, rcode: int, ts: float) -> None:
+        sent = self.waiting.pop(txid, 0)
+        if not sent:
+            return
+        if rcode == 0:
+            self.fine += sent
+            return
+        seen = self.errors.setdefault(rcode, [0, ts, ts])
+        seen[0], seen[2] = seen[0] + 1, ts
+
+
+def reply_code(p) -> tuple[int, int] | None:
+    """이름을 읽지 못한 UDP 패킷이 DNS 의 답이면 (번호, 답 코드). 질문을 빼고 오류만 돌려주는 서버도 있다."""
+    data = bytes.fromhex(p.payload_hex[:24]) if len(p.payload_hex) >= 24 else b""
+    return (int.from_bytes(data[:2], "big"), data[3] & 0x0F) if data and data[2] & 0x80 and _is_dns(data) else None

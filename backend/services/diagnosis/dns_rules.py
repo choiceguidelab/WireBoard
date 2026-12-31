@@ -12,7 +12,7 @@ from services.diagnosis.gather import Gather
 from services.diagnosis.messages import say
 from services.diagnosis.model import DUP_WINDOW_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, is_lossy
 from services.diagnosis.wording import captured
-from services.parser.long_flow import LongDns, read_dns, unread_kind
+from services.parser.long_flow import LongDns, Unread, read_dns, reply_code
 
 _ADDRESS_TYPES = ("A", "AAAA")
 _RESEND_S = 0.3                  # 이보다 뒤에 같은 것을 또 물으면 답이 없어 다시 물은 것이다
@@ -43,10 +43,38 @@ class DnsResult:
     judged: set = field(default_factory=set)             # 답을 확인했거나 무응답을 확인한 세션
     unjudged: set = field(default_factory=set)
     answered: dict = field(default_factory=lambda: defaultdict(int))        # 서버 -> 답한 질의 수
-    asked: int = 0                                       # 읽은 질의 수
     broken: int = 0                                      # 이름의 형식이 잘못돼 읽지 못한 질의 수
+    vague: set = field(default_factory=set)              # 그것이 모두 실패면 결론이 달라질 세션
     ips_cut: bool = False                                # 답에 든 주소를 다 적지 못했다
     other: set = field(default_factory=set)              # 53번 포트를 쓰지만 DNS 가 아닌 패킷이 있는 세션
+
+
+@dataclass
+class _Pair:
+    """PC 하나와 DNS 서버 하나 사이에서 읽은 질의와 읽지 못한 질의."""
+    asked: int = 0
+    broken: int = 0
+    fine: int = 0               # 이름은 읽지 못했지만 정상으로 답을 받은 것
+    seen: list = field(default_factory=list)
+
+
+def _judge_unread(pair: _Pair, out: DnsResult, gather: Gather) -> None:
+    """이름을 읽지 못한 질의가 모두 실패였다고 쳤을 때 손실 기준을 넘으면, 문제가 없다고 할 수 없다. 오류로 답한 것은 실패다."""
+    total = pair.asked + pair.broken
+    if not is_lossy(pair.broken - pair.fine, total):
+        return
+    out.vague |= {s.session_id for s, *_ in pair.seen}
+    for rcode, kind in ((2, "dns_servfail"), (5, "dns_refused")):
+        failed = [(x, u.errors[rcode]) for *x, u in pair.seen if rcode in u.errors]
+        n = sum(e[0] for _, e in failed)
+        if not is_lossy(n, total):
+            continue
+        for (s, t, pkts), (count, first, last) in failed:
+            out.judged.add(s.session_id)
+            at = next((i for i, p in enumerate(pkts) if p.ts == first), len(pkts) - 1)
+            gather.add(Obs(kind, t, s.session_id, "confirmed", "server", "dns", [say("why.dns_error_unread", server=t.server, n=n)],
+                           [(at, say("ev.dns_reply" if pkts[at].ts == first else "ev.last_stored"))], {"dns": "failed"},
+                           {"conn": first, "more": count - 1, "span": (first, last)}, first))
 
 
 def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Gather) -> DnsResult:
@@ -56,23 +84,29 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
     answers: dict[str, list] = defaultdict(list)            # 서버 -> 답한 시각들
     totals: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])        # (물은 쪽, 서버) -> [질의, 답을 받지 못한 질의]
     more: dict[str, LongDns] = {}
+    pairs: dict[tuple, _Pair] = defaultdict(_Pair)
     for s in sessions:
         if 53 not in (s.src_port, s.dst_port) or s.protocol not in ("UDP", "TCP"):
             continue
         pkts = packet_map.get(s.session_id, [])
         found, long, unread = _read_session(s, pkts, capture_end)
         queries += found
-        out.asked += len(found)
+        t = _target(s, s.dst_port == 53)
+        pair = pairs[(t.client, t.server)]
+        pair.asked += len(found)
         if long is not None:
-            unread += long.unread
-            out.asked += long.total
+            pair.asked += long.total
             out.ips_cut |= long.ips_cut
-        out.broken += unread["broken"]
-        if unread["other"]:
-            out.other.add(s.session_id)
+        for u in [unread] + ([long.unread] if long is not None else []):
+            out.broken += u.broken
+            pair.broken += u.broken
+            pair.fine += u.fine
+            if u.broken:
+                pair.seen.append((s, t, pkts, u))
+            if u.other:
+                out.other.add(s.session_id)
         if long is not None and long.total:
             more[s.session_id] = long
-            t = _target(s, s.dst_port == 53)
             totals[(t.client, t.server)][0] += long.total
             totals[(t.client, t.server)][1] += long.lost
             out.answered[t.server] += long.folded
@@ -197,6 +231,8 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
     for (sid, kind), key in where.items():      # 남기지 않고 세기만 한 문제 질의
         if kind in more[sid].more:
             gather.count(key, *more[sid].more[kind])
+    for pair in pairs.values():
+        _judge_unread(pair, out, gather)
     out.unjudged -= out.judged
     return out
 
@@ -207,14 +243,15 @@ def _target(s, fwd: bool) -> Target:
     return Target(*c, *v, s.protocol)
 
 
-def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], LongDns | None, Counter]:
-    """세션 하나의 질의들과, 읽지 못한 패킷의 수. 저장되지 않은 뒷부분의 것은 순번이 -1 이다."""
+def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], LongDns | None, Unread]:
+    """세션 하나의 질의들과, 읽지 못한 패킷. 저장되지 않은 뒷부분의 것은 순번이 -1 이다."""
     long = next((p.flow_tail for p in reversed(pkts) if isinstance(p.flow_tail, LongDns)), None)
     # 앞부분만 본 세션이면 그 뒤에 온 답은 볼 수 없다
     until = pkts[-1].ts if pkts and s.packet_count > len(pkts) and (long is None or long.unseen) else capture_end
     out: list[_Query] = []
     by_id: dict[tuple, _Query] = {}
-    unread: Counter = Counter()
+    unread = Unread()
+    last_key: dict[int, tuple] = {}         # 번호 -> 그 번호로 마지막에 물은 것
 
     def new(key, fwd) -> _Query:
         q = by_id[key] = _Query(s.session_id, _target(s, fwd), key[1], key[2], until=until, last_index=len(pkts) - 1, stored_ts=pkts[-1].ts)
@@ -224,9 +261,18 @@ def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], Long
     for idx, p in enumerate(pkts):
         got = read_dns(p, s.protocol == "TCP")
         if got is None:
-            unread[unread_kind(p) if s.protocol == "UDP" else ""] += 1
-            continue
+            if s.protocol != "UDP":
+                continue
+            code = reply_code(p)
+            if code is None or code[0] not in last_key:
+                unread.add(p, last_key)
+                continue
+            got = last_key[code[0]], True, code[1], []
         key, is_reply, rcode, ips = got
+        if not is_reply:
+            last_key[key[0]] = key
+        elif unread.waiting and key not in by_id:
+            unread.answer(key[0], rcode, p.ts)
         q = by_id.get(key)
         if not is_reply:
             # 답을 받은 뒤나 한참 뒤에 같은 번호로 또 물은 것은 새 질의다

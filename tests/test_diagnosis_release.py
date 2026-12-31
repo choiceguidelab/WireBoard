@@ -167,3 +167,57 @@ class TestNames:
     def test_others_have_none(self, run):  # noqa: F811
         cap = Cap(); BAD["refused"](cap, 0, (1000, 5000), 50000, 80); web(cap, 5)
         f = only(run(cap)); assert (f["names"], f["names_total"]) == ([], 0)
+
+
+class TestUnreadNames:
+    """이름을 읽지 못한 질의는 PC 와 서버마다 따지고, 답을 받았는지는 번호로 본다."""
+    B = "198.51.100.54"
+
+    def cap(self, n, reply=None, good_n=1000, fixed=True, one_server=False, bare=False):
+        """D 는 정상, B 에는 읽지 못할 질의 n 개. reply: 답 코드. bare: 질문을 뺀 답."""
+        cap = Cap(); server = D if one_server else self.B
+        for i in range(good_n):
+            cap.udp(i, C, 30000, D, 53, dns(i, f"h{i}.example.com")); cap.udp(i + .02, D, 53, C, 30000, dns(i, f"h{i}.example.com", 0, S))
+        for i in range(n):
+            sp, q = (31000 if fixed else 40000 + i), struct.pack(">H", 5000 + i) + query(b"\x3fabc")[2:]
+            cap.udp(i + .5, C, sp, server, 53, q)
+            if reply is not None:
+                cap.udp(i + .52, server, 53, C, sp, q[:2] + bytes([0x81, 0x80 | reply]) + (b"\0" * 8 if bare else q[4:]))
+        web(cap, max(good_n, n) + 10)
+        return cap
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n", [3, 20, 300])
+    def test_one_silent_server(self, run, ask, n, fixed):  # noqa: F811
+        cap = self.cap(n, fixed=fixed); out = run(cap)
+        assert out["status"] == "inconclusive" and out["partial"]
+        assert [ask(cap, x)[0]["search"]["result"] for x in (self.B, D)] == ["inconclusive", "no_problem"]
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n,one_server", [(20, False), (300, False), (2, False), (15, True)])
+    def test_answered_or_few(self, run, n, one_server, fixed):  # noqa: F811
+        out = run(self.cap(n, 0 if n > 15 else None, fixed=fixed, one_server=one_server)); fine(out)
+        assert not out["partial"] and [x["params"]["n"] for x in out["limits"] if x["key"] == "limit.dns_unread"] == [n]
+
+    @pytest.mark.parametrize("bare", [True, False])
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n,rcode,kind", [(20, 2, "dns_servfail"), (300, 2, "dns_servfail"), (20, 5, "dns_refused")])
+    def test_errors_are_failures(self, run, n, rcode, kind, fixed, bare):  # noqa: F811
+        f = only(run(self.cap(n, rcode, fixed=fixed, bare=bare)))
+        assert (f["kind"], f["affected_sessions"], f["names"]) == (kind, n, []) and "읽지 못한 이름" in f["title"]
+        assert f["last_seen"] - f["first_seen"] == pytest.approx(n - 1, abs=.1)
+
+    def test_other_errors(self, run):  # noqa: F811
+        """형식 오류(FORMERR) 답도 이름을 얻지 못한 것이다."""
+        assert run(self.cap(20, 1))["status"] == "inconclusive"
+
+    @pytest.mark.parametrize("n", [5, 250])
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_error_without_the_question(self, run, n, fixed):  # noqa: F811
+        """질문을 빼고 오류만 돌려주는 서버. 이름은 질의에서 안다."""
+        cap = Cap()
+        for i in range(n):
+            sp = 30000 if fixed else 20000 + i
+            cap.udp(i * 20, C, sp, D, 53, dns(i, f"h{i}.example.com")); cap.udp(i * 20 + .02, D, 53, C, sp, struct.pack(">HHHHHH", i, 0x8182, 0, 0, 0, 0))
+        web(cap, n * 20 + 20); f = only(run(cap))
+        assert (f["kind"], f["affected_sessions"], f["names_total"]) == ("dns_servfail", n, n)

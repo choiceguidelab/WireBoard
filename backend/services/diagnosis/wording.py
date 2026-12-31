@@ -74,7 +74,7 @@ def describe(o: Obs, clients: int, names: list[str]) -> dict:
     to = _hp(server, port)
     path = say("path.one", client=client, to=to) if clients <= 1 else say("path.many", client=client, others=clients - 1, to=to)
     name = say("names.many", name=Captured(names[0]), others=len(names) - 1) if len(names) > 1 else \
-        say("names.one", name=Captured(names[0] if names else ""))
+        say("names.one", name=Captured(names[0])) if names else say("names.unread")
     har = bool(info.get("har"))
     if har:
         path = say("path.browser", host=info["host"])

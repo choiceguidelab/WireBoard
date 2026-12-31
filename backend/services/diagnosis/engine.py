@@ -130,8 +130,8 @@ def diagnose(capture, query: str | None = None) -> dict:
     unread = any(stats.get(k) is not None and (k == "cut" or stats[k]) for k in _UNREAD_STATS)
     dns_cut = {s.session_id for s in with_packets if 53 in (s.src_port, s.dst_port) and _is_partly_read(s, packet_map[s.session_id])} \
         if capture.source_type != "har" else set()
-    # 읽지 못한 질의가 모두 실패였다고 쳐도 문제라고 할 비율이 아니면 결론은 바뀌지 않는다. DNS 가 아닌 통신은 세션의 절반을 넘을 때만 본다
-    vague = {"limit.dns_unread"} if is_lossy(dns.broken, dns.asked + dns.broken) else set()
+    # 읽지 못한 질의가 모두 실패였다고 쳐도 문제라고 할 비율이 아니면 결론은 바뀌지 않는다(PC 와 서버마다 본다). DNS 가 아닌 통신은 세션의 절반을 넘을 때만 본다
+    vague = {"limit.dns_unread"} if dns.vague else set()
     if len(dns.other) * 2 > len(sessions):
         vague.add("limit.not_dns")
     unclear = unread or bool(dns_cut or vague) or any(r.unclear or r.error for r in flows.values())
@@ -155,7 +155,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     start, end = _capture_time(sessions, with_packets)
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut | (dns.other if "limit.not_dns" in vague else set()), unnamed=bool(dns.broken))
+        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut | dns.vague | (dns.other if "limit.not_dns" in vague else set()), unnamed=bool(dns.broken))
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
