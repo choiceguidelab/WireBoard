@@ -154,7 +154,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     start, end = _capture_time(sessions, with_packets)
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut, unnamed=bool(dns.broken))
+        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut | (dns.other if "limit.not_dns" in vague else set()), unnamed=bool(dns.broken))
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다

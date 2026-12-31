@@ -122,3 +122,15 @@ class TestUdpNowAndThen:
         for a, x in ((0, b"late"), (1, b"late"), (2, b"late")):
             cap.udp(302 + a, C, 40000 if fixed else 45000, S, 161, x)
         cap.udp(304.1, S, 161, C, 40000 if fixed else 45000, b"relate"); web(cap, 330, server="203.0.113.9"); fine(run(cap))
+
+
+@pytest.mark.parametrize("others,expected", [(1, "inconclusive"), (12, "no_problem")])
+def test_search_for_what_could_not_be_read(ask, others, expected):  # noqa: F811
+    """53번 포트의 DNS 아닌 통신이 대부분이라 전체가 판단 불가면, 그 주소로 찾아도 판단 불가다."""
+    cap = Cap()
+    for i in range(5):
+        cap.udp(i, C, 45000 + i, D, 53, vpn(i)); cap.udp(i + .02, D, 53, C, 45000 + i, vpn(i + 9))
+    for i in range(others):
+        web(cap, 10 + i, 50000 + i)
+    a, b = ask(cap, D, S)
+    assert a["search"]["result"] == expected and b["search"]["result"] == "no_problem"
