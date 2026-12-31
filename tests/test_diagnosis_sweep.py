@@ -304,7 +304,7 @@ class TestUnseenIsNotFine:
         cap.tcp(t + 60, C, c.sp, S, 80, 2, 99)
         cap.tcp(t + 61, C, c.sp, S, 80, 2, 99)
         web(cap, t + 70, 51000); web(cap, t + 71, 51001)
-        assert run(cap)["status"] == "inconclusive"
+        assert kinds(run(cap)) == {"tcp_no_response"}
 
     def test_dropped_sessions(self):
         from services.diagnosis import diagnose

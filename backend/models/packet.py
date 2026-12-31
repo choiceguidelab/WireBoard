@@ -21,5 +21,5 @@ class PacketRecord:
     df: bool = False   # IP Don't-Fragment 플래그
     # 헤더에 적힌 실제 페이로드 길이. snaplen 으로 잘린 패킷은 payload_len 보다 크다. -1 = 모름
     wire_payload_len: int = -1
-    # 저장 상한에 걸린 TCP 연결의 마지막 저장 패킷에만: 그 뒤까지 따라간 요약 (services.parser.flow_tail)
+    # 저장 상한에 걸린 TCP·DNS 세션의 마지막 저장 패킷에만: 그 뒤의 연결과 질의 (services.parser.long_flow)
     flow_tail: object = None

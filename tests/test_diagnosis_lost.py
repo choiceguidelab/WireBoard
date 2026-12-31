@@ -34,10 +34,10 @@ class TestLostDns:
         f = only(run(cap))
         assert f["kind"] == "dns_slow" and "느립니다" in f["title"] and "사라" not in f["title"]
 
-    def lookups(self, cap, total, lost, retry, same_id=True, server2=None):
+    def lookups(self, cap, total, lost, retry, same_id=True, server2=None, fixed=False):
         """질의 total 개 중 처음 lost 개만 retry 초 뒤에 다시 물어 답을 받는다."""
         for i in range(total):
-            t, n, sp = i * 12.0, f"h{i}.example.com", 20000 + i * 2
+            t, n, sp = i * 12.0, f"h{i}.example.com", 30000 if fixed else 20000 + i * 2
             if i < lost and server2:
                 cap.udp(t, C, sp, D, 53, dns(7, n)); lookup(cap, [0], .02, t=t + retry, server=server2, name=n, sp=sp)
             elif i < lost:
@@ -45,20 +45,33 @@ class TestLostDns:
             else:
                 lookup(cap, [0], .02, t=t, name=n, sp=sp)
 
+    @pytest.mark.parametrize("fixed", [False, True])
     @pytest.mark.parametrize("kind", ["same_id", "new_id", "other_server"])
     @pytest.mark.parametrize("total,lost,retry,said", [
-        (100, 1, 1, False), (300, 2, 1, False), (300, 5, 2, False), (40, 2, 1, False),      # 적고 짧다
-        (300, 12, 1, True), (20, 4, 1, True), (4, 3, 1, True),                             # 비율이 높다
-        (300, 1, 5, True)])                                                                 # 3초 넘게 늦었다
-    def test_delay_and_rate_decide(self, run, total, lost, retry, said, kind):  # noqa: F811
-        cap = Cap(); self.lookups(cap, total, lost, retry, kind == "same_id", "198.51.100.54" if kind == "other_server" else None)
+        (40, 1, 1, False), (40, 1, 5, False), (100, 2, 1, False), (100, 2, 5, False), (300, 5, 2, False), (300, 1, 5, False),     # 드물다
+        (300, 12, 1, True), (20, 4, 1, True), (4, 3, 1, True), (2, 1, 5, True)])                                                 # 비율이 높다
+    def test_rare_retries_are_only_a_note(self, run, total, lost, retry, said, kind, fixed):  # noqa: F811
+        """드물게 다시 물어 이름을 얻은 것은 참고로만 알리고, 전체 판정은 바꾸지 않는다."""
+        cap = Cap(); self.lookups(cap, total, lost, retry, kind == "same_id", "198.51.100.54" if kind == "other_server" else None, fixed)
         web(cap, total * 12 + 20); out = run(cap)
-        if not said:
-            assert out["status"] == "no_problem_found", [f["title"] for f in out["findings"]]
-            return
-        f = only(out)
-        assert out["status"] == ("inconclusive" if kind == "other_server" else "problem")
+        f, = [f for f in out["findings"] if f["category"] != "security"]
+        assert f["category"] == ("failure" if said else "info")
+        assert out["status"] == ("no_problem_found" if not said else "inconclusive" if kind == "other_server" else "problem")
         assert any(f"답을 받지 못한 것은 {lost}개" in w and "%" in w for w in f["why"]) and f"{retry}.0초" in str(f["title"] + str(f["why"]))
+        assert f["affected_sessions"] == lost
+
+    @pytest.mark.parametrize("fixed", [False, True])
+    @pytest.mark.parametrize("total,lost", [(40, 1), (100, 2), (400, 200)])
+    def test_no_answer_at_all_is_a_problem(self, run, total, lost, fixed):  # noqa: F811
+        cap = Cap()
+        for i in range(total):
+            lookup(cap, [0, 1, 3], 3.02 if i < total - lost else 1e6, t=i * 40, name=f"h{i}.example.com", sp=30000 if fixed else 20000 + i) \
+                if i >= total - lost else lookup(cap, [0], .02, t=i * 40, name=f"h{i}.example.com", sp=30000 if fixed else 20000 + i)
+        cap.pkts = [(t, p) for t, p in cap.pkts if t < cap.pkts[0][0] + 500_000]
+        web(cap, total * 40 + 20); out = run(cap)
+        assert out["status"] == "problem" and [(f["kind"], f["category"], f["affected_sessions"]) for f in out["findings"]
+                                                if f["category"] != "security"] == [
+            ("dns_no_response", "failure", lost)]
 
     @pytest.mark.parametrize("total", [99, 100, 101, 150])
     @pytest.mark.parametrize("first", [0, 1])

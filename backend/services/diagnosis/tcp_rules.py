@@ -15,6 +15,7 @@ from services.diagnosis.model import (
 )
 from services.diagnosis.wording import who
 from services.parser.flow_tail import STALL_S, FlowTail, PortReuse, near
+from services.parser.long_flow import KEEP_SAME, LongFlow, Part
 from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
@@ -45,9 +46,12 @@ def _client_direction(pkts, session) -> str:
     return "rev" if 0 < session.src_port < session.dst_port and session.src_port < 10000 else "fwd"
 
 
-def _split_attempts(pkts) -> list[list]:
-    """같은 주소와 포트를 다시 쓴 연결을 나눈다. 늦게 도착한 옛 패킷은 어느 연결에도 넣지 않는다."""
-    if not any(has(p, "SYN") and not has(p, "ACK") for _, p in pkts[1:]) and \
+def _split_attempts(pkts, first: bool = True) -> list[list]:
+    """같은 주소와 포트를 다시 쓴 연결을 나눈다. 늦게 도착한 옛 패킷은 어느 연결에도 넣지 않는다.
+
+    first=False: 앞에 다른 연결이 있던 포트라, 처음부터 옛 패킷이 섞일 수 있다.
+    """
+    if first and not any(has(p, "SYN") and not has(p, "ACK") for _, p in pkts[1:]) and \
             len({p.seq for _, p in pkts if has(p, "SYN") and has(p, "ACK")}) <= 1:
         return [pkts]
     attempts, cur, reuse = [], [], PortReuse()
@@ -71,10 +75,10 @@ def _split_attempts(pkts) -> list[list]:
                 attempts.append(cur)        # 두 번째 연결의 SYN 이 캡처에 없다
                 cur, reuse = [], PortReuse()
                 top = p.ack
-            elif attempts and reuse.syn and p.ack != (reuse.syn[1] + 1) & _M32:
+            elif (attempts or not first) and reuse.syn and p.ack != (reuse.syn[1] + 1) & _M32:
                 continue
             synack = p.seq if synack is None or not cur else synack
-        elif attempts and reuse.syn and _is_old(p, reuse.syn, top, synack):
+        elif (attempts or not first) and reuse.syn and _is_old(p, reuse.syn, top, synack):
             continue
         reuse.feed(p)
         if reuse.syn and p.direction == reuse.syn[0] and not has(p, "RST"):
@@ -88,8 +92,10 @@ def _split_attempts(pkts) -> list[list]:
 def _goes_on(later, syn) -> bool:
     """새 연결일 수 있는 SYN 뒤에도 앞 연결이 그대로 이어지는가. 그러면 SYN 은 길 잃은 옛 패킷이다."""
     for _, p in later:
-        if has(p, "SYN") and has(p, "ACK") and p.direction != syn.direction:
+        if p.direction != syn.direction and has(p, "ACK") and (has(p, "SYN") or has(p, "RST")):
             return p.ack != (syn.seq + 1) & _M32
+        if p.direction == syn.direction and has(p, "SYN") and p.seq != syn.seq:
+            return False            # 앞 연결이 이어지지 않은 채 또 새로 접속했다
         if p.direction == syn.direction and not has(p, "SYN") and not has(p, "RST"):
             return p.seq != (syn.seq + 1) & _M32
     return False
@@ -351,38 +357,96 @@ def _rst_origin(ttl: int, server_ttls: set[int], more_came: bool) -> tuple[str, 
 
 
 def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[str, set[int]]) -> FlowResult:
-    res = FlowResult(truncated=session.packet_count > len(packets), last_index=len(packets) - 1)
+    """세션 하나를 연결마다 판정해 합친다. 저장되지 않은 뒷부분의 연결도 같은 규칙으로 본다."""
+    long = next((p.flow_tail for p in reversed(packets) if isinstance(p.flow_tail, LongFlow)), None)
+    if long is None:
+        unseen = session.packet_count > len(packets)
+        tail = FlowTail(packets).finish() if unseen else None
+        res = analyze_part(session, packets, tail, packets[-1].ts if unseen else capture_end, server_ttls)
+        res.unseen = unseen
+        res.unclear |= res.unseen
+        return res
+    res = FlowResult(unseen=long.unseen, unclear=long.unseen, last_index=len(packets) - 1)
+    parts = [Part(packets[:long.head], None, long.head_ts, 0)] if long.head else []
+    last_of = {p.shape: p for p in long.parts if p.shape is not None}
+    for n, part in enumerate(parts + long.parts):
+        end = capture_end if part.end is None else part.end
+        tail = FlowTail(part.packets).finish() if part.cut and part.tail is None else part.tail
+        one = analyze_part(session, part.packets, tail, end, server_ttls, first=n == 0)
+        _relocate(one, part, packets)
+        for o in one.observations:
+            o.info["conn"] = (n, o.info["conn"])
+        left = long.same[part.shape] - KEEP_SAME if part.shape is not None and last_of[part.shape] is part else 0
+        if left > 0:                    # 남기지 않고 세기만 한 같은 모양의 연결
+            for kind in {o.kind for o in one.observations}:
+                o = next(o for o in one.observations if o.kind == kind)
+                o.info["more"], o.info["more_until"] = left, long.last_ts[part.shape]
+        res.absorb(one)
+    res.connections += long.dropped
+    res.judged_n += long.dropped
+    res.connected_n += long.connected
+    res.fine_n += long.ok
+    res.data_packets += long.data
+    res.tail_resent += long.resent
+    res.judged |= long.dropped > 0
+    return res
+
+
+def _relocate(one: FlowResult, part: Part, stored: list) -> None:
+    """연결 안의 순번을 세션에 저장된 순번으로 바꾼다. 저장되지 않은 패킷은 열어 볼 수 없으므로 마지막 저장 패킷을 가리킨다."""
+    last = len(stored) - 1
+
+    def place(i: int) -> int | None:
+        return None if part.base is None or part.base + i > last else part.base + i
+
+    places = [place(i) for i in one.retransmits]
+    one.retransmits = [i for i in places if i is not None]
+    one.tail_resent += places.count(None)
+    one.syn_lost = [last if place(i) is None else place(i) for i in one.syn_lost]
+    for o in one.observations:
+        kept = [(place(i), note) for i, note in o.evidence if place(i) is not None]
+        if len(kept) == len(o.evidence):
+            o.evidence = kept
+            continue
+        times = [part.packets[i].ts for i, _ in o.evidence if i < len(part.packets)]
+        o.evidence = kept + [(last, say("ev.last_stored"))]
+        if "at" not in o.info:
+            o.info["span"] = min(times), max(times)
+            later = min(times) - stored[-1].ts
+            o.why.append(say("why.after_stored", seconds=later) if later >= 0.05 else say("why.right_after_stored"))
+
+
+def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, server_ttls: dict[str, set[int]],
+                 first: bool = True) -> FlowResult:
+    """이어진 패킷 묶음 하나. tail 은 묶음에 담지 못한 뒷부분의 요약이다."""
+    res = FlowResult(truncated=tail is not None, last_index=len(packets) - 1)
     pkts, res.duplicates = drop_duplicates(packets)
     if not pkts:
         return res
-    attempts = _split_attempts(pkts)
-    tail = next((p.flow_tail for p in reversed(packets) if p.flow_tail), None) if res.truncated else None
+    attempts = _split_attempts(pkts, first)
     for n, items in enumerate(attempts):
         last = n == len(attempts) - 1
-        end = capture_end if last else attempts[n + 1][0][1].ts
+        end = end_ts if last else attempts[n + 1][0][1].ts
         client_dir = _client_direction(items, session)
         ends = ((session.src_ip, session.src_port), (session.dst_ip, session.dst_port))
         (cip, cport), (sip, sport) = ends if client_dir == "fwd" else ends[::-1]
         target = Target(cip, cport, sip, sport, "TCP")
-        cut = res.truncated and last
-        if cut and tail and tail.next_at is not None:
-            end = max(tail.next_at, items[-1][1].ts)
+        cut = tail is not None and last
         # 연결마다 따로 판정한 뒤 합친다. 한쪽의 결과가 다른 쪽을 덮지 않는다
         one = FlowResult(target=target, last_index=res.last_index)
         conn = _Conn(items, client_dir, end)
-        if cut and tail and tail.reuse.open and not (conn.synack or conn.data or conn.client_ack):
+        if cut and tail.reuse.open and not (conn.synack or conn.data or conn.client_ack):
             one.unclear = True          # 연결 맺기의 결과가 저장되지 않은 곳에 있다
         else:
             _judge(conn, one, target, session, cut, server_ttls.get(sip, set()))
-            if cut and tail and one.connected:
+            if cut and one.connected:
                 one.data_packets += tail.data
                 one.tail_resent = tail.resent
                 judge_track(tail, one, session, client_dir, end, conn.ttl_s, stored=False)
-            one.unclear |= cut and n > 0 and not one.judged
-        one.unclear |= cut and tail is not None and tail.reopened
         for o in one.observations:
             o.info.setdefault("until", items[-1][1].ts)
-        res.absorb(one, first=n == 0)
+            o.info["conn"] = n
+        res.absorb(one.count())
     return res
 
 

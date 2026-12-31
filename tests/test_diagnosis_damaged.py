@@ -203,10 +203,13 @@ class TestHar:
         assert not run(self.har(), "t.har")["partial"]
 
 
-def test_long_dns_flow_is_partly_read(run):  # noqa: F811
-    cap = healthy()
+def test_long_dns_flow_over_tcp_is_partly_read(run):  # noqa: F811
+    """TCP 로 오래 물은 DNS 의 뒷부분 질의는 보지 못한다."""
+    cap = healthy(); c = Conn(cap, dp=53, server=D); t = .1
     for i in range(130):
-        lookup(cap, [0], .02, t=i * 2.0, name=f"h{i}.example.com")
+        q, a = dns(i, f"h{i}.example.com"), dns(i, f"h{i}.example.com", 0, S)
+        c.c(t, struct.pack(">H", len(q)) + q); c.s(t + .02, struct.pack(">H", len(a)) + a); t += .5
+    c.close(t)
     unread(run(cap))
 
 

@@ -78,12 +78,10 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         hit = {s.session_id for s in sessions if s.session_id in hit
                and split_url(str((s.meta or {}).get("url") or "")).path.rstrip("/") == path}
 
-    def related(f: dict) -> bool:
-        if f["category"] != "failure":      # 보안 신호는 장애 판정에 넣지 않는다
-            return False
-        return not f["_sessions"].isdisjoint(hit)
+    def related(category: str) -> list[int]:
+        return [i for i, f in enumerate(findings) if f["category"] == category and not f["_sessions"].isdisjoint(hit)]
 
-    rows = [i for i, f in enumerate(findings) if related(f)]
+    rows, notes = related("failure"), related("info")       # 보안 신호와 참고는 장애 판정에 넣지 않는다
     shown = captured(query.strip())
     if any(findings[i]["confidence"] != "inconclusive" for i in rows):
         result, title = "finding", say("search.finding")
@@ -104,11 +102,11 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     steps = []
     if result in ("not_in_capture", "inconclusive") and not rows and capture.source_type != "har":
         steps = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)]
-    return _answer(result, title, rows, len(hit), len(hit & judged), steps)
+    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes)
 
 
-def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=()) -> dict:
-    return {"result": result, "title": title, "findings": list(rows), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
+def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=()) -> dict:
+    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
 
 
 def _partly_seen(hit: set[str], flows: dict, capture) -> bool:

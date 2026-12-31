@@ -17,6 +17,7 @@ _DUP_S = 0.010          # 같은 패킷이 이 안에 또 보이면 중복 캡�
 _DUP_ACKS = 3           # 빠른 재전송을 일으키는 중복 ACK 수 (RFC 5681 3.2)
 _RTO_MIN_S = 0.2        # 흔한 운영체제의 가장 짧은 재전송 타이머. 이보다 늦으면 타이머로 다시 보낸 것
 STALL_S = 1.0           # 재전송을 기다린 시간이 이보다 길 때만 멈춤으로 센다 (RFC 6298 의 최소 타이머)
+_RETRY_S = 3.5          # 첫 SYN 재전송은 늦어도 이 안에 온다 (RFC 6298 의 옛 기본값 3초)
 _QUIET_S = 30.0         # 끝난 모습 없이 이만큼 조용했으면 앞 연결은 끝난 것으로 본다
 _REQUEST_MIN = 80       # 이보다 작은 데이터는 암호화된 제어 메시지일 수 있어 요청으로 보지 않는다
 
@@ -37,7 +38,7 @@ class PortReuse:
     시작 순번만으로는 모른다. 새 연결도 같은 순번으로 시작할 수 있어, 앞 연결이 어디까지 갔는지를 함께 본다.
     """
 
-    __slots__ = ("syn", "open", "ended", "last_ts", "client_id", "ids_vary")
+    __slots__ = ("syn", "open", "ended", "last_ts", "client_id", "ids_vary", "refused", "syn_ts", "syn_gap")
 
     def __init__(self):
         self.syn = None             # (방향, 순번, IP ID)
@@ -47,11 +48,21 @@ class PortReuse:
         self.client_id = None
         self.ids_vary = False       # 보내는 쪽이 패킷마다 IP ID 를 바꾼다 = ID 로 같은 패킷인지 알 수 있다
 
+        self.refused = False        # 통신을 시작하기 전에 RST 를 봄
+        self.syn_ts, self.syn_gap = None, 0.0           # 마지막 SYN 과, 그 앞 SYN 과의 간격
+
     def judge(self, p) -> str:
         """SYN 하나를 본다. again: 재전송, late: 옛 패킷, new: 새 연결, maybe: 뒤를 더 봐야 앎."""
         same = self.syn is not None and self.syn[:2] == (p.direction, p.seq)
         if not self.open:
-            return "again" if same or self.last_ts is None else "new"
+            if same:
+                # 재전송 간격은 두 배씩 늘어난다. 거부당한 뒤의 재시도는 곧바로 한다. 그보다 한참 뒤면 새로 접속한 것이다
+                wait = p.ts - (self.last_ts if self.refused else self.syn_ts)
+                if wait > (_RETRY_S if self.refused else max(_RETRY_S, self.syn_gap * 2.5)):
+                    return "new"
+                self.syn_ts, self.syn_gap = p.ts, max(self.syn_gap, p.ts - self.syn_ts)
+                return "again"
+            return "again" if self.last_ts is None else "new"
         if same and self.ids_vary and p.ip_id and p.ip_id == self.syn[2]:
             return "late"
         if self.ended:
@@ -63,6 +74,7 @@ class PortReuse:
     def start(self, p) -> None:
         self.__init__()
         self.syn, self.last_ts, self.client_id = (p.direction, p.seq, p.ip_id), p.ts, p.ip_id
+        self.syn_ts = p.ts
 
     def feed(self, p) -> None:
         """SYN 이 아닌 패킷과 SYN-ACK."""
@@ -76,6 +88,7 @@ class PortReuse:
             self.client_id = p.ip_id
         if "RST" in flags:
             self.ended |= self.open
+            self.refused = not self.open
             return
         if self.syn is None or p.payload_len > 0 or p.direction == self.syn[0] and near(p.seq, self.syn[1]):
             self.open = True
@@ -128,7 +141,7 @@ class FlowTail:
 
     __slots__ = ("sides", "recent", "data", "resent", "stalls", "stall_total", "stall_max", "stall_at",
                  "rst", "after_rst", "last_data", "first_ts", "last_ts", "stored_ts", "http_error", "reopened", "idle", "run",
-                 "reuse", "maybe", "next_at", "live")
+                 "reuse", "maybe", "syns", "next_at", "live")
 
     def __init__(self, stored: list = ()):
         self.recent: deque = deque(maxlen=_MAX_RECENT)
@@ -137,6 +150,7 @@ class FlowTail:
         self.reopened = False               # 같은 포트로 새 연결이 시작됨 → 요약이 섞인다
         self.reuse = PortReuse()
         self.maybe = None                  # 새 연결일 수 있는 SYN. 뒤의 패킷을 봐야 안다
+        self.syns: list = []               # 새 연결의 것으로 보이는 SYN. 그 연결을 따로 볼 때 쓴다
         self.next_at = None                # 새 연결이 시작된 시각. 그 뒤는 보지 않는다
         self.live = False                  # 저장된 앞부분을 다 읽음
         self._reset()
@@ -192,22 +206,34 @@ class FlowTail:
             return False                    # 새 연결의 패킷을 앞 연결의 요약에 섞지 않는다
         if "SYN" in flags and "ACK" not in flags:
             what = self.reuse.judge(p)
-            if what == "maybe":
+            if what == "maybe" and self.maybe is not None and p.seq != self.maybe.seq:
+                self.syns.append(p)             # 앞의 SYN 은 답 없이 끝난 연결이고, 또 새로 접속했다
+                if self._start_over(self.maybe):
+                    return False
+                self.syns.clear()
+                self._start_over(p)
+            elif what == "maybe":
                 self.maybe = self.maybe or p
+                if len(self.syns) < 16:
+                    self.syns.append(p)
                 return False
             if what == "late":
                 return False
-            if what == "new" and self._start_over(p):
-                return False
+            if what == "new":
+                self.syns.append(p)
+                if self._start_over(p):
+                    return False
+                self.syns.clear()
             if what == "again" and self.reuse.syn is None:
                 self.reuse.start(p)
         else:
             if self.maybe is not None:
                 m = self.maybe
-                if "SYN" in flags:
+                if "SYN" in flags or "RST" in flags and d != m.direction:
                     if d != m.direction and p.ack == (m.seq + 1) & _M32 and self._start_over(m):
                         return False
                 elif d == m.direction and "RST" not in flags and seq != (m.seq + 1) & _M32:
+                    self.syns.clear()
                     self.maybe = None       # 앞 연결이 이어진다. SYN 은 길 잃은 옛 패킷이었다
             self.reuse.feed(p)
         me, peer = self.sides[d], self.sides[_OTHER[d]]

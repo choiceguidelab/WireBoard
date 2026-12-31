@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from services.analytics.network_health import _is_one_way_by_design
 from services.attack_detector.beacon_detector import BeaconDetector
@@ -25,6 +25,7 @@ from services.diagnosis.model import (
 from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
 from services.parser.har_parser import plain_ip
+from services.parser.long_flow import LongDns
 from services.parser.reply_time import HELD_SHAPE, Waits, http_path, proven_paths
 from utils.urls import split_url
 
@@ -54,6 +55,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     observations: list[Obs] = []
     resolved: set = set()
     udp_silent = ping_ok = 0
+    ok_counts: Counter = Counter()      # (서버, 포트) -> 문제를 찾지 못한 연결(DNS 는 답을 받은 질의) 수
 
     if capture.source_type == "har":
         baselines = _har_baselines(sessions)
@@ -64,8 +66,10 @@ def diagnose(capture, query: str | None = None) -> dict:
     else:
         ttls = _server_ttls(with_packets, packet_map)
         icmp = _icmp_errors(with_packets, packet_map)
-        dns_obs, resolved, dns_ok, dns_unknown = analyze_dns(with_packets, packet_map, capture_end)
-        observations += dns_obs
+        dns = analyze_dns(with_packets, packet_map, capture_end)
+        observations += dns.observations
+        resolved, dns_ok, dns_unknown = dns.resolved, dns.judged, dns.unjudged
+        ok_counts.update({(server, 53): n for server, n in dns.answered.items()})
         for s in with_packets:
             pkts = packet_map[s.session_id]
             if s.protocol == "TCP":
@@ -92,7 +96,8 @@ def diagnose(capture, query: str | None = None) -> dict:
     ok_clients: set[str] = set()
     for r in flows.values():
         if r.connected and r.target:
-            ok_targets[(r.target.server, r.target.dport)] += 1
+            ok_targets[(r.target.server, r.target.dport)] += r.connected_n or 1
+            ok_counts[(r.target.server, r.target.dport)] += r.fine_n if r.connections else not r.observations
             ok_clients.add(r.target.client)
 
     observations = _fold(observations, ok_clients)
@@ -102,7 +107,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         kept = [o for o in observations if not (o.info.get("edge") and o.kind in ("tcp_no_response", "dns_no_response"))]
         edge = len(observations) - len(kept)
         observations = kept
-    findings = _group(observations, ok_targets, resolved, _Clock(sessions, packet_map))
+    findings = _group(observations, ok_targets, ok_counts, resolved, _Clock(sessions, packet_map))
     findings.sort(key=lambda f: f.pop("_order"))
     security = [] if capture.source_type == "har" else _security(sessions, packet_map, findings)
 
@@ -113,12 +118,13 @@ def diagnose(capture, query: str | None = None) -> dict:
 
     # 못 본 세션이나 구간이 있으면 '문제없음'이라고 할 수 없다
     unread = any(stats.get(k) is not None and (k == "cut" or stats[k]) for k in _UNREAD_STATS)
-    dns_cut = {s.session_id for s in with_packets if 53 in (s.src_port, s.dst_port) and s.packet_count > len(packet_map[s.session_id])} \
+    dns_cut = {s.session_id for s in with_packets if 53 in (s.src_port, s.dst_port) and _is_partly_read(s, packet_map[s.session_id])} \
         if capture.source_type != "har" else set()
     unclear = unread or bool(dns_cut) or any(r.unclear or r.error for r in flows.values())
-    if any(f["confidence"] != "inconclusive" for f in findings):
+    real = [f for f in findings if f["category"] == "failure"]         # 참고는 전체 판정을 바꾸지 않는다
+    if any(f["confidence"] != "inconclusive" for f in real):
         status = "problem"
-    elif findings or unclear or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
+    elif real or unclear or unjudged > judged or (judged == 0 and (not ping_ok or unjudged or udp_silent)):
         status = "inconclusive"
     else:
         status = "no_problem_found"
@@ -138,11 +144,12 @@ def diagnose(capture, query: str | None = None) -> dict:
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
-        keep = list(range(MAX_FINDINGS)) + [i for i in (found or {}).get("findings", []) if i >= MAX_FINDINGS][:MAX_FINDINGS]
+        keep = list(range(MAX_FINDINGS)) + [i for i in [*(found or {}).get("findings", []), *(found or {}).get("notes", [])] if i >= MAX_FINDINGS][:MAX_FINDINGS]
         findings = [findings[i] for i in keep]
         if found:
             place = {old: new for new, old in enumerate(keep)}
             found["findings"] = [place[i] for i in found["findings"] if i in place]
+            found["notes"] = [place[i] for i in found["notes"] if i in place]
     for f in findings:
         del f["_sessions"]
     out = {
@@ -151,7 +158,8 @@ def diagnose(capture, query: str | None = None) -> dict:
         "capture": {"start": start, "end": end},
         "capture_limits": limits,
         "limits": [{**m.as_json(), "partial": m.key in _PARTIAL_LIMITS} for m in limits],
-        "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged},
+        "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged,
+                     "connections": sum(r.connections or 1 for r in flows.values())},
         "findings": findings,
         "next_steps": [] if status == "problem" or capture.source_type == "har" else [command("recapture_blank")],
     }
@@ -163,7 +171,7 @@ def diagnose(capture, query: str | None = None) -> dict:
 # WireBoard 가 다 읽거나 판단하지 못한 것. 나머지 한계는 캡처 자체의 사정이다
 _UNREAD_STATS = ("cut", "damaged", "fallback", "skipped_entries", "dropped_flow_packets")
 _PARTIAL_LIMITS = {"limit.dropped", "limit.unclear", "limit.error", "limit.cut", "limit.damaged", "limit.fallback", "limit.skipped_entries",
-                   "limit.dns_truncated"}
+                   "limit.dns_truncated", "limit.memory"}
 _TEXT_FIELDS = ("title", "text", "note", "why", "cannot_tell", "notices")
 
 
@@ -213,6 +221,9 @@ class _Clock:
         s = self.sessions.get(o.session_id)
         if s is None or (s.meta or {}).get("time_unknown"):
             return None
+        if "span" in o.info:            # 저장되지 않은 연결이나 질의의 일
+            a, b = o.info["span"]
+            return a, max(b, o.info.get("until", b) if o.kind in _UNTIL_LAST_TRY else b, o.info.get("more_until", b))
         at = o.info.get("at")
         if at is not None:              # 저장되지 않은 뒷부분의 일은 요약에 적힌 시각을 쓴다
             return at, min(max(s.end_ts, at), at + (o.info.get("seconds") or 0.0))
@@ -583,10 +594,16 @@ def _group_key(o: Obs) -> tuple:
     return o.kind, t.server, o.info.get("host"), t.dport, t.proto, extra, o.side, o.confidence == "inconclusive"
 
 
-def _group(observations: list[Obs], ok_targets: dict, resolved: set, clock: _Clock) -> list[dict]:
+def _is_partly_read(s, pkts: list) -> bool:
+    """DNS 세션에서 보지 못한 질의가 있는가."""
+    long = pkts[-1].flow_tail
+    return s.packet_count > len(pkts) and not (isinstance(long, LongDns) and not long.unseen)
+
+
+def _group(observations: list[Obs], ok_targets: dict, ok_counts: dict, resolved: set, clock: _Clock) -> list[dict]:
     groups: dict[tuple, list[Obs]] = defaultdict(list)
     for o in observations:
-        groups[_group_key(o)].append(o)
+        groups[(*_group_key(o), bool(o.info.get("note")))].append(o)
     # ICMP 로 원인이 밝혀진 DNS 무응답을 두 번 말하지 않는다
     icmp_dns = {o.target.server for o in observations if o.kind == "udp_icmp" and o.target.dport == 53}
     out = []
@@ -595,7 +612,7 @@ def _group(observations: list[Obs], ok_targets: dict, resolved: set, clock: _Clo
         rep = obs[0]
         if rep.kind == "dns_no_response" and rep.target.server in icmp_dns:
             continue
-        out.append(_finding(rep, obs, ok_targets, resolved, clock))
+        out.append(_finding(rep, obs, ok_targets, ok_counts, resolved, clock))
     return out
 
 
@@ -603,9 +620,11 @@ def _addresses(values) -> list[str]:
     return sorted({v for v in map(plain_ip, values) if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
 
 
-def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set, clock: _Clock) -> dict:
+def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, ok_counts: dict, resolved: set, clock: _Clock) -> dict:
     t = rep.target
-    affected = len({o.session_id for o in obs})
+    note = bool(rep.info.get("note"))
+    # 포트를 다시 쓴 세션은 연결마다, DNS 는 조회마다 센다
+    affected = len({(o.session_id, o.info.get("conn")) for o in obs}) + sum(o.info.get("more", 0) for o in obs)
     clients = {o.target.client for o in obs}
     names = list(dict.fromkeys(wording.clean(o.info["name"]) for o in obs if o.info.get("name")))
     text = wording.describe(rep, clients=len(clients), names=names)
@@ -641,30 +660,32 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, resolved: set, clock: _
     if rep.stage:
         stages[rep.stage] = "failed"
     first, last = clock.seen(obs)
+    folded = rep.kind in ("many_ports", "client_wide", "many_hosts")
     same_port = len({o.target.sport for o in obs}) == 1
     return {
         "kind": rep.kind,
-        "category": "failure",
+        "category": "info" if note else "failure",
         "title": text["title"],
         "failed_stage": rep.stage,
         "side": rep.side,
         "confidence": rep.confidence,
         "why": why,
         "endpoints": {"src": plain_ip(t.client), "sport": t.sport if same_port else 0,
-                      "dst": plain_ip(t.server), "dport": 0 if rep.kind in ("many_ports", "client_wide", "many_hosts") else t.dport,
+                      "dst": plain_ip(t.server), "dport": 0 if folded else t.dport,
                       "proto": t.proto},
         "stages": [{"name": n, "result": stages[n]} for n in STAGES],
         "evidence": evidence[:MAX_EVIDENCE],
         "cannot_tell": text["cannot_tell"],
         "next_steps": text["next_steps"],
         "affected_sessions": affected,
+        "ok_count": None if folded else ok_counts.get((t.server, t.dport), 0),
         "clients": _addresses(o.target.client for o in obs),
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
         "last_seen": last,
         "_sessions": {o.session_id for o in obs},
         # 확실한 것 먼저, 그 안에서는 못 쓰는 문제 > 느린 문제, 그다음 영향 세션 수
-        "_order": (rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected,
+        "_order": (note, rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected,
                    _CONF_RANK[rep.confidence], rep.ts),
     }
 
@@ -727,6 +748,8 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns
         out.append(say("limit.skipped_entries", n=n))
     if capture.source_type == "har":
         return out + [say("limit.har")]
+    if n := count(lambda r: r.unseen):
+        out.append(say("limit.memory", n=n))
     if dns_cut:
         out.append(say("limit.dns_truncated", n=dns_cut))
     if no_packets:
@@ -739,7 +762,7 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns
         out.append(say("limit.one_way", n=n))
     if n := count(lambda r: r.truncated):
         out.append(say("limit.truncated", n=n))
-    if n := count(lambda r: r.unclear):
+    if n := count(lambda r: r.unclear and not r.unseen):
         out.append(say("limit.unclear", n=n))
     if n := count(lambda r: r.capture_loss):
         out.append(say("limit.capture_loss", n=n))

@@ -65,6 +65,7 @@ class FlowResult:
     capture_loss: bool = False      # 상대가 확인한 데이터가 캡처에는 없음
     error: bool = False
     unclear: bool = False           # 못 본 부분이 결론을 바꿀 수 있음
+    unseen: bool = False            # 메모리 한도에 걸려 뒷부분을 보지 못함
     duplicates: int = 0
     target: Target | None = None
     observations: list[Obs] = field(default_factory=list)
@@ -75,12 +76,27 @@ class FlowResult:
     last_index: int = 0             # 저장된 마지막 패킷의 순번
     tail_resent: int = 0            # 저장되지 않은 뒷부분에서 센 재전송
 
-    def absorb(self, one: "FlowResult", first: bool) -> None:
-        """같은 주소와 포트를 다시 쓴 연결의 판정을 더한다. 하나라도 판단하지 못했으면 판단한 세션이 아니다."""
-        self.judged = one.judged and (first or self.judged)
-        for name in ("connected", "one_way", "mid_capture", "capture_loss", "unclear"):
+    # 같은 주소와 포트를 다시 쓴 세션에서 센 연결의 수
+    connections: int = 0
+    judged_n: int = 0
+    connected_n: int = 0
+    fine_n: int = 0                 # 판단했고 아무 문제도 찾지 못한 연결
+
+    def count(self) -> "FlowResult":
+        """연결 하나의 결과를 수로도 적는다."""
+        self.connections, self.judged_n, self.connected_n = 1, int(self.judged), int(self.connected)
+        self.fine_n = int(self.judged and not self.observations)
+        return self
+
+    def absorb(self, one: "FlowResult") -> None:
+        """같은 주소와 포트를 다시 쓴 연결의 판정을 더한다. 판단하지 못한 연결이 더 많으면 판단한 세션이 아니다."""
+        for name in ("connections", "judged_n", "connected_n", "fine_n"):
+            setattr(self, name, getattr(self, name) + getattr(one, name))
+        self.judged = self.judged_n * 2 >= self.connections and self.judged_n > 0
+        for name in ("connected", "one_way", "mid_capture", "capture_loss", "unclear", "truncated", "unseen"):
             setattr(self, name, getattr(self, name) or getattr(one, name))
         self.target = one.target
+        self.duplicates += one.duplicates
         self.observations += one.observations
         self.data_packets += one.data_packets
         self.retransmits += one.retransmits

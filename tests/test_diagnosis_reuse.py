@@ -133,22 +133,16 @@ class TestSecondConnection:
 
     @pytest.mark.parametrize("gap", [40, 300])
     def test_success_after_failure(self, run, bad, isn, make, gap):  # noqa: F811
-        if bad in ("no_answer", "refused") and isn == SAME:
-            return          # 같은 순번으로 다시 보내다 연결된 것은 한 번의 접속이다
         def build(sp):
             cap = make(); BAD[bad](cap, 0, SAME, 50000, 80); good(cap, gap, isn, sp); return cap
         self.both(run, build)
 
     @pytest.mark.parametrize("size", [30, 37, 38, 39, 40, 90])
     def test_around_the_storage_limit(self, run, bad, isn, make, size):  # noqa: F811
-        """200패킷 상한 앞뒤. 볼 수 없으면 판단 불가로 하고, 문제없음이라고 하지 않는다."""
-        cap = make(); t = good(cap, 0, SAME, rounds=size); BAD[bad](cap, t + 5, isn, 50000, 80); pad(cap)
-        out = run(cap)
-        if size == 30:
-            assert out["status"] == "problem"
-        assert out["status"] == "problem" and any(f["confidence"] != "inconclusive" for f in out["findings"]) or out["status"] == "inconclusive"
-        if size == 90:
-            assert out["status"] == "inconclusive" and any("새 연결" in x for x in out["capture_limits"])
+        """세션에 저장하는 200패킷의 앞뒤. 뒤에 온 연결도 같은 규칙으로 본다."""
+        def build(sp):
+            cap = make(); t = good(cap, 0, SAME, rounds=size); BAD[bad](cap, t + 5, isn, sp, 80); return cap
+        self.both(run, build)
 
 
 @pytest.mark.parametrize("isn", [SAME, OTHER])
@@ -166,7 +160,8 @@ class TestNoFalseAlarm:
 
     def test_ordinary_reuse_after_the_limit(self, run, isn):  # noqa: F811
         cap = Cap(); t = good(cap, 0, SAME, rounds=90); good(cap, t + 5, isn); pad(cap)
-        assert run(cap)["status"] == "inconclusive"
+        out = run(cap)
+        assert (out["status"], out["partial"]) == ("no_problem_found", False)
 
     @pytest.mark.parametrize("rounds,at", [(3, .06), (3, .11), (90, .06), (90, 3.02), (90, 4.31)])
     @pytest.mark.parametrize("answer", [True, False])
@@ -253,7 +248,7 @@ def test_first_connection_keeps_its_own_tail(run):  # noqa: F811
     c.c(t, GET); c.s(t + 8, OK200); c.close(t + 9); good(cap, t + 30, OTHER); pad(cap)
     out = run(cap)
     assert out["status"] == "problem" and [f["kind"] for f in out["findings"]] == ["slow_response"]
-    assert any("새 연결" in x for x in out["capture_limits"])
+    assert not out["partial"]
 
 
 def test_second_connection_without_its_syn(run):  # noqa: F811
