@@ -733,7 +733,7 @@ def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float, gather
                 unsure = what in ("edge", "begun", "short")
                 place = where, what, any(x[1] > x[0] for x in group)
                 obs = told.get(place, [])
-                if len(obs) >= MAX_EVIDENCE or place not in told and not gather.room(("tcp_no_response", where, what), unsure):
+                if len({o.session_id for o in obs}) >= MAX_EVIDENCE or place not in told and not gather.room(("tcp_no_response", where, what), unsure):
                     rest = rests.setdefault(place, Rest()) if obs else gather.dropped
                     rest.count(sid, r.target, sum(x[4] for x in group), (group[0][0], max(x[1] for x in group)))
                     continue
