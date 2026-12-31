@@ -166,6 +166,8 @@ def _check_contract(out, client, uid, h):
         assert f["confidence"] in ("confirmed", "likely", "inconclusive")
         assert [s["name"] for s in f["stages"]] == ["dns", "tcp", "tls", "response", "teardown"]
         assert {s["result"] for s in f["stages"]} <= {"ok", "failed", "not_seen", "unknown"}
+        assert all(s["ms"] is None or s["ms"] >= 0 and not s["unused"] for s in f["stages"])
+        assert len(f["spans"]) <= 50 and all(out["capture"]["start"] - .01 <= a <= b <= out["capture"]["end"] + .01 for a, b in f["spans"])
         assert set(f["endpoints"]) == {"src", "sport", "dst", "dport", "proto"}
         if f["category"] == "failure":
             assert f["evidence"] and f["affected_sessions"] >= 1
@@ -176,9 +178,18 @@ def _check_contract(out, client, uid, h):
             assert m["key"] != "why.same_shape" or n == f["affected_sessions"]
             assert m["key"] != "why.syn_lost" or f["kind"] != "slow_connect" or m["params"]["connections"] <= f["affected_sessions"]
         assert f["category"] == "security" or f["ok_count"] is None or f["ok_count"] >= 0
+        if f["compare"]:
+            assert client.get(f"/api/flow/{uid}", params={"session_id": f["compare"]["session_id"]}, headers=h).json()["packets"]
+            assert f["compare"]["session_id"] not in {e["session_id"] for e in f["evidence"]}
         for e in f["evidence"]:
             flow = client.get(f"/api/flow/{uid}", params={"session_id": e["session_id"]}, headers=h).json()
             assert 0 <= e["packet_index"] < len(flow["packets"])
+
+
+    for part in (out["traffic"]["normal"], out["traffic"]["unjudged"]):
+        assert len(part["groups"]) == min(part["groups_total"], 20) and len(part["spans"]) <= 200
+        assert sum(part["kinds"].values()) == part["connections"] >= sum(g["connections"] for g in part["groups"])
+        assert all([s["name"] for s in g["stages"]] == ["dns", "tcp", "tls", "response", "teardown"] for g in part["groups"])
 
 
 def only(out):
@@ -730,7 +741,7 @@ class TestDns:
         cap = Cap(); self.ask(cap, "app.example.com", 0, ip=S)
         for t in (1, 2, 4):
             cap.tcp(t, C, 50000, S, 443, SYN, 1000)
-        assert only(run(cap))["stages"][0] == {"name": "dns", "result": "ok"}
+        assert only(run(cap))["stages"][0] == {"name": "dns", "result": "ok", "ms": 20.0, "unused": False}
 
     def test_dns_port_closed_reported_once(self, run):
         cap = Cap(); self.ask(cap, "app.example.com", n=2)

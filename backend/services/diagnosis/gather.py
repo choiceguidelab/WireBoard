@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from services.diagnosis.model import MAX_EVIDENCE, Obs
+from services.diagnosis.spans import Spans
 
 CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
 MAX_GROUPS = 2_000          # 결론이 될 묶음의 수. 넘으면 세기만 하고 다 말하지 못했다고 알린다
@@ -21,22 +22,23 @@ def order(o: Obs) -> tuple:
 class Rest:
     """남기지 않고 센 관찰들."""
 
-    __slots__ = ("n", "obs", "first", "last", "sessions", "clients", "sports", "names", "codes")
+    __slots__ = ("n", "obs", "first", "last", "sessions", "clients", "sports", "names", "codes", "spans")
 
     def __init__(self):
         self.n = self.obs = 0                   # 연결(DNS 는 조회) 수, 관찰 수
         self.first = self.last = None
+        self.spans = Spans()
         self.sessions, self.clients, self.sports, self.names, self.codes = set(), set(), set(), set(), set()
 
     def add(self, o: Obs, span: tuple | None, again: bool) -> None:
         """again: 앞서 센 것과 같은 연결에서 또 본 것."""
-        self.count(o.session_id, o.target, o.info.get("more", 0) + (not again), span)
+        self.count(o.session_id, o.target, o.info.get("more", 0) + (not again), span, o.info.get("spans"))
         if code := o.info.get("alert") or o.info.get("code"):
             self.codes.add(code)
         if o.info.get("name"):
             self.names.add(o.info["name"])
 
-    def count(self, sid: str, target, n: int, span: tuple | None) -> None:
+    def count(self, sid: str, target, n: int, span: tuple | None, spans=None) -> None:
         self.n += n
         self.obs += 1
         self.sessions.add(sid)
@@ -44,6 +46,8 @@ class Rest:
         if len(self.sports) < 2:
             self.sports.add(target.sport)
         if span:
+            for a, b in spans or (span,):
+                self.spans.add(a, b)
             self.first = span[0] if self.first is None else min(self.first, span[0])
             self.last = span[1] if self.last is None else max(self.last, span[1])
 

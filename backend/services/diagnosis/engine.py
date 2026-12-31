@@ -26,7 +26,9 @@ from services.diagnosis.model import (
     AT_END, MAX_EVIDENCE, SILENT, STAGES, TWICE, WAIT_S, FlowResult, Obs, Target, drop_duplicates, has, is_lossy, payload,
 )
 from services.diagnosis.search import search
+from services.diagnosis.spans import Spans
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
+from services.diagnosis.traffic import collect, measure
 from services.parser.har_parser import plain_ip
 from services.parser.long_flow import ASK_PORTS, ASK_TIMES, ASK_WAIT_S, Asks, LongDns
 from services.parser.reply_time import HELD_SHAPE, Paths, Waits, http_path
@@ -57,8 +59,9 @@ def diagnose(capture, query: str | None = None) -> dict:
     clock, spread = _Clock(sessions, packet_map), _Spread(set())
     gather, tries = Gather(_gather_key, clock.span, _room_key), _Tries()
     hand_over = _HandOver(gather, tries, paths := Paths(), spread)
-    resolved: set = set()
+    resolved: dict = {}
     udp_silent = ping_ok = 0
+    pings: set = set()
     dns = DnsResult()
     hurt: Counter = Counter()
     ok_counts: Counter = Counter()      # (서버, 포트) -> 문제를 찾지 못한 연결(DNS 는 답을 받은 질의) 수
@@ -93,7 +96,8 @@ def diagnose(capture, query: str | None = None) -> dict:
                 flows[s.session_id] = r
                 hand_over(r)
         ok_counts.update(_udp_stopped(with_packets, packet_map, flows, capture_end, gather))
-        ping_obs, ping_ok = _ping(with_packets, packet_map)
+        ping_obs, pings = _ping(with_packets, packet_map)
+        ping_ok = len(pings)
         for o in ping_obs:
             gather.add(o)
         hurt = _loss(flows, gather)
@@ -164,7 +168,10 @@ def diagnose(capture, query: str | None = None) -> dict:
             place = {old: new for new, old in enumerate(keep)}
             for k in ("findings", "notes", "by_address"):
                 found[k] = [place[i] for i in found[k] if i in place]
-    findings = [_finding(*f["_of"], ok_counts, resolved, clock) if "_of" in f else {k: v for k, v in f.items() if k[0] != "_"} for f in findings]
+    hit = found.pop("_hit") if found else None
+    traffic, compare = collect(capture, flows, set().union(*gather.sessions.values()), pings, dns, findings, hit)
+    findings = [{**_finding(*f["_of"], ok_counts, resolved, clock, flows), "compare": x} if "_of" in f else {k: v for k, v in f.items() if k[0] != "_"}
+                for f, x in zip(findings, compare)]
     out = {
         "status": status,
         "partial": unclear,
@@ -174,6 +181,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged,
                      "connections": sum(r.connections or 1 for r in flows.values())},
         "findings": findings,
+        "traffic": traffic,
         "next_steps": [] if status == "problem" or capture.source_type == "har" else [command("recapture_blank")],
     }
     if found:
@@ -244,6 +252,18 @@ class _Clock:
         times = [pkts[i].ts for i, _ in o.evidence if 0 <= i < len(pkts)] or [s.start_ts]
         # 포트를 다시 쓴 세션이면 세션의 끝이 아니라 그 연결의 끝까지다
         return min(times), max(max(times), o.info.get("until", s.end_ts) if o.kind in _UNTIL_LAST_TRY else 0.0)
+
+    def spans(self, obs: list[Obs], rests: list[Rest]) -> list[list[float]]:
+        """시간 띠에 그릴 구간들. 겹치는 것은 합치고, 많으면 가까운 것끼리 잇는다."""
+        out = Spans()
+        for o in obs:
+            for x in o.info.get("spans") or [self.span(o)]:
+                if x:
+                    out.add(*x)
+        for rest in rests:
+            for a, b in rest.spans.pairs():
+                out.add(a, b)
+        return out.pairs()
 
     def seen(self, obs: list[Obs], rests: list[Rest]) -> tuple[float | None, float | None]:
         spans = [x for x in map(self.span, obs) if x]
@@ -382,7 +402,7 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float, gather: Gather
         talks[(s.src_ip, s.dst_ip, s.dst_port)].append((s, asks))
     sent: dict[str, list] = {}              # 지금 보는 통신의 세션 -> 보낸 패킷들의 (시각, 순번)
 
-    def tell(s, first: float, last: float, sends: int, why: list, note: bool = False, until: float = 0.0) -> None:
+    def tell(s, first: float, last: float, sends: int, why: list, note: bool = False, until: float = 0.0, spans: list | None = None) -> None:
         """until: 같은 세션의 뒤 것까지 한 번에 말할 때, 그 마지막 시각."""
         r, pkts = flows[s.session_id], packet_map[s.session_id]
         if r.flawed:                    # ICMP 로 이유를 이미 말했다
@@ -396,7 +416,7 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float, gather: Gather
             ev = [(len(pkts) - 1, say("ev.last_stored"))]
             why = why + [say("why.after_stored", seconds=max(first - pkts[-1].ts, 0.1))]
         gather.add(Obs("udp_no_response", Target(s.src_ip, s.src_port, s.dst_ip, s.dst_port, "UDP"), s.session_id, "likely", "unknown",
-                       "response", list(why), ev, info={"span": (first, last), "until": max(last, until), "more": sends - 1, "conn": first, "note": note}, ts=first))
+                       "response", list(why), ev, info={"span": (first, last), "until": max(last, until), "more": sends - 1, "conn": first, "note": note, "spans": spans}, ts=first))
 
     for (_, server, port), mine in talks.items():
         sent.clear()
@@ -418,7 +438,7 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float, gather: Gather
                 if s.session_id not in told:
                     by_session[s.session_id].append((first, last, sends, s))
             for xs in by_session.values():
-                tell(xs[0][3], *xs[0][:2], sum(x[2] for x in xs), why, until=max(x[1] for x in xs))
+                tell(xs[0][3], *xs[0][:2], sum(x[2] for x in xs), why, until=max(x[1] for x in xs), spans=_merge([x[:2] for x in xs]))
         if not ok:
             continue
         spans = _merge(spans)
@@ -429,7 +449,7 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float, gather: Gather
             # 끊긴 구간의 것은 위에서 말했다
             xs = [x for x in _unanswered(asks, port, capture_end) if not (k := bisect_right(spans, (x[0], float("inf")))) or x[0] > spans[k - 1][1]]
             if xs:
-                tell(s, *min(xs)[:2], sum(x[2] for x in xs), why, not often, max(x[1] for x in xs))
+                tell(s, *min(xs)[:2], sum(x[2] for x in xs), why, not often, max(x[1] for x in xs), _merge([x[:2] for x in xs]))
     return answered
 
 
@@ -479,9 +499,9 @@ def _udp_runs(mine: list[tuple], capture_end: float, port: int) -> list[tuple]:
     return out
 
 
-def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
-    """(답이 빠진 핑, 모두 답을 받은 핑 세션 수). 요청과 답은 같은 내용(번호 포함)으로 짝짓는다."""
-    out, answered = [], 0
+def _ping(sessions, packet_map) -> tuple[list[Obs], set[str]]:
+    """(답이 빠진 핑, 모두 답을 받은 핑 세션들). 요청과 답은 같은 내용(번호 포함)으로 짝짓는다."""
+    out, answered = [], set()
     for s in sessions:
         if s.protocol not in ("ICMP", "ICMP6"):
             continue
@@ -496,7 +516,8 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
         n = max(len(missing), len(asks) - len(replies))
         if n == 0:
             # 저장 상한을 넘긴 핑은 뒷부분의 답을 확인하지 못했다
-            answered += s.packet_count <= len(packet_map[s.session_id])
+            if s.packet_count <= len(packet_map[s.session_id]):
+                answered.add(s.session_id)
         elif n >= 3:
             t = Target(s.src_ip, 0, s.dst_ip, 0, s.protocol)
             out.append(Obs("ping_no_reply", t, s.session_id, "inconclusive", "unknown", None,
@@ -764,7 +785,7 @@ def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float, gather
                 obs = told.get(place, [])
                 if len({o.session_id for o in obs}) >= MAX_EVIDENCE or place not in told and not gather.room(("tcp_no_response", where, what), "note" if what == "note" else unsure):
                     rest = rests.setdefault(place, Rest()) if obs else gather.dropped
-                    rest.count(sid, r.target, sum(x[4] for x in group), (group[0][0], max(x[1] for x in group)))
+                    rest.count(sid, r.target, sum(x[4] for x in group), (group[0][0], max(x[1] for x in group)), [x[:2] for x in group])
                     continue
                 kept = waiting.kept.get(sid) or [_stand_in(waiting.example, sid, r, key, group[0], packet_map, capture_end)]
                 new = _silent_obs(kept, group, what)
@@ -833,7 +854,7 @@ def _silent_obs(kept: list[Obs], group: list[tuple], what: str) -> list[Obs]:
                 o.why[0] = say("why.syn_silent_run", n=n, seconds=seconds)
     total = sum(x[4] for x in group)
     if total > len(obs):
-        obs[-1].info.update(more=total - len(obs), more_until=group[-1][1])
+        obs[-1].info.update(more=total - len(obs), more_until=group[-1][1], spans=[x[:2] for x in group])
     return obs
 
 
@@ -996,7 +1017,7 @@ def _addresses(values) -> list[str]:
     return sorted({v for v in map(plain_ip, values) if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
 
 
-def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_counts: dict, resolved: set, clock: _Clock) -> dict:
+def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_counts: dict, resolved: dict, clock: _Clock, flows: dict) -> dict:
     t = rep.target
     note = bool(rep.info.get("note"))
     clients = {o.target.client for o in obs}.union(*(x.clients for x in rests))
@@ -1039,6 +1060,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
     stages.update(rep.stages)
     if rep.stage:
         stages[rep.stage] = "failed"
+    ms = _stage_times(rep, stages, resolved, clock, flows)
     first, last = clock.seen(obs, rests)
     same_port = len({o.target.sport for o in obs}.union(*(x.sports for x in rests))) == 1
     return {
@@ -1052,7 +1074,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
         "endpoints": {"src": plain_ip(t.client), "sport": t.sport if same_port else 0,
                       "dst": plain_ip(t.server), "dport": 0 if folded else t.dport,
                       "proto": t.proto},
-        "stages": [{"name": n, "result": stages[n]} for n in STAGES],
+        "stages": [{"name": n, "result": stages[n], "ms": ms.get(n), "unused": n in ms and ms[n] is None} for n in STAGES],
         "evidence": evidence[:MAX_EVIDENCE],
         "cannot_tell": text["cannot_tell"],
         "next_steps": text["next_steps"],
@@ -1064,7 +1086,28 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
         "last_seen": last,
+        "spans": clock.spans(obs, rests) if first is not None else [],
     }
+
+
+def _stage_times(rep: Obs, stages: dict, resolved: dict, clock: _Clock, flows: dict) -> dict:
+    """단계 -> 대표 세션에서 잰 밀리초. None 은 그 단계를 쓰지 않은 것. 잴 수 없으면 넣지 않는다."""
+    out, t, r = {}, rep.target, flows.get(rep.session_id)
+    if rep.stage and rep.info.get("seconds") and rep.kind in ("slow_response", "slow_connect", "dns_slow"):
+        out[rep.stage] = round(rep.info["seconds"] * 1000, 3)
+    if stages["dns"] == "ok" and resolved.get((t.client, t.server)) is not None:
+        out["dns"] = resolved[(t.client, t.server)]
+    if t.proto == "UDP":
+        out.update((name, None) for name in ("tcp", "tls") if stages[name] == "not_seen")
+    s = clock.sessions.get(rep.session_id)
+    if s is None or s.protocol != "TCP" or rep.info.get("har") or r is None or r.connections > 1 or not clock.packet_map.get(rep.session_id):
+        return out                  # 포트를 다시 쓴 세션이면 어느 연결의 시간인지 알 수 없다
+    found = measure(s, clock.packet_map[rep.session_id])
+    if stages["tcp"] == "ok" and found["tcp"][1] is not None:
+        out.setdefault("tcp", found["tcp"][1])
+    if stages["tls"] == "not_seen" and found["tls"][0] == "unused":
+        out["tls"] = None
+    return out
 
 
 # ── 보안 신호 ────────────────────────────────────────────────────────────────
@@ -1093,7 +1136,7 @@ def _security(sessions, packet_map, findings) -> list[dict]:
             "why": [say("why.security", rule=res.attack_type, detail=wording.captured(res.description))],
             "endpoints": {"src": src, "sport": 0, "dst": "", "dport": 0,
                           "proto": first.protocol if first else ""},
-            "stages": [{"name": n, "result": "unknown"} for n in STAGES],
+            "stages": [{"name": n, "result": "unknown", "ms": None, "unused": False} for n in STAGES],
             "evidence": [{"session_id": s.session_id, "packet_index": 0, "note": say("ev.security")}
                          for s in related if packet_map.get(s.session_id)][:3],
             "cannot_tell": text["cannot_tell"], "next_steps": text["next_steps"],
@@ -1102,6 +1145,7 @@ def _security(sessions, packet_map, findings) -> list[dict]:
             "clients": [src] if src else [], "servers": [],
             "first_seen": _real_time(min((s.start_ts for s in related), default=0.0)),
             "last_seen": _real_time(max((s.end_ts for s in related), default=0.0)),
+            "spans": [], "compare": None,
             "_sessions": {s.session_id for s in related}, "_names": set(),
         })
     return out

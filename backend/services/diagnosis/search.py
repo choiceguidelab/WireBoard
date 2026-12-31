@@ -114,11 +114,11 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     steps = []
     if result in ("not_in_capture", "inconclusive") and not rows and capture.source_type != "har":
         steps = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)]
-    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes, linked)
+    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes, linked, hit or None)
 
 
-def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=(), linked=()) -> dict:
-    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
+def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=(), linked=(), hit=None) -> dict:
+    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "next_steps": list(steps), "_hit": hit}
 
 
 def _partly_seen(hit: set[str], flows: dict, capture) -> bool:

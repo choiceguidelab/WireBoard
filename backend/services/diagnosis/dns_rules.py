@@ -39,7 +39,9 @@ class _Query:
 
 @dataclass
 class DnsResult:
-    resolved: set = field(default_factory=set)           # DNS 로 얻은 (물은 쪽, 주소)
+    resolved: dict = field(default_factory=dict)         # DNS 로 얻은 (물은 쪽, 주소) -> 답까지 걸린 밀리초. 모르면 None
+    named: dict = field(default_factory=dict)            # 주소 -> 처음 그 주소를 얻은 이름
+    looked: Counter = field(default_factory=Counter)     # 세션 -> 답을 받은 조회 수
     judged: set = field(default_factory=set)             # 답을 확인했거나 무응답을 확인한 세션
     unjudged: set = field(default_factory=set)
     answered: dict = field(default_factory=lambda: defaultdict(int))        # 서버 -> 답한 질의 수
@@ -129,7 +131,12 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
             for name, times in long.good.items():
                 good[(t.client, name)] += times
                 answers[t.server] += times
-            out.resolved |= {(t.client, ip) for ip in long.ips}
+            for ip in long.ips:
+                out.resolved.setdefault((t.client, ip))
+            for name, ips in long.found.items():
+                for ip in ips:
+                    out.named.setdefault(ip, name)
+            out.looked[s.session_id] += long.folded
             if long.folded:
                 out.judged.add(s.session_id)
 
@@ -139,7 +146,10 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
         lookups[(t.client, q.name, q.qtype, t.server)].append(q)
         if q.reply:
             out.judged.add(q.session_id)
-            out.resolved |= {(t.client, ip) for ip in q.reply[3]}
+            for ip in q.reply[3]:
+                out.resolved.setdefault((t.client, ip), round((q.reply[1] - q.sent[0][1]) * 1000, 3))
+                out.named.setdefault(ip, q.name)
+            out.looked[q.session_id] += 1
             out.answered[t.server] += 1
             answers[t.server].append(q.reply[1])
             if q.reply[2] == 0:
