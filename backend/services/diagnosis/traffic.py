@@ -8,7 +8,7 @@ import ipaddress
 from bisect import bisect_left
 from collections import Counter, defaultdict
 
-from services.diagnosis.model import STAGES, has, payload
+from services.diagnosis.model import DUP_WINDOW_S, STAGES, has, payload
 from services.diagnosis.spans import Spans
 from services.diagnosis.wording import clean
 from services.parser.har_parser import plain_ip
@@ -22,8 +22,9 @@ _NEAR = 8               # 비교할 연결을 시각이 가까운 이만큼 안�
 _NAMES = 50
 
 
-def _kind(s) -> str:
-    if 53 in (s.src_port, s.dst_port):
+def _kind(s, dns=None) -> str:
+    """dns: 판정 결과. 주면 53번 포트라도 DNS 가 아닌 통신을 가려낸다."""
+    if 53 in (s.src_port, s.dst_port) and (dns is None or dns.looked.get(s.session_id) or s.protocol == "UDP" and s.session_id not in dns.other):
         return "dns"
     return {"TCP": "tcp", "UDP": "udp"}.get(s.protocol, "ping")
 
@@ -37,7 +38,7 @@ def _ends(s, r) -> tuple[str, str, int]:
     return s.src_ip, s.dst_ip, s.dst_port
 
 
-def measure(s, pkts: list) -> dict[str, tuple[str, float | None]]:
+def measure(s, pkts: list, dns=None) -> dict[str, tuple[str, float | None]]:
     """저장된 패킷에서 잰 단계별 (결과, 걸린 밀리초). 결과는 ok, not_seen, unused(그 단계를 쓰지 않음)."""
     out: dict[str, tuple[str, float | None]] = {name: ("not_seen", None) for name in STAGES}
 
@@ -51,13 +52,14 @@ def measure(s, pkts: list) -> dict[str, tuple[str, float | None]]:
         for name in STAGES:
             out[name] = "unused", None
         reply = after(1, lambda p: p.direction != pkts[0].direction) if pkts else None
-        out["dns" if _kind(s) == "dns" else "response"] = ("not_seen", None) if reply is None else ("ok", ms(0, reply))
+        out["dns" if _kind(s, dns) == "dns" else "response"] = ("not_seen", None) if reply is None else ("ok", ms(0, reply))
         return out
     syn = after(0, lambda p: has(p, "SYN") and not has(p, "ACK"))
     asker = pkts[syn].direction if syn is not None else "fwd"
     synack = None if syn is None else after(syn + 1, lambda p: has(p, "SYN") and has(p, "ACK"))
     if synack is not None:
-        out["tcp"] = "ok", ms(syn, synack)
+        sent = [p.ts for p in pkts[syn:synack] if has(p, "SYN") and not has(p, "ACK")]
+        out["tcp"] = "ok", ms(syn, synack), sum(b - a > DUP_WINDOW_S for a, b in zip(sent, sent[1:]))       # 답이 없어 다시 보낸 수
     ask = after(synack or 0, lambda p: p.payload_len > 0 and p.direction == asker)
     first = payload(pkts[ask])[:2] if ask is not None else b""
     reply = None if ask is None else after(ask + 1, lambda p: p.payload_len > 0 and p.direction != asker)
@@ -93,15 +95,17 @@ def _app(kind: str, found: dict, pkts: list) -> str | None:
 
 
 def _stages(found: dict) -> list[dict]:
-    return [{"name": n, "result": "not_seen" if found[n][0] == "unused" else found[n][0], "ms": found[n][1], "unused": found[n][0] == "unused"} for n in STAGES]
+    return [{"name": n, "result": "not_seen" if found[n][0] == "unused" else found[n][0], "ms": found[n][1], "unused": found[n][0] == "unused",
+             "resent": found[n][2] if len(found[n]) > 2 else 0} for n in STAGES]
 
 
 class _Group:
-    __slots__ = ("n", "clients", "names", "examples", "first", "last", "packets")
+    __slots__ = ("n", "clients", "names", "examples", "first", "last", "packets", "resent")
 
     def __init__(self):
         self.n, self.clients, self.names, self.examples = 0, set(), Counter(), []
         self.first = self.last = None
+        self.resent = 0                                 # SYN 을 다시 보내고서야 연결된 수
         self.packets: list[int] | None = [0, 0]         # 물은 쪽이 보낸 수와 받은 수. 저장하지 않은 것이 있으면 모른다
 
 
@@ -114,13 +118,14 @@ class Traffic:
         self.spans, self.kinds = Spans(MAX_SPANS), Counter()
         self.count_packets = count_packets
 
-    def add(self, s, ends: tuple, n: int, timed: bool) -> None:
+    def add(self, s, ends: tuple, n: int, timed: bool, resent: int = 0) -> None:
         client, server, port = ends
-        kind = "har" if self.har else _kind(s)
+        kind = "har" if self.har else _kind(s, self.dns)
         meta = s.meta or {}
         name = next((str(meta[k]) for k in ("hostname", "tls_sni", "quic_sni") if meta.get(k)), "") if kind != "dns" else ""
         g = self.groups[(kind, server, port, s.protocol, name if self.har else "")]
         g.n += n
+        g.resent += resent
         g.clients.add(client)
         self.kinds[kind] += n
         if name and (name in g.names or len(g.names) < _NAMES):
@@ -143,7 +148,7 @@ class Traffic:
         kind, server, port, proto, _ = key
         best, found = None, None
         for s in g.examples:
-            x = _measure_har(s) if self.har else measure(s, self.packet_map.get(s.session_id) or [])
+            x = _measure_har(s) if self.har else measure(s, self.packet_map.get(s.session_id) or [], self.dns)
             if best is None or _score(x) > _score(found):
                 best, found = s, x
         clients = {plain_ip(c) for c in g.clients} - {""}
@@ -154,7 +159,7 @@ class Traffic:
         return {"kind": kind, "clients_total": len(clients), "client": next(iter(clients)) if len(clients) == 1 else "",
                 "server": _server(best) if self.har else plain_ip(server), "port": 0 if kind == "ping" else port, "proto": proto,
                 "name": clean(name) if name else "", "name_source": source if name else "", "names_total": len(g.names),
-                "connections": g.n, "app": None if self.har else _app(kind, found, self.packet_map.get(best.session_id) or []),
+                "connections": g.n, "resent": g.resent, "app": None if self.har else _app(kind, found, self.packet_map.get(best.session_id) or []),
                 "packets": {"out": g.packets[0], "in": g.packets[1]} if self.count_packets and g.packets else None, "first_seen": g.first, "last_seen": g.last, "session_id": best.session_id, "stages": _stages(found)}
 
     def as_json(self) -> dict:
@@ -190,9 +195,8 @@ class _Pool:
         self.by: dict[tuple, list] = defaultdict(list)
         self.sorted: set = set()
 
-    def add(self, s, ends: tuple) -> None:
+    def add(self, s, ends: tuple, kind: str) -> None:
         client, server, port = ends
-        kind = _kind(s)
         for key in ((kind, "server", server, port), (kind, "client", client), (kind, "any")):
             self.by[key].append((s.start_ts, s.session_id, s))
 
@@ -237,14 +241,15 @@ def collect(capture, flows: dict, troubled: set, pings: set, dns, findings: list
         ends = ends_of(s)
         if not har:
             pcs[ends[0]] += 1
-        fine = sid in pings or r is not None and r.judged and not (r.error or r.unclear or r.flawed)
+        strange = not har and sid in dns.other              # 53번 포트를 쓰지만 DNS 가 아니다
+        fine = not strange and (sid in pings or r is not None and r.judged and not (r.error or r.unclear or r.flawed))
         if sid in troubled or r is not None and r.flawed or not fine and r is None:
             continue
         if fine and not har and packet_map.get(sid):
-            pool.add(s, ends)
+            pool.add(s, ends, _kind(s, dns))
         if hit is None or sid in hit:
-            n = dns.looked.get(sid, 1) if _kind(s) == "dns" and not har else max(r.fine_n if fine else r.connections, 1) if r is not None else 1
-            (normal if fine else unjudged).add(s, ends, n, timed and not har)
+            n = dns.looked.get(sid, 1) if not har and _kind(s, dns) == "dns" else max(r.fine_n if fine else r.connections, 1) if r is not None else 1
+            (normal if fine else unjudged).add(s, ends, n, timed and not har, r.late_n if r is not None else 0)
     compare = [None if har or "_of" not in f or f["kind"] == "one_way" else _compare(pool, f["_of"][0], f["_of"][0].ts, packet_map, ends_of) for f in findings]
     known = [(n, a) for ip, n in pcs.items() if (a := plain_ip(ip))]
     known.sort(key=lambda x: (-x[0], ":" in x[1], ipaddress.ip_address(x[1])))

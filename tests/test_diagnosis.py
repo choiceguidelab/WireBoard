@@ -741,7 +741,7 @@ class TestDns:
         cap = Cap(); self.ask(cap, "app.example.com", 0, ip=S)
         for t in (1, 2, 4):
             cap.tcp(t, C, 50000, S, 443, SYN, 1000)
-        assert only(run(cap))["stages"][0] == {"name": "dns", "result": "ok", "ms": 20.0, "unused": False}
+        assert only(run(cap))["stages"][0] == {"name": "dns", "result": "ok", "ms": 20.0, "unused": False, "resent": 0}
 
     def test_dns_port_closed_reported_once(self, run):
         cap = Cap(); self.ask(cap, "app.example.com", n=2)

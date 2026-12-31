@@ -4,6 +4,7 @@ import json
 
 import pytest
 from test_diagnosis import ACK, APP, C, D, PSH, S, SERVER_HELLO, SYN, Cap, Conn, client_hello, dns, only, run, web  # noqa: F401
+from test_diagnosis_ready import vpn
 from test_diagnosis_reuse import BAD
 from test_diagnosis_screen import ask  # noqa: F401
 
@@ -70,6 +71,42 @@ class TestNormal:
         assert (u["groups"][0]["packets"], u["groups"][0]["app"]) == ({"out": 96, "in": 0}, None)
         assert u["groups"][0]["server"] == S and stages(u["groups"][0])["tcp"][0] == "not_seen"
         assert stages(u["groups"][0])["tls"] == ("not_seen", None, False)
+
+
+class TestPort53:
+    """53번 포트를 쓰지만 DNS 가 아닌 통신은 DNS 서버라고도, 문제없다고도 하지 않는다."""
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n,others", [(4, 30), (30, 4), (230, 9)])
+    def test_not_judged(self, run, n, others, fixed):  # noqa: F811
+        cap = Cap()
+        for i in range(n):
+            sp = 45000 if fixed else 45000 + i
+            cap.udp(i, C, sp, D, 53, vpn(i)); cap.udp(i + .02, D, 53, C, sp, vpn(i + 9))
+        for i in range(others):
+            lookup(cap, 300 + i, f"h{i}.example.com", S, sp=30000 + i); web(cap, 340 + i, 50000 + i)
+        out = run(cap); normal, unjudged = out["traffic"]["normal"], out["traffic"]["unjudged"]
+        limit, = [x for x in out["limits"] if x["key"] == "limit.not_dns"]
+        g, = unjudged["groups"]
+        assert (g["kind"], g["server"], g["port"], g["app"], g["connections"]) == ("udp", D, 53, None, limit["params"]["n"])
+        assert normal["kinds"] == {"dns": others, "tcp": others} and stages(g)["dns"][0] == "not_seen"
+
+    def test_dns_stays(self, run):  # noqa: F811
+        cap = Cap()
+        for i in range(5):
+            lookup(cap, i, f"h{i}.example.com", S, sp=30000 + i)
+        out = run(cap); assert out["traffic"]["normal"]["kinds"] == {"dns": 5} and not out["traffic"]["unjudged"]["groups"]
+
+
+def test_connected_after_sending_again(run):  # noqa: F811
+    """SYN 을 다시 보내고서야 연결된 것은 늦은 시간과 함께 다시 보냈다는 것도 준다."""
+    cap = Cap()
+    for i in range(30):
+        web(cap, i, 50000 + i)
+    cap.tcp(40, C, 51000, "203.0.113.9", 80, SYN, 1000); c = Conn(cap, 41, 51000, 80, server="203.0.113.9"); c.c(41.02, b"GET / HTTP/1.1\r\n\r\n"); c.s(41.05, b"HTTP/1.1 200 OK\r\n\r\n"); c.close(41.1)
+    out = run(cap); a, b = out["traffic"]["normal"]["groups"]
+    assert out["status"] == "no_problem_found"
+    assert [(g["server"], g["resent"], g["stages"][1]["resent"]) for g in (a, b)] == [(S, 0, 0), ("203.0.113.9", 1, 1)] and b["stages"][1]["ms"] == pytest.approx(1010, abs=1)
 
 
 class TestFinding:

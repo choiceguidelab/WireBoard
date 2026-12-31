@@ -20,13 +20,14 @@ LONG = "a-rather-long-host-name-for-this-test.branch-office.example.com"
 
 
 def grows(make, small=1000):
-    """크기가 4배일 때 시간이 몇 배인가. 비례하면 4, 제곱이면 16 에 가깝다."""
-    def least(n):
-        data, best = make(n), 9e9
-        for _ in range(3):
-            began = time.perf_counter(); data(); best = min(best, time.perf_counter() - began)
-        return best
-    return least(small * 4) / least(small)
+    """크기가 4배일 때 시간이 몇 배인가. 비례하면 4, 제곱이면 16 에 가깝다.
+
+    다른 일로 바쁜 컴퓨터에서도 흔들리지 않게 둘을 번갈아 재고 가장 빠른 것을 쓴다."""
+    work, best = (make(small), make(small * 4)), [9e9, 9e9]
+    for _ in range(7):
+        for i, data in enumerate(work):
+            began = time.perf_counter(); data(); best[i] = min(best[i], time.perf_counter() - began)
+    return best[1] / best[0]
 
 
 def test_loss_grows_with_the_size():

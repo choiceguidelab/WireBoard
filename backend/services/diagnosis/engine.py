@@ -1097,6 +1097,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
     if rep.stage:
         stages[rep.stage] = "failed"
     ms = _stage_times(rep, stages, resolved, clock, flows)
+    resent = ms.pop("resent", 0)
     first, last = clock.seen(obs, rests)
     same_port = len({o.target.sport for o in obs}.union(*(x.sports for x in rests))) == 1
     return {
@@ -1110,7 +1111,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
         "endpoints": {"src": plain_ip(t.client), "sport": t.sport if same_port else 0,
                       "dst": plain_ip(t.server), "dport": 0 if folded else t.dport,
                       "proto": t.proto},
-        "stages": [{"name": n, "result": stages[n], "ms": ms.get(n), "unused": n in ms and ms[n] is None} for n in STAGES],
+        "stages": [{"name": n, "result": stages[n], "ms": ms.get(n), "unused": n in ms and ms[n] is None, "resent": resent if n == "tcp" else 0} for n in STAGES],
         "evidence": evidence[:MAX_EVIDENCE],
         "cannot_tell": text["cannot_tell"],
         "next_steps": text["next_steps"],
@@ -1141,6 +1142,7 @@ def _stage_times(rep: Obs, stages: dict, resolved: dict, clock: _Clock, flows: d
     found = measure(s, clock.packet_map[rep.session_id])
     if stages["tcp"] == "ok" and found["tcp"][1] is not None:
         out.setdefault("tcp", found["tcp"][1])
+        out["resent"] = found["tcp"][2]
     if stages["tls"] == "not_seen" and found["tls"][0] == "unused":
         out["tls"] = None
     return out
@@ -1172,7 +1174,7 @@ def _security(sessions, packet_map, findings) -> list[dict]:
             "why": [say("why.security", rule=res.attack_type, detail=wording.captured(res.description))],
             "endpoints": {"src": src, "sport": 0, "dst": "", "dport": 0,
                           "proto": first.protocol if first else ""},
-            "stages": [{"name": n, "result": "unknown", "ms": None, "unused": False} for n in STAGES],
+            "stages": [{"name": n, "result": "unknown", "ms": None, "unused": False, "resent": 0} for n in STAGES],
             "evidence": [{"session_id": s.session_id, "packet_index": 0, "note": say("ev.security")}
                          for s in related if packet_map.get(s.session_id)][:3],
             "cannot_tell": text["cannot_tell"], "next_steps": text["next_steps"],

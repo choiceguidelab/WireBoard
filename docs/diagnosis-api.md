@@ -57,6 +57,7 @@
 | `clients`, `servers` | 묶인 결론 안의 모든 출발지와 목적지. `endpoints` 와 함께, 해석한 주소만 넣고 아니면 비운다. HAR 의 출발지처럼 모르는 것은 뺀다 |
 | `names`, `names_total` | 묶인 DNS 결론의 이름들(20개까지)과 전체 수. `title` 에 나온 이름이 처음이다. 캡처에서 온 값이라 보이지 않는 글자는 바꿔 적었다. DNS 가 아니면 빈 목록과 0 |
 | `stages[].ms`, `stages[].unused` | 대표 연결에서 잰 그 단계의 시간(밀리초)과, 그 단계를 쓰지 않은 통신인지(평문 HTTP 의 TLS 등). 잴 수 없으면 `null` 과 `false`. 포트를 다시 쓴 세션은 어느 연결인지 알 수 없어 재지 않는다 |
+| `stages[].resent` | `tcp` 단계에서 연결되기 전에 다시 보낸 SYN 의 수. 나머지 단계는 0. 결론을 바꾸지 않는다 |
 | `spans` | 그 문제가 있던 구간 `[시작, 끝]` 들. UTC 초. 겹치는 것은 합치고, 50개를 넘으면 빈틈이 좁은 것부터 잇는다. 시각을 모르면 빈 목록 |
 | `compare` | 나란히 볼, 문제를 찾지 못한 연결. `relation`: `same_server`(같은 서버와 포트), `same_client`(같은 PC), `nearby`(가까운 시각). 패킷은 `session_id` 로 `/api/flow` 에서 얻는다. 없으면 `null`. HAR 은 늘 `null` |
 | `traffic` | 화면이 그릴 나머지 통신. 아래 '문제가 아닌 통신' 참고 |
@@ -79,6 +80,7 @@
 | `clients_total`, `servers_total`, `groups_total` | PC, 서버, 묶음의 전체 수 |
 | `groups` | 서버와 포트마다 묶은 것. 많은 순서로 20개까지이고 DNS 는 뒤에 온다. `stages` 는 대표 연결(`session_id`) 하나에서 잰 것이다. `name` 은 그 통신에 적힌 이름(`name_source` 가 `seen`)이나 DNS 로 그 주소를 얻은 이름(`dns`) |
 | `groups[].app`, `groups[].packets` | 내용에서 확인한 `tls`, `http`, `dns`. 포트로 짐작하지 않고 모르면 `null`. `packets` 는 PC 가 보낸 수와 받은 수 `{out, in}` 로, `unjudged` 에만 있다. 다 저장하지 않았으면 `null` |
+| `groups[].resent` | 묶음에서 SYN 을 다시 보낸 뒤 연결된 연결의 수 |
 | `spans` | 통신이 있던 구간. 200개까지 |
 | `pcs`, `pcs_total` | 캡처에서 먼저 말을 건 주소. 통신이 많은 순서로 200개까지와 전체 수. HAR 은 빈 목록 |
 
@@ -97,7 +99,7 @@
 | `limit.groups` | 문제의 종류나 상대가 너무 많아 결론으로 만들지 못한 문제. 결론이 될 묶음은 확실한 것, 판단 불가, 참고를 따로 2,000개씩까지 센다 |
 | `limit.dns_unread` | 이름의 형식이 잘못됐거나 짧게 저장돼 이름을 읽지 못한 DNS 질의(UDP 와 TCP). 답을 받았는지는 번호로 센다. SERVFAIL 과 REFUSED 는 하나라도 결론으로 말하고, 나머지는 PC 와 서버의 쌍, PC, 서버, 캡처 전체 가운데 하나에서라도 많을 때만 `partial` 이다 |
 | `limit.dns_addresses` | DNS 답에 든 주소가 상한(한 통신에 1만 개, 캡처 전체에 10만 개)을 넘음. 접속 결론의 DNS 단계가 `not_seen` 으로 나올 수 있다. 결론은 바뀌지 않아 `partial` 이 아니다 |
-| `limit.not_dns` | 53번 포트를 쓰지만 DNS 가 아닌 통신(VPN 등). 많을 때만 `partial` 이다 |
+| `limit.not_dns` | 53번 포트를 쓰지만 DNS 가 아닌 통신(VPN 등). 많을 때만 `partial` 이다. `traffic` 에서는 `unjudged` 에 `udp` 로 넣는다 |
 | `limit.unclear`, `limit.error`, `limit.dns_truncated` | 저장하지 않은 뒷부분이나 분석 오류 때문에 판단하지 못한 통신. `limit.dns_truncated` 는 TCP 로 물은 DNS 다 |
 
 - 읽지 못한 DNS 질의는, 모두 실패였다고 쳐도 문제라고 할 비율(3개 이상이고 5% 초과, 또는 10개 이상이고 2% 초과. 손실과 같은 기준)을 PC 와 DNS 서버마다 따져 넘지 않으면 한계로만 적고 `status` 와 `partial` 을 바꾸지 않는다. 그 수로는 결론이 달라지지 않기 때문이다. 이름은 못 읽어도 번호로 답과 짝을 지어, 정상 답을 받은 것은 빼고 오류로 답한 것은 실패로 센다. 오류(SERVFAIL, REFUSED)가 그 비율을 넘으면 이름 없이 결론을 낸다. 다만 이름으로 찾았는데 보이지 않으면 '없음' 대신 `inconclusive` 로 답한다.
