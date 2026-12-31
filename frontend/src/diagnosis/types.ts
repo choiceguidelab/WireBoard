@@ -40,7 +40,7 @@ export interface Compare { relation: 'same_server' | 'same_client' | 'nearby'; s
 export interface Group {
   kind: 'tcp' | 'dns' | 'udp' | 'ping' | 'har'; clients_total: number; client: string; server: string; port: number; proto: string
   name: string; name_source: string; names_total: number; connections: number; /** SYN 을 다시 보낸 연결의 수 */ resent: number
-  app: 'tls' | 'http' | 'dns' | null; packets: { out: number; in: number } | null
+  app: 'tls' | 'http' | 'dns' | null; packets: { out: number; in: number } | null; pings: { sent: number; answered: number } | null
   first_seen: number | null; last_seen: number | null; session_id: string; stages: Stage[]
 }
 export interface Part {
@@ -52,7 +52,7 @@ export interface Search {
   result: 'finding' | 'no_problem' | 'inconclusive' | 'not_in_capture' | 'unsupported'
   title: string; title_msg: Msg
   findings: number[]; notes: number[]; by_address: number[]
-  sessions: number; judged: number
+  sessions: number; judged: number; unjudged: number
   next_steps: Step[]
 }
 export interface Diagnosis {

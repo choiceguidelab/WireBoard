@@ -25,7 +25,7 @@ from services.diagnosis.messages import Msg, say
 from services.diagnosis.model import (
     AT_END, MAX_EVIDENCE, SILENT, STAGES, TWICE, WAIT_S, FlowResult, Obs, Target, drop_duplicates, has, is_lossy, payload,
 )
-from services.diagnosis.search import search
+from services.diagnosis.search import search, tell_unjudged
 from services.diagnosis.spans import Spans
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
 from services.diagnosis.traffic import collect, measure
@@ -59,6 +59,7 @@ class Judged:
     unclear: set            # 다 보지 못한 세션
     troubled: set           # 어떤 관찰이든 있던 세션
     pings: set
+    lost_pings: dict        # 답이 일부 빠졌지만 문제라고 할 만큼은 아닌 핑 세션 -> (보낸 수, 답을 받은 수). 다 저장하지 않았으면 None
     dns: DnsResult
     ok_counts: Counter
     clock: "_Clock"
@@ -86,6 +87,7 @@ def judge(capture) -> Judged:
     hand_over = _HandOver(gather, tries, paths := Paths(), spread)
     udp_silent = ping_ok = 0
     pings: set = set()
+    lost_pings: dict = {}
     dns = DnsResult()
     hurt: Counter = Counter()
     ok_counts: Counter = Counter()      # (서버, 포트) -> 문제를 찾지 못한 연결(DNS 는 답을 받은 질의) 수
@@ -120,7 +122,7 @@ def judge(capture) -> Judged:
                 flows[s.session_id] = r
                 hand_over(r)
         ok_counts.update(_udp_stopped(with_packets, packet_map, flows, capture_end, gather))
-        ping_obs, pings = _ping(with_packets, packet_map)
+        ping_obs, pings, lost_pings = _ping(with_packets, packet_map)
         ping_ok = len(pings)
         for o in ping_obs:
             gather.add(o)
@@ -181,7 +183,7 @@ def judge(capture) -> Judged:
     findings += security
     return Judged(flows=flows, findings=findings, limits=limits, partial_keys=_PARTIAL_LIMITS | vague, status=status, partial=unclear, unread=unread,
                   unclear=dns_cut | dns.vague | gather.dropped.sessions | (dns.other if "limit.not_dns" in vague else set()),
-                  troubled=set().union(*gather.sessions.values()), pings=pings, dns=dns, ok_counts=ok_counts, clock=clock,
+                  troubled=set().union(*gather.sessions.values()), pings=pings, lost_pings=lost_pings, dns=dns, ok_counts=ok_counts, clock=clock,
                   capture_time=_capture_time(sessions, with_packets), judged=judged, unjudged=unjudged)
 
 
@@ -200,8 +202,11 @@ def answer(capture, j: Judged, query: str | None = None) -> dict:
             place = {old: new for new, old in enumerate(keep)}
             for k in ("findings", "notes", "by_address"):
                 found[k] = [place[i] for i in found[k] if i in place]
-    hit = found.pop("_hit") if found else None
-    traffic, compare = collect(capture, flows, j.troubled, j.pings, dns, findings, hit)
+    hit, again = (found.pop("_hit"), found.pop("_again", [])) if found else (None, [])
+    told = set().union(*(f["_sessions"] & hit for f in j.findings if f["category"] != "security")) if hit else set()
+    traffic, compare = collect(capture, flows, j.troubled, j.pings, dns, findings, hit, j.lost_pings, told)
+    if hit:
+        tell_unjudged(found, traffic, again)
     start, end = j.capture_time
     findings = [{**_finding(*f["_of"], j.ok_counts, dns.resolved, j.clock, flows), "compare": x} if "_of" in f else {k: v for k, v in f.items() if k[0] != "_"}
                 for f, x in zip(findings, compare)]
@@ -532,9 +537,9 @@ def _udp_runs(mine: list[tuple], capture_end: float, port: int) -> list[tuple]:
     return out
 
 
-def _ping(sessions, packet_map) -> tuple[list[Obs], set[str]]:
-    """(답이 빠진 핑, 모두 답을 받은 핑 세션들). 요청과 답은 같은 내용(번호 포함)으로 짝짓는다."""
-    out, answered = [], set()
+def _ping(sessions, packet_map) -> tuple[list[Obs], set[str], dict]:
+    """(답이 빠진 핑, 모두 답을 받은 핑 세션들, 판단하지 못한 핑 세션 -> (보낸 수, 답을 받은 수)). 요청과 답은 같은 내용(번호 포함)으로 짝짓는다."""
+    out, answered, unsure = [], set(), {}
     for s in sessions:
         if s.protocol not in ("ICMP", "ICMP6"):
             continue
@@ -551,12 +556,16 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], set[str]]:
             # 저장 상한을 넘긴 핑은 뒷부분의 답을 확인하지 못했다
             if s.packet_count <= len(packet_map[s.session_id]):
                 answered.add(s.session_id)
+            else:
+                unsure[s.session_id] = None
         elif n >= 3:
             t = Target(s.src_ip, 0, s.dst_ip, 0, s.protocol)
             out.append(Obs("ping_no_reply", t, s.session_id, "inconclusive", "unknown", None,
                            [say("why.ping", total=len(asks), n=n)],
                            [(i, say("ev.ping")) for i in (missing or [asks[-1][0]])[:3]], ts=s.start_ts))
-    return out, answered
+        else:
+            unsure[s.session_id] = (len(asks), len(asks) - n) if s.packet_count <= len(packet_map[s.session_id]) else None
+    return out, answered, unsure
 
 
 class _HandOver:

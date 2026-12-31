@@ -30,13 +30,13 @@ class TestSearchUnjudged:
             web(cap, 80 + i, 50000 + i, server="203.0.113.9")
         return cap
 
-    @pytest.mark.parametrize("vpns,lookups,want", [(1, 0, "inconclusive"), (4, 0, "inconclusive"), (6, 3, "inconclusive"), (1, 9, "no_problem")])
+    @pytest.mark.parametrize("vpns,lookups,want", [(1, 0, "inconclusive"), (4, 0, "inconclusive"), (6, 3, "inconclusive"), (1, 9, "inconclusive"), (0, 9, "no_problem")])
     def test_result(self, ask, vpns, lookups, want):  # noqa: F811
         d, = ask(self.cap(vpns, lookups), D)
         assert d["status"] == "no_problem_found" and (d["search"]["result"], d["search"]["judged"]) == (want, lookups)
-        assert d["traffic"]["unjudged"]["connections"] == vpns and d["search"]["findings"] == []
+        assert d["traffic"]["unjudged"]["connections"] == d["search"]["unjudged"] == vpns and d["search"]["findings"] == []
         if want == "inconclusive":
-            assert d["search"]["title_msg"]["key"] == ("search.partly_read" if lookups else "search.unjudged")
+            assert d["search"]["title_msg"]["key"] == ("search.some_unjudged" if lookups else "search.unjudged")
 
 
 class TestSearchPing:

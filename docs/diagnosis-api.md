@@ -80,6 +80,7 @@
 | `clients_total`, `servers_total`, `groups_total` | PC, 서버, 묶음의 전체 수 |
 | `groups` | 서버와 포트마다 묶은 것. 많은 순서로 20개까지이고 DNS 는 뒤에 온다. `stages` 는 대표 연결(`session_id`) 하나에서 잰 것이다. `name` 은 그 통신에 적힌 이름(`name_source` 가 `seen`)이나 DNS 로 그 주소를 얻은 이름(`dns`) |
 | `groups[].app`, `groups[].packets` | 내용에서 확인한 `tls`, `http`, `dns`. 포트로 짐작하지 않고 모르면 `null`. `packets` 는 PC 가 보낸 수와 받은 수 `{out, in}` 로, `unjudged` 에만 있다. 다 저장하지 않았으면 `null` |
+| `groups[].pings` | 답이 일부 빠져 판단하지 못한 핑의 `{sent, answered}`. 다 저장하지 않았거나 핑이 아니면 `null` |
 | `groups[].resent` | 묶음에서 SYN 을 다시 보낸 뒤 연결된 연결의 수 |
 | `spans` | 통신이 있던 구간. 200개까지 |
 | `pcs`, `pcs_total` | 캡처에서 먼저 말을 건 주소. 통신이 많은 순서로 200개까지와 전체 수. HAR 은 빈 목록 |
@@ -151,11 +152,13 @@
 | `search.result` | 뜻 |
 | --- | --- |
 | `finding` | 그 통신에서 찾은 문제(확인됨·가능성 높음)가 있다. `search.findings` 는 `findings` 안의 순번. 50개 제한에 걸려 잘린 결론도 이때는 담는다 |
-| `no_problem` | 통신은 있고 판단했으며 문제를 찾지 못했다 |
+| `no_problem` | 통신은 있고 모두 판단했으며 문제를 찾지 못했다 |
 | `not_in_capture` | 이 캡처에 없다 |
-| `inconclusive` | 없다거나 문제없다고 할 수 없다: 판단 불가 결론만 있거나(이때 `search.findings` 에 그 순번), 읽지 못한 통신이 있거나, 판단하지 못한 통신이 더 많거나, 찾는 이름이 없지만 이름이 안 보이는 통신이 있다. 깨진 파일은 못 읽은 부분이 누구의 통신인지 알 수 없어 `no_problem` 과 `not_in_capture` 로 답하지 않는다 |
+| `inconclusive` | 없다거나 문제없다고 할 수 없다: 판단 불가 결론만 있거나(이때 `search.findings` 에 그 순번), 읽지 못한 통신이 있거나, 판단하지 못한 통신이 하나라도 있거나, 찾는 이름이 없지만 이름이 안 보이는 통신이 있다. 깨진 파일은 못 읽은 부분이 누구의 통신인지 알 수 없어 `no_problem` 과 `not_in_capture` 로 답하지 않는다 |
 | `unsupported` | 찾을 수 없는 모양이다: `198.51.100.1-20`, `198.51.100.*`, 여러 주소, 이상한 글자 |
 
+- `search.unjudged` 는 찾은 통신 가운데 판단하지 못한 수이고, `traffic.unjudged.connections` 와 같다. 하나라도 있으면 다른 통신에 문제가 없어도 `result` 는 `inconclusive` 다. 신고받은 증상이 바로 그 통신에서 났을 수 있어, `result` 만 읽는 쪽이 문제없다고 받아들이면 안 되기 때문이다. 판단한 통신에서 찾지 못했다는 것과 못 판단한 수는 제목(`search.some_unjudged`)이 함께 말한다. 문제를 찾았으면 `finding` 이 먼저다. 맨 바깥의 `status` 와 결론은 바뀌지 않는다.
+- DNS, TCP, UDP, 핑에 같은 원칙을 쓴다. 답이 없는 UDP 는 전체 진단에서는 한계(`limit.udp_silent`)로만 알리고, 찾은 통신이면 판단하지 못한 것으로 센다. 멀티캐스트와 브로드캐스트는 답을 기다리지 않으므로 그것만 찾았을 때 센다. 상태가 없는 HAR 요청은 판단 불가 결론(`har_no_status`)이 말한다.
 - 주소는 정확히 같은 것만 찾는다. 이름은 전체가 같거나 앞부분만 적은 짧은 이름(`erp`)이면 찾는다. DNS 답, SNI, HTTP 의 Host, HAR 의 주소를 본다.
 - HAR 에서 경로까지 적으면 그 요청만 찾는다. `?` 뒤는 보지 않는다.
 - 이름으로 찾으면 그 이름에 직접 일어난 일(그 이름의 DNS 조회, 그 이름이 보인 TLS·HTTP 통신)을 앞에 둔다. 그 이름이 풀린 주소로 간 다른 통신의 결론은 뒤에 두고, 순번을 `search.by_address` 에도 담는다. 이름이 아니라 주소로 이어진 것이니 화면에서 구분해 보여 준다. 다른 이름의 DNS 결론은 넣지 않는다. 장애가 함께 있으면, 그 이름의 참고도 `search.findings` 앞쪽에 넣는다.

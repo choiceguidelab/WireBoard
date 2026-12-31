@@ -139,7 +139,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
     const count = (list: number[]) => list.filter(i => isProblem(d.findings[i])).length
     besides = result === 'finding'
       ? rows.grouped ? t('ask.found.name', { a: count(rows.name), b: count(rows.address) }) : t('ask.found', { n: count(d.search.findings) })
-      : result === 'no_problem' ? t('ask.none') : result === 'inconclusive' ? t('ask.unsure') : ''
+      : result === 'no_problem' ? t('ask.none') : result === 'inconclusive' ? d.search.title_msg.key === 'search.some_unjudged' ? t('ask.mixed', { n: d.search.unjudged }) : t('ask.unsure') : ''
   } else {
     const mode = modeOf(d)
     besides = mode === 'problem' ? t(isPartlyRead(d) ? 'ask.count.partial' : d.partial ? 'ask.count.groups' : 'ask.count', { n: problems })
@@ -159,7 +159,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const shownGroup = group ?? (picked ? null : groups[0] ?? unsure[0] ?? null)
   const calm = isPartlyRead(d)
   const groupRow = (g: Group, judged: boolean) => <GroupRow key={`${judged}${g.session_id}`} g={g} selected={g === shownGroup} onPick={() => { setGroup(g); setSel(null) }}
-    lang={lang} t={t} calm={calm || !judged} count={!judged && g.packets ? `${t('band.unjudged')} · ${t('unjudged.packets', { a: g.packets.out, b: g.packets.in })}` : t(!judged ? 'unjudged.count' : calm ? 'normal.count.partial' : 'normal.count', { n: g.connections })} />
+    lang={lang} t={t} calm={calm || !judged} count={!judged && (g.pings || g.packets) ? `${t('band.unjudged')} · ${amountOf(g, t)}` : t(!judged ? 'unjudged.count' : calm ? 'normal.count.partial' : 'normal.count', { n: g.connections })} />
   const hidden = normal.groups_total - groups.length, listed = groups.reduce((n, g) => n + g.connections, 0)
   const row = (i: number) => <Row key={i} f={d.findings[i]} selected={i === sel} onPick={() => pick(i)} lang={lang} t={t} har={har} hostOf={hostOf} />
   const limit = all ? Infinity : MAX_ROWS
@@ -260,6 +260,9 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
 /** 주소와 포트는 숫자 중간에서 나뉘지 않게 한 덩어리로 둔다. 긴 이름은 접힌다 */
 const Ends = ({ who, where }: { who: string; where: string }) =>
   <span className="dx-mono"><span className="dx-end">{who} →</span> <span className={where.length <= 21 ? 'dx-end dx-nw' : 'dx-end'}>{(where.match(/:/g)?.length ?? 0) > 1 ? where.split(':').map((x, i) => <span key={i}>{i > 0 && <>:<wbr /></>}{x}</span>) : where}</span></span>
+
+/** 판단하지 못한 묶음에서 본 수 */
+const amountOf = (g: Group, t: T) => g.pings ? t('unjudged.pings', { a: g.pings.sent, b: g.pings.answered }) : g.packets ? t('unjudged.packets', { a: g.packets.out, b: g.packets.in }) : ''
 
 function GroupRow({ g, selected, onPick, lang, t, calm, count }: { g: Group; selected: boolean; onPick: () => void; lang: Lang; t: T; calm: boolean; count: string }) {
   const { who, where } = groupEnds(g, t)
@@ -476,7 +479,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
       )}
       {!f && g && (
         <dl className="dx-facts">
-          <div><dt>{t('fact.scope')}</dt><dd>{[t(unsure ? 'unjudged.count' : isPartlyRead(d) ? 'normal.count.partial' : 'normal.count', { n: g.connections }), g.clients_total ? t('fact.pcs', { n: g.clients_total }) : ''].filter(Boolean).join(' · ')}</dd></div>
+          <div><dt>{t('fact.scope')}</dt><dd>{[unsure && g.pings ? amountOf(g, t) : t(unsure ? 'unjudged.count' : isPartlyRead(d) ? 'normal.count.partial' : 'normal.count', { n: g.connections }), g.clients_total ? t('fact.pcs', { n: g.clients_total }) : ''].filter(Boolean).join(' · ')}</dd></div>
           <div><dt>{t('fact.time')}{g.first_seen !== null && ` (${zone(g.first_seen)})`}</dt><dd className="dx-mono">{time ?? t('time.none')}</dd></div>
           {g.names_total > 0 && <div><dt>{t('fact.name')}</dt><dd className="dx-mono">{g.name}{g.names_total > 1 && ` +${g.names_total - 1}`}</dd></div>}
         </dl>

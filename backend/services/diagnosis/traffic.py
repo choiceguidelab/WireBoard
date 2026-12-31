@@ -22,6 +22,14 @@ _NEAR = 8               # 비교할 연결을 시각이 가까운 이만큼 안�
 _NAMES = 50
 
 
+def _to_many(server: str) -> bool:
+    """멀티캐스트나 브로드캐스트. 답을 기다리지 않는다."""
+    try:
+        return ipaddress.ip_address(server).is_multicast or server.endswith(".255")
+    except ValueError:
+        return False
+
+
 def _kind(s, dns=None) -> str:
     """dns: 판정 결과. 주면 53번 포트라도 DNS 가 아닌 통신을 가려낸다."""
     if 53 in (s.src_port, s.dst_port) and (dns is None or dns.looked.get(s.session_id) or s.protocol == "UDP" and s.session_id not in dns.other):
@@ -100,12 +108,13 @@ def _stages(found: dict) -> list[dict]:
 
 
 class _Group:
-    __slots__ = ("n", "clients", "names", "examples", "first", "last", "packets", "resent")
+    __slots__ = ("n", "clients", "names", "examples", "first", "last", "packets", "resent", "pings")
 
     def __init__(self):
         self.n, self.clients, self.names, self.examples = 0, set(), Counter(), []
         self.first = self.last = None
         self.resent = 0                                 # SYN 을 다시 보내고서야 연결된 수
+        self.pings: list[int] | None = [0, 0]           # 보낸 핑과 답을 받은 핑. 다 저장하지 않은 것이 있으면 모른다
         self.packets: list[int] | None = [0, 0]         # 물은 쪽이 보낸 수와 받은 수. 저장하지 않은 것이 있으면 모른다
 
 
@@ -118,7 +127,7 @@ class Traffic:
         self.spans, self.kinds = Spans(MAX_SPANS), Counter()
         self.count_packets = count_packets
 
-    def add(self, s, ends: tuple, n: int, timed: bool, resent: int = 0) -> None:
+    def add(self, s, ends: tuple, n: int, timed: bool, resent: int = 0, pings: tuple | None = None) -> None:
         client, server, port = ends
         kind = "har" if self.har else _kind(s, self.dns)
         meta = s.meta or {}
@@ -126,6 +135,7 @@ class Traffic:
         g = self.groups[(kind, server, port, s.protocol, name if self.har else "")]
         g.n += n
         g.resent += resent
+        g.pings = [g.pings[0] + pings[0], g.pings[1] + pings[1]] if g.pings is not None and pings else None
         g.clients.add(client)
         self.kinds[kind] += n
         if name and (name in g.names or len(g.names) < _NAMES):
@@ -155,12 +165,15 @@ class Traffic:
         client = best.dst_ip if best.src_ip == server else best.src_ip
         if kind != "dns" and (client, server) in self.dns.resolved:
             found["dns"] = "ok", self.dns.resolved[(client, server)]
+        if g.pings and g.pings[0] != g.pings[1]:       # 첫 답이 어느 핑의 답인지 알 수 없다
+            found["response"] = found["response"][0], None
         name, source = (g.names.most_common(1)[0][0], "seen") if g.names else (self.dns.named.get(server, ""), "dns")
         return {"kind": kind, "clients_total": len(clients), "client": next(iter(clients)) if len(clients) == 1 else "",
                 "server": _server(best) if self.har else plain_ip(server), "port": 0 if kind == "ping" else port, "proto": proto,
                 "name": clean(name) if name else "", "name_source": source if name else "", "names_total": len(g.names),
                 "connections": g.n, "resent": g.resent, "app": None if self.har else _app(kind, found, self.packet_map.get(best.session_id) or []),
-                "packets": {"out": g.packets[0], "in": g.packets[1]} if self.count_packets and g.packets else None, "first_seen": g.first, "last_seen": g.last, "session_id": best.session_id, "stages": _stages(found)}
+                "packets": {"out": g.packets[0], "in": g.packets[1]} if self.count_packets and g.packets else None,
+                "pings": {"sent": g.pings[0], "answered": g.pings[1]} if g.pings else None, "first_seen": g.first, "last_seen": g.last, "session_id": best.session_id, "stages": _stages(found)}
 
     def as_json(self) -> dict:
         order = sorted(self.groups.items(), key=lambda x: (x[0][0] == "dns", -x[1].n, x[0][1:]))
@@ -226,11 +239,11 @@ def _compare(pool: _Pool, rep, ts: float, packet_map: dict, ends_of) -> dict | N
     return None
 
 
-def collect(capture, flows: dict, troubled: set, pings: set, dns, findings: list[dict], hit: set | None) -> tuple[dict, list]:
-    """(traffic, 결론마다의 비교할 연결). troubled: 어떤 관찰이든 있던 세션. hit: 찾은 세션만 볼 때."""
+def collect(capture, flows: dict, troubled: set, pings: set, dns, findings: list[dict], hit: set | None, lost_pings: dict, told: set) -> tuple[dict, list]:
+    """(traffic, 결론마다의 비교할 연결). troubled: 어떤 관찰이든 있던 세션. hit: 찾은 세션만 볼 때. lost_pings: 답이 일부 빠져 판단하지 못한 핑. told: 찾은 세션 가운데 결론이 말한 것."""
     har, packet_map = capture.source_type == "har", capture.packet_map or {}
     normal, unjudged = Traffic(packet_map, dns, har), Traffic(packet_map, dns, har, count_packets=not har)
-    pcs, pool = Counter(), _Pool()
+    pcs, pool, silent = Counter(), _Pool(), []
     timed = not any((s.meta or {}).get("time_unknown") for s in capture.sessions)
 
     def ends_of(s):
@@ -243,13 +256,21 @@ def collect(capture, flows: dict, troubled: set, pings: set, dns, findings: list
             pcs[ends[0]] += 1
         strange = not har and sid in dns.other              # 53번 포트를 쓰지만 DNS 가 아니다
         fine = not strange and (sid in pings or r is not None and r.judged and not (r.error or r.unclear or r.flawed))
-        if sid in troubled or r is not None and r.flawed or not fine and r is None:
+        if sid in troubled or r is not None and r.flawed or not fine and r is None and sid not in lost_pings:
+            # 결론에도 줄에도 없는 것: 답이 없는 UDP, 캡처의 끝에 걸린 요청
+            if hit and sid in hit and sid not in told and (r is None or not r.judged):
+                silent.append((s, ends))
             continue
         if fine and not har and packet_map.get(sid):
             pool.add(s, ends, _kind(s, dns))
         if hit is None or sid in hit:
             n = dns.looked.get(sid, 1) if not har and _kind(s, dns) == "dns" else max(r.fine_n if fine else r.connections, 1) if r is not None else 1
-            (normal if fine else unjudged).add(s, ends, n, timed and not har, r.late_n if r is not None else 0)
+            (normal if fine else unjudged).add(s, ends, n, timed and not har, r.late_n if r is not None else 0, lost_pings.get(sid))
+    # 답이 없는 UDP 는 원래 그런 통신일 수 있어 판단하지 못한다. 찾은 통신이면 말한다. 여러 대에게 한꺼번에 보내는 것은 그것만 찾았을 때 말한다
+    alone = not normal.groups and not unjudged.groups and not told and all(_to_many(e[1]) for _, e in silent)
+    for s, ends in silent:
+        if alone or not _to_many(ends[1]):
+            unjudged.add(s, ends, 1, timed and not har)
     compare = [None if har or "_of" not in f or f["kind"] == "one_way" else _compare(pool, f["_of"][0], f["_of"][0].ts, packet_map, ends_of) for f in findings]
     known = [(n, a) for ip, n in pcs.items() if (a := plain_ip(ip))]
     known.sort(key=lambda x: (-x[0], ":" in x[1], ipaddress.ip_address(x[1])))

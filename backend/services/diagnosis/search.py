@@ -73,7 +73,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     elif ip:
         hit = {s.session_id for s in sessions if _has_address(s, ip, port, capture.source_type)}
     else:
-        hit, direct, hidden = _by_name(name, port, capture)
+        hit, direct, hidden = _by_name(name, port, capture, {s.session_id for s in sessions} - judged)
         unnamed |= hidden
 
     if path and capture.source_type == "har":       # 기록에는 전체 주소가 있으므로 그 요청만 본다
@@ -99,7 +99,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         result, title = "finding", say("search.finding")
     elif rows:
         result, title = "inconclusive", say("search.undecided", text=shown)
-    elif hit & judged and (unread or hit & unclear or _partly_seen(hit, judged, flows, capture)):
+    elif hit & judged and (unread or hit & unclear or _partly_seen(hit, flows, capture)):
         result, title = "inconclusive", say("search.partly_read", text=shown)
     elif hit & judged:
         result, title = "no_problem", say("search.no_problem")
@@ -111,22 +111,36 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         result, title = "inconclusive", say("search.unnamed", text=shown)
     else:
         result, title = "not_in_capture", say("search.not_in_capture", text=shown)
-    steps = []
-    if result in ("not_in_capture", "inconclusive") and not rows and capture.source_type != "har":
-        steps = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)]
-    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes, linked, hit or None)
+    again = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)] if capture.source_type != "har" and not rows else []
+    out = _answer(result, title, rows, len(hit), len(hit & judged), again if result in ("not_in_capture", "inconclusive") else [], notes, linked, hit or None)
+    out["_again"] = again
+    return out
+
+
+def tell_unjudged(found: dict, traffic: dict, again: list) -> None:
+    """판단하지 못한 통신을 제목에서 말한다. 화면의 줄과 같은 수(traffic)를 쓴다. 하나라도 있으면 no_problem 이라고 하지 않는다."""
+    part = traffic["unjudged"]
+    found["unjudged"] = n = part["connections"]
+    if not n:
+        return
+    if found["result"] == "no_problem":
+        servers = {g["server"] for g in part["groups"]}
+        if again and again[0]["command_status"] == "blocked" and len(servers) == 1:         # 이름으로 찾았다. 그 이름의 서버로 만든다
+            again = [command("recapture_host", *servers)]
+        found.update(result="inconclusive", title=say("search.some_unjudged", n=n), next_steps=again)
+    elif getattr(found["title"], "key", "") == "search.unjudged" and set(part["kinds"]) == {"ping"} and len(part["groups"]) == part["groups_total"] and all(g["pings"] for g in part["groups"]):
+        found["title"] = say("search.pings", **{k: sum(g["pings"][k] for g in part["groups"]) for k in ("sent", "answered")})
 
 
 def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=(), linked=(), hit=None) -> dict:
-    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "next_steps": list(steps), "_hit": hit}
+    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "unjudged": 0, "next_steps": list(steps), "_hit": hit}
 
 
-def _partly_seen(hit: set[str], judged: set[str], flows: dict, capture) -> bool:
-    """내용이 없는 통신이나 못 본 구간이 있거나, 판단하지 못한 통신이 더 많다."""
+def _partly_seen(hit: set[str], flows: dict, capture) -> bool:
+    """내용이 없는 통신이나 못 본 구간이 있다."""
     if capture.source_type != "har" and any(not capture.packet_map.get(sid) for sid in hit):
         return True
-    mine = [sid for sid in hit if sid in flows]
-    return any(flows[sid].unclear or flows[sid].error for sid in mine) or sum(sid not in judged for sid in mine) * 2 > len(mine)
+    return any(flows[sid].unclear or flows[sid].error for sid in hit if sid in flows)
 
 
 def _addresses(s, source: str) -> list[str]:
@@ -152,8 +166,8 @@ def _asked(f: dict, name: str) -> bool:
     return any(_same_name(x, name) for x in f["_names"])
 
 
-def _by_name(name: str, port: int, capture) -> tuple[set[str], set[str], bool]:
-    """(그 이름의 세션, 그중 이름이 직접 보인 세션, 이름이 보이지 않는 세션이 있는가). DNS 로 얻은 주소로 간 통신도 그 이름의 통신이다."""
+def _by_name(name: str, port: int, capture, loose: set[str]) -> tuple[set[str], set[str], bool]:
+    """(그 이름의 세션, 그중 이름이 직접 보인 세션, 이름이 보이지 않는 세션이 있는가). loose: 판단하지 못한 세션. 53번 포트라도 그 이름의 서버로 간 것이면 담는다. DNS 로 얻은 주소로 간 통신도 그 이름의 통신이다."""
     packet_map = capture.packet_map or {}
     hit: set[str] = set()
     resolved: set[tuple[str, str]] = set()      # (물은 쪽, 얻은 주소)
@@ -173,6 +187,8 @@ def _by_name(name: str, port: int, capture) -> tuple[set[str], set[str], bool]:
         meta = s.meta or {}
         pkts = packet_map.get(s.session_id) or []
         if 53 in (s.src_port, s.dst_port):
+            if s.session_id in loose:
+                rest.append((s, None))
             for p in pkts:
                 data = payload(p)
                 res = _dns.extract(data[2:] if s.protocol == "TCP" else data)
@@ -190,14 +206,14 @@ def _by_name(name: str, port: int, capture) -> tuple[set[str], set[str], bool]:
         seen += [m[1].decode("ascii", "replace").strip() for p in pkts[:_HOST_PACKETS] if (m := _HOST_RE.search(payload(p)))]
         rest.append((s, seen))
     direct, unnamed = set(hit), False
-    for s, seen in rest:
+    for s, seen in rest:            # seen 이 None 이면 53번 포트라 이름을 이미 봤다
         if port and port not in (s.src_port, s.dst_port):
             continue
-        if any(_same_name(x, name) for x in seen):
+        if any(_same_name(x, name) for x in seen or ()):
             hit.add(s.session_id)
             direct.add(s.session_id)
-        elif not seen and (s.src_ip, s.dst_ip) in resolved:
+        elif not seen and not resolved.isdisjoint(ways := ((s.src_ip, s.dst_ip), (s.dst_ip, s.src_ip))):      # 도중부터 잡힌 통신은 서버가 앞에 올 수 있다
             hit.add(s.session_id)
-        elif not seen and (s.src_ip, s.dst_ip) not in known:
+        elif seen == [] and known.isdisjoint(ways):
             unnamed = True
     return hit, direct, unnamed

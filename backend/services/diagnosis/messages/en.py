@@ -392,5 +392,7 @@ EN = {
     "search.unnamed": 'The name “{text}” was not found. Some traffic does not show its name, so it may still be there. Try the address instead',
     "search.undecided": 'Something looks unusual in the traffic for “{text}”, but there is not enough evidence to call it a problem',
     "search.partly_read": 'No problem was found in the traffic for “{text}”, but not everything could be read, so one may still exist',
+    "search.some_unjudged": 'No problem was found in the traffic that could be judged. {n} could not be judged',
+    "search.pings": '{sent} {sent|ping was|pings were} sent and {answered} {answered|was|were} answered. Too few are missing to tell whether this is a problem',
     "search.unsupported": '“{text}” is not something that can be searched. Enter one IP address, range (198.51.100.0/24), name or URL',
 }
