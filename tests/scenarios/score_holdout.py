@@ -1,4 +1,4 @@
-"""확인용 1~12차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~13차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -23,6 +23,7 @@ import holdout1  # noqa: E402
 import holdout10  # noqa: E402
 import holdout11  # noqa: E402
 import holdout12  # noqa: E402
+import holdout13  # noqa: E402
 import holdout2  # noqa: E402
 import holdout3  # noqa: E402
 import holdout4  # noqa: E402
@@ -34,7 +35,7 @@ import holdout9  # noqa: E402
 import score  # noqa: E402
 
 SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6,
-        "7차": holdout7, "8차": holdout8, "9차": holdout9, "10차": holdout10, "11차": holdout11, "12차": holdout12}
+        "7차": holdout7, "8차": holdout8, "9차": holdout9, "10차": holdout10, "11차": holdout11, "12차": holdout12, "13차": holdout13}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
 
 

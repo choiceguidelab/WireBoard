@@ -1,6 +1,6 @@
 # 진단 채점
 
-제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md), [새 진단 API](diagnosis-api.md), [확인용 1~3차](holdout.md), [회귀 시험 4~12차](regression.md)(가장 최근). 새 첫 화면은 [화면 시험 계획](screen-test-plan.md)을 따른다.
+제품의 첫 결론이 맞는지를 정답을 아는 합성 캡처로 잰다. 결과: [v7.13.5 기준선](baseline-v7.13.5.md), [새 진단 API](diagnosis-api.md), [확인용 1~3차](holdout.md), [회귀 시험 4~13차](regression.md)(가장 최근). 새 첫 화면은 [화면 시험 계획](screen-test-plan.md)을 따른다.
 
 | 파일 (`tests/scenarios/`) | 하는 일 |
 | --- | --- |
@@ -9,8 +9,8 @@
 | `score.py` | 제품의 답을 받아 채점 |
 | `measure_clicks.cjs` | 답이 보일 때까지 누른 횟수를 실제 브라우저로 측정 |
 | `sweep_loss.py` | 손실률·길이·왕복 시간을 바꿔 가며 기준이 뒤집히는 곳을 본다 |
-| `holdout1.py` ~ `holdout12.py` | 확인용이었던 캡처 1~12차와 정답. 이제 회귀 시험 |
-| `score_holdout.py` | 위 1~12차 채점(진단, 파일 읽기, 신고 주소 찾기) |
+| `holdout1.py` ~ `holdout13.py` | 확인용이었던 캡처 1~13차와 정답. 이제 회귀 시험 |
+| `score_holdout.py` | 위 1~13차 채점(진단, 파일 읽기, 신고 주소 찾기) |
 | `test_scoring.py` | 위 도구 자체의 시험 |
 
 ## 실행
