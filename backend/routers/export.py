@@ -163,6 +163,14 @@ async def export_json(
     return JSONResponse(data)
 
 
+def _pdf_file(analysis_result: dict) -> tuple[bytes, bool]:
+    path, truncated = _pdf_exporter.generate(analysis_result)
+    try:
+        return path.read_bytes(), truncated
+    finally:
+        path.unlink(missing_ok=True)
+
+
 @router.post("/api/export/{upload_id}/pdf")
 async def export_pdf(
     upload_id: str,
@@ -206,7 +214,7 @@ async def export_pdf(
     analysis_result = {
         "target_ip": capture.target_ip or "unknown",
         "sessions": capture.sessions,
-        "attacks": capture.attacks,
+        "attacks": list(capture.attacks),
         "annotations": annotations,
         "source_type": capture.source_type,
         "diagnosis": diagnosis,
@@ -218,15 +226,11 @@ async def export_pdf(
         },
     }
 
-    pdf_path, pdf_truncated = _pdf_exporter.generate(analysis_result)
-    try:
-        pdf_bytes = pdf_path.read_bytes()
+    try:                        # 큰 보고서를 만드는 동안 다른 요청이 멈추지 않게 한다
+        pdf_bytes, pdf_truncated = await asyncio.get_running_loop().run_in_executor(None, _pdf_file, analysis_result)
     except OSError as exc:
         logger.error("PDF 읽기 실패: %s", exc)
-        pdf_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Failed to read PDF file")
-    finally:
-        pdf_path.unlink(missing_ok=True)
 
     safe_suffix = re.sub(r"[^a-f0-9]", "", upload_id.lower())[:8]
     headers = {"Content-Disposition": f'attachment; filename="report_{safe_suffix}.pdf"'}

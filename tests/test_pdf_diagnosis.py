@@ -215,6 +215,26 @@ def test_blanks_in_commands_are_in_english(report):
     assert f"nslookup '<domain>' {D}" in text and "\\u" not in text
 
 
+@pytest.mark.parametrize("ts", [1e18, 1e300, float("inf"), float("nan"), -1e18, None, "x"])
+def test_notes_with_a_time_that_is_no_date(api_client, ts):
+    j = api_client.post("/api/upload", files={"file": ("a.pcap", silent().bytes())}).json(); u, h = j["upload_id"], {"X-Upload-Token": j["capture_token"]}
+    api_client.app.state.annotations_store[u] = [{"start_ts": ts, "end_ts": ts, "comment": "kept"}]
+    pdf = api_client.post(f"/api/export/{u}/pdf", headers=h)
+    assert pdf.status_code == 200 and "[Time not recorded - Time not recorded] kept" in flat(drawn(pdf.content))
+
+
+def test_made_off_the_main_thread(report, monkeypatch):
+    """보고서를 만드는 동안 다른 요청을 받을 수 있다."""
+    import threading
+
+    import routers.export as export
+    seen, check, make = {}, export._validate_upload_id, export._pdf_exporter.generate
+    monkeypatch.setattr(export, "_validate_upload_id", lambda u: seen.update(loop=threading.get_ident()) or check(u))
+    monkeypatch.setattr(export._pdf_exporter, "generate", lambda x: seen.update(make=threading.get_ident()) or make(x))
+    report(silent())
+    assert seen["loop"] != seen["make"]
+
+
 def test_command_line_report(tmp_path):
     from cli import run_cli
     src, out = tmp_path / "a.pcap", tmp_path / "a.pdf"

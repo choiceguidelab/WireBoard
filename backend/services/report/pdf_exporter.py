@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from services.diagnosis.wording import clean
-from services.report.diagnosis_text import diagnosis_lines, security_lines
+from services.report.diagnosis_text import diagnosis_lines, security_lines, utc
 from services.report.lines import CODE_SIZE, FOLDED, UNSHOWN, Code, Head, fold, shown
 from utils.constants import APP_VERSION
 
@@ -123,7 +123,7 @@ def _build_narrative(target_ip: str, sessions: list, annotations: list, har: boo
         t_start = min(start_ts_list)
         t_end = max(end_ts_list)
         duration_s = max(int(t_end - t_start), 1)
-        start_str = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t_start))
+        start_str = utc(t_start, "%Y-%m-%d %H:%M:%S UTC")
         lines += [
             f"Analysis Period: {start_str}  (duration: {duration_s}s)",
             *([] if har else [f"Target IP: {target_ip}"]),
@@ -150,8 +150,8 @@ def _build_narrative(target_ip: str, sessions: list, annotations: list, har: boo
             t0 = ann.get("start_ts", 0)
             t1 = ann.get("end_ts", 0)
             comment = ann.get("comment", "")
-            t0_str = time.strftime("%H:%M:%S", time.gmtime(t0))
-            t1_str = time.strftime("%H:%M:%S", time.gmtime(t1))
+            t0_str = utc(t0, "%H:%M:%S")
+            t1_str = utc(t1, "%H:%M:%S")
             lines.append(f"  [{t0_str} - {t1_str}] {comment}")
 
     return lines

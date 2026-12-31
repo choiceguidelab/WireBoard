@@ -83,10 +83,18 @@ def side(f: dict) -> str:
 
 # ── 줄 ───────────────────────────────────────────────────────────────────────
 
+def utc(ts, form: str) -> str:
+    """UTC 시각. 날짜로 바꿀 수 없는 값이면 시각 기록이 없다고 적는다."""
+    try:
+        return time.strftime(form, time.gmtime(float(ts)))
+    except (OverflowError, OSError, ValueError, TypeError):
+        return UI["time.none"]
+
+
 def _when(a, b) -> str:
     if a is None or b is None:
         return UI["time.none"]
-    x, y = (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t)) for t in (a, b))
+    x, y = (utc(t, "%Y-%m-%d %H:%M:%S") for t in (a, b))
     return f"{x} UTC" if x == y else f"{x} - {y[11:] if x[:10] == y[:10] else y} UTC"
 
 
