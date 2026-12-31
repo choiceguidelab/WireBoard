@@ -135,7 +135,8 @@ def main():
     t.start()
 
     try:
-        uvicorn.run("main:app", host="127.0.0.1", port=port, reload=False)
+        uvicorn.run("main:app", host="127.0.0.1", port=port, reload=False,
+                    access_log=False)      # 주소 줄의 ? 뒤까지 남기지 않는다. 앱의 자체 기록은 그대로다
     except KeyboardInterrupt:
         print("\nWireBoard 정상 종료.")
     except Exception:
