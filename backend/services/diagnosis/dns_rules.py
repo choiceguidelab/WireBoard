@@ -8,6 +8,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 
+from services.diagnosis.gather import Gather
 from services.diagnosis.messages import say
 from services.diagnosis.model import DUP_WINDOW_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, is_lossy
 from services.diagnosis.wording import captured
@@ -17,11 +18,12 @@ _ADDRESS_TYPES = ("A", "AAAA")
 _RESEND_S = 0.3                  # 이보다 뒤에 같은 것을 또 물으면 답이 없어 다시 물은 것이다
 _SAME_LOOKUP_S = 15.0            # 답 없는 질의 뒤 이 안에 또 물으면 한 번의 조회로 본다
 # 정상 PC 도 늘 없는 이름을 묻는다: 자동 프록시 탐색, 검색 접미사, 역방향 조회 등
+MANY_NAMES = 20                  # 한 서버가 없다고 한 이름이 이보다 많으면 결론 하나로 묶는다
 _NOISE_PREFIXES = ("wpad", "isatap", "_")
 _NOISE_SUFFIXES = (".arpa", ".local", ".lan", ".home")
 
 
-@dataclass
+@dataclass(slots=True)
 class _Query:
     session_id: str
     target: Target
@@ -37,7 +39,6 @@ class _Query:
 
 @dataclass
 class DnsResult:
-    observations: list[Obs] = field(default_factory=list)
     resolved: set = field(default_factory=set)           # DNS 로 얻은 (물은 쪽, 주소)
     judged: set = field(default_factory=set)             # 답을 확인했거나 무응답을 확인한 세션
     unjudged: set = field(default_factory=set)
@@ -48,7 +49,7 @@ class DnsResult:
     other: set = field(default_factory=set)              # 53번 포트를 쓰지만 DNS 가 아닌 패킷이 있는 세션
 
 
-def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResult:
+def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Gather) -> DnsResult:
     queries: list[_Query] = []
     out = DnsResult()
     good: dict[tuple, list] = defaultdict(list)             # (물은 쪽, 이름) -> 주소를 얻은 시각들
@@ -99,6 +100,17 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResu
     for client, name in good:
         names[client].add(name)
 
+    for q in queries:
+        times = [t for _, t in q.sent]
+        asked = 1 + sum(b - a > DUP_WINDOW_S for a, b in zip(times, times[1:]))
+        total = totals[(q.target.client, q.target.server)]
+        total[0] += asked
+        total[1] += asked - (1 if q.reply else 0)
+    del queries
+    seen: Counter = Counter()                               # 세션 -> 지금까지의 관찰 수
+    where: dict[str, tuple] = {}                            # 세기만 한 질의가 있는 세션 -> 마지막 관찰의 묶음
+    missing: dict[tuple, set] = defaultdict(set)            # (서버, 확실함) -> 없다고 한 이름들
+
     for (client, name, qtype, server), qs in lookups.items():
         shown = {"name": captured(name), "type": qtype}
         for mine in _episodes(qs):
@@ -116,9 +128,20 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResu
                     later = max(0.0, min(times) - rep.stored_ts)
                     why = why + [say("why.after_stored", seconds=later) if later >= 0.05 else say("why.right_after_stored")]
                     info["span"] = min(times), max(times)
-                out.observations.append(Obs(
-                    kind, rep.target, rep.session_id, conf, side, "dns", why, ev, {"dns": "failed"},
-                    {"name": name, "qtype": qtype, "ok_elsewhere": ok_elsewhere, "conn": len(out.observations), **info}, began))
+                if kind == "dns_nxdomain":
+                    known = missing[(server, conf)]
+                    if name in known or len(known) < MANY_NAMES:
+                        known.add(name)
+                    else:
+                        info["many"] = True
+                sid = rep.session_id
+                seen[sid] += 1
+                o = Obs(kind, rep.target, sid, conf, side, "dns", why, ev, {"dns": "failed"},
+                        {"name": name, "qtype": qtype, "ok_elsewhere": ok_elsewhere, "conn": seen[sid], **info}, began)
+                _weigh_loss(o, totals)
+                gather.add(o)
+                if sid in more:
+                    where[sid] = gather.key(o)
 
             if last.reply is None:
                 until = asks[-1][1].until
@@ -171,17 +194,9 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResu
                           for i, t in last.sent][:4] + ev[1:]
                 add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0,
                     **({"lost_at": (client, server)} if lost else {}))
-    for q in queries:
-        times = [t for _, t in q.sent]
-        asked = 1 + sum(b - a > DUP_WINDOW_S for a, b in zip(times, times[1:]))
-        total = totals[(q.target.client, q.target.server)]
-        total[0] += asked
-        total[1] += asked - (1 if q.reply else 0)
-    _weigh_loss(out.observations, totals)
-    for sid, long in more.items():              # 남기지 않고 세기만 한 문제 질의
-        o = next((o for o in reversed(out.observations) if o.session_id == sid), None)
-        if long.more and o is not None:
-            o.info["more"], o.info["more_until"] = long.more, long.more_until
+    for sid, key in where.items():              # 남기지 않고 세기만 한 문제 질의
+        if more[sid].more:
+            gather.count(key, more[sid].more, more[sid].more_until)
     out.unjudged -= out.judged
     return out
 
@@ -251,12 +266,10 @@ def _next(times: list, ts: float) -> float | None:
     return times[i] if i < len(times) else None
 
 
-def _weigh_loss(observations: list[Obs], totals: dict[tuple, list[int]]) -> None:
+def _weigh_loss(o: Obs, totals: dict[tuple, list[int]]) -> None:
     """질의가 어쩌다 한두 개 사라졌지만 이름을 얻은 것은 참고로만 알린다. 비율이 높으면 문제다."""
-    for o in observations:
-        key = o.info.get("lost_at")
-        if key is None:
-            continue
+    key = o.info.get("lost_at")
+    if key is not None:
         total, lost = totals[key]
         rate = lost / total
         o.info["note"] = not (is_lossy(lost, total) or o.info["seconds"] >= SLOW_CONNECT_S and rate > 0.05)

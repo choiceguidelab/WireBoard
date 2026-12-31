@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 """첫 화면에 연결하기 전에 고친 판정과 문장."""
+import socket
+
 import pytest
 from test_diagnosis import ACK, C, D, OK200, S, SYN, T0, Cap, Conn, dns, only, run, web  # noqa: F401
 from test_diagnosis_reuse import BAD, GET, OneId, good
@@ -388,3 +390,38 @@ class TestJustBegun:
         cap = Cap(); attempts(cap, [True] * 100 + [False] * 5, 1.0, ports)
         f = only(run(cap))
         assert (f["kind"], f["confidence"], f["affected_sessions"], f["ok_count"]) == ("tcp_no_response", "likely", 4, 100)
+
+
+class TestGather:
+    """관찰은 증거로 쓸 만큼만 남기고 세지만, 결론의 값은 빠짐없이 맞다."""
+
+    def test_only_a_few_are_kept(self):
+        from services.diagnosis.gather import Gather
+        from services.diagnosis.model import MAX_EVIDENCE, Obs, Target
+        g = Gather(lambda o: (o.kind,), lambda o: (o.ts, o.ts + 1))
+        for i in range(1000):
+            g.add(Obs("slow_response", Target(f"192.0.2.{i % 200}", i, S, 80, "TCP"), f"s{i // 2}", "likely", info={"conn": i, "seconds": i % 777}, ts=i))
+        kept = g.take(); rest, = [o.info["rest"] for o in kept if "rest" in o.info]
+        assert len(kept) == MAX_EVIDENCE and max(o.info["seconds"] for o in kept) == 776 and len({o.session_id for o in kept}) == MAX_EVIDENCE
+        assert rest.n + len(kept) == 1000 and len(rest.clients | {o.target.client for o in kept}) == 200
+        assert (min(rest.first, *[o.ts for o in kept]), max(rest.last, *[o.ts + 1 for o in kept])) == (0, 1000)
+
+    @pytest.mark.parametrize("bad", ["refused", "slow_reply", "no_answer", "tls_alert", "stuck", "slow_connect"])
+    def test_many_connections(self, run, bad):  # noqa: F811
+        cap = Cap()
+        for i in range(120):
+            BAD[bad](cap, i * 3, (1000 + i, 5000), 10000 + i, 80)
+        cap.pkts = [(t, p.replace(socket.inet_aton(C), socket.inet_aton(f"192.0.2.{10 + int((t - T0) // 3) % 40}"))) for t, p in cap.pkts] \
+            if bad in ("refused", "tls_alert") else cap.pkts
+        f = only(run(cap))
+        assert f["affected_sessions"] == 120 and len(f["clients"]) == (40 if bad in ("refused", "tls_alert") else 1)
+        assert f["first_seen"] - T0 < .1 and 119 * 3 <= f["last_seen"] - T0 < 119 * 3 + 20 and f["endpoints"]["sport"] == 0
+
+    @pytest.mark.parametrize("n,findings", [(5, 5), (20, 20), (21, 1), (300, 1)])
+    def test_many_missing_names(self, run, n, findings):  # noqa: F811
+        cap = Cap(); web(cap, 700)
+        for i in range(n):
+            cap.udp(i * 2, C, 30000, D, 53, dns(i, f"none{i}.example.com")); cap.udp(i * 2 + .02, D, 53, C, 30000, dns(i, f"none{i}.example.com", 3))
+        fs = [f for f in run(cap)["findings"] if f["kind"] == "dns_nxdomain"]
+        assert len(fs) == findings and sum(f["affected_sessions"] for f in fs) == n
+        assert findings > 1 or f"외 {n - 1}개" in fs[0]["title"]

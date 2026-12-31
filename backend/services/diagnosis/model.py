@@ -72,6 +72,7 @@ class FlowResult:
     duplicates: int = 0
     target: Target | None = None
     observations: list[Obs] = field(default_factory=list)
+    flawed: bool = False            # 관찰이 있었다. 관찰은 Gather 로 옮긴 뒤 지운다
     data_packets: int = 0
     retransmits: list[int] = field(default_factory=list)
     syn_lost: list[int] = field(default_factory=list)       # retransmits 중 답을 받지 못해 다시 보낸 SYN

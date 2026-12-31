@@ -242,24 +242,32 @@ class Waits:
         return self.held is not None or any(a.proven for a in self.asked.values()) or item is not None and bool(held)
 
 
-def proven_paths(seen: list[tuple]) -> set[tuple]:
+class Paths:
     """연결을 새로 맺어 가며 기다리는 통신도 있어, 여러 연결에서 모은 근거를 합친다.
 
-    seen: (누가, 어디로, Waits). 정한 시간을 채운 답은 누가 받았든 그 주소의 성질이고, 되풀이는 같은 쪽의 것만 친다.
+    정한 시간을 채운 답은 누가 받았든 그 주소의 성질이고, 되풀이는 같은 쪽의 것만 친다.
     """
-    groups: dict[tuple, list[Asked]] = {}
-    for who, where, waits in seen:
+
+    def __init__(self):
+        self.seen: dict[tuple, list | None] = {}        # (어디로, 주소) -> 늦은 답들. None 이면 기다리는 주소다
+
+    def add(self, who: str, where: tuple, waits: Waits) -> None:
         for path, a in waits.asked.items():
-            groups.setdefault((where, path), []).append((who, a))
-    out = set()
-    for key, items in groups.items():
-        if any(a.proven for _, a in items):
-            out.add(key)
-            continue
-        ends: dict = {}
-        for who, a in sorted(items, key=lambda x: x[1].worst[2]):
-            asked, delay, rtt = a.worst[2], a.worst[1], a.worst[3]
-            if a.small and who in ends and -0.01 <= asked - ends[who] <= _SOON_S + 2 * (rtt or 0.0):
+            key = where, path
+            if a.proven:
+                self.seen[key] = None
+            elif self.seen.setdefault(key, []) is not None:
+                self.seen[key].append((a.worst[2], a.worst[1], a.worst[3] or 0.0, a.small, who))
+
+    def proven(self) -> set[tuple]:
+        out = set()
+        for key, items in self.seen.items():
+            ends: dict = {}
+            for asked, delay, rtt, small, who in sorted(items or (), key=lambda x: x[0]):
+                if small and who in ends and -0.01 <= asked - ends[who] <= _SOON_S + 2 * rtt:
+                    out.add(key)
+                    break
+                ends[who] = asked + delay
+            if items is None:
                 out.add(key)
-            ends[who] = asked + delay
-    return out
+        return out

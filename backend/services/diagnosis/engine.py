@@ -20,6 +20,7 @@ from services.attack_detector.portscan_detector import PortScanDetector
 from services.diagnosis import wording
 from services.diagnosis.commands import command
 from services.diagnosis.dns_rules import DnsResult, analyze_dns
+from services.diagnosis.gather import ATTEMPTS, CONF_RANK, Gather, Rest, order
 from services.diagnosis.messages import Msg, say
 from services.diagnosis.model import (
     AT_END, MAX_EVIDENCE, SILENT, STAGES, TWICE, WAIT_S, FlowResult, Obs, Target, drop_duplicates, is_lossy, payload,
@@ -28,7 +29,7 @@ from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
 from services.parser.har_parser import plain_ip
 from services.parser.long_flow import ASK_PORTS, ASK_TIMES, ASK_WAIT_S, Asks, LongDns
-from services.parser.reply_time import HELD_SHAPE, Waits, http_path, proven_paths
+from services.parser.reply_time import HELD_SHAPE, Paths, Waits, http_path
 from utils.urls import split_url
 
 logger = logging.getLogger(__name__)
@@ -36,7 +37,6 @@ logger = logging.getLogger(__name__)
 MAX_FINDINGS = 50
 _FOLD_PORTS = 20        # 한 서버의 이만큼 많은 포트에서 실패하면 하나로 묶는다 (PortScanDetector 기준과 같음)
 _FOLD_HOSTS = 5         # 한 클라이언트가 이만큼 많은 서버에서 답을 못 받으면 공통 원인으로 묶는다
-_CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
 
 # CommFailureDetector 는 뺀다. 같은 연결 실패를 이 엔진이 증거와 함께 더 정확히 말한다.
 _SECURITY_DETECTORS = (PortScanDetector, BeaconDetector, BruteForceDetector,
@@ -53,7 +53,9 @@ def diagnose(capture, query: str | None = None) -> dict:
     capture_end = max([capture_end] + [s.end_ts for s in with_packets])
 
     flows: dict[str, FlowResult] = {}
-    observations: list[Obs] = []
+    clock = _Clock(sessions, packet_map)
+    gather, tries = Gather(_gather_key, clock.span), _Tries()
+    paths = Paths()
     resolved: set = set()
     udp_silent = ping_ok = 0
     dns = DnsResult()
@@ -65,12 +67,11 @@ def diagnose(capture, query: str | None = None) -> dict:
         har_waits = _har_waits(sessions, baselines)
         for s in sessions:
             flows[s.session_id] = r = _analyze_har(s, baselines, har_waits)
-            observations += r.observations
+            _hand_over(r, gather, tries, paths)
     else:
         ttls = _server_ttls(with_packets, packet_map)
         icmp = _icmp_errors(with_packets, packet_map)
-        dns = analyze_dns(with_packets, packet_map, capture_end)
-        observations += dns.observations
+        dns = analyze_dns(with_packets, packet_map, capture_end, gather)
         resolved, dns_ok, dns_unknown = dns.resolved, dns.judged, dns.unjudged
         ok_counts.update({(server, 53): n for server, n in dns.answered.items()})
         for s in with_packets:
@@ -89,21 +90,22 @@ def diagnose(capture, query: str | None = None) -> dict:
                 r = None                # ICMP 등은 다른 세션의 증거로만 쓴다
             if r is not None:
                 flows[s.session_id] = r
-                observations += r.observations
+                _hand_over(r, gather, tries, paths)
         stopped, answered = _udp_stopped(with_packets, packet_map, flows, capture_end)
-        observations += stopped
         ok_counts.update(answered)
         ping_obs, ping_ok = _ping(with_packets, packet_map)
-        observations += ping_obs
-        lossy, hurt = _loss(flows, observations)
-        observations += lossy
-        observations = _silent_tries(flows, observations, capture_end)
-        _join_waits(observations)
+        for o in stopped + ping_obs:
+            gather.add(o)
+        hurt = _loss(flows, gather)
+    observations = gather.take()
+    if capture.source_type != "har":
+        observations += _silent_tries(flows, tries, packet_map, capture_end)
+        _join_waits(observations, paths.proven())
 
     ok_clients: set[str] = set()
     for r in flows.values():
         if r.connected and r.target:
-            ok_counts[(r.target.server, r.target.dport)] += r.fine_n if r.connections else not r.observations
+            ok_counts[(r.target.server, r.target.dport)] += r.fine_n if r.connections else not r.flawed
             ok_clients.add(r.target.client)
     ok_counts.subtract(hurt)
 
@@ -112,9 +114,9 @@ def diagnose(capture, query: str | None = None) -> dict:
     edge = 0
     if any(r.judged for r in flows.values()):
         kept = [o for o in observations if not (o.info.get("edge") and o.kind in ("tcp_no_response", "dns_no_response"))]
-        edge = len(observations) - len(kept)
+        edge = _how_many(observations) - _how_many(kept)
         observations = kept
-    findings = _group(observations, ok_counts, resolved, _Clock(sessions, packet_map))
+    findings = _group(observations, ok_counts, resolved, clock)
     findings.sort(key=lambda f: f.pop("_order"))
     security = [] if capture.source_type == "har" else _security(sessions, packet_map, findings)
 
@@ -245,8 +247,9 @@ class _Clock:
         # 포트를 다시 쓴 세션이면 세션의 끝이 아니라 그 연결의 끝까지다
         return min(times), max(max(times), o.info.get("until", s.end_ts) if o.kind in _UNTIL_LAST_TRY else 0.0)
 
-    def seen(self, obs: list[Obs]) -> tuple[float | None, float | None]:
+    def seen(self, obs: list[Obs], rests: list[Rest]) -> tuple[float | None, float | None]:
         spans = [x for x in map(self.span, obs) if x]
+        spans += [(x.last if x.first is None else x.first, x.last) for x in rests if x.last is not None]
         if not spans:
             return None, None
         return _real_time(min(a for a, _ in spans)), _real_time(max(b for _, b in spans))
@@ -411,7 +414,7 @@ def _udp_silence(run: list[tuple], packet_map, flows, n: int, seconds: float, an
     out = []
     for first, last, _, sends, _, s in run:
         r, pkts = flows.get(s.session_id), packet_map[s.session_id]
-        if r is None or r.observations:
+        if r is None or r.flawed:
             continue                    # 처음부터 답이 없던 통신은 이미 말했다
         r.judged = True
         why = [say("why.udp_stopped", port=s.dst_port, n=n, seconds=seconds)]
@@ -453,16 +456,33 @@ def _ping(sessions, packet_map) -> tuple[list[Obs], int]:
     return out, answered
 
 
-def _join_waits(observations: list[Obs]) -> None:
+def _hand_over(r: FlowResult, gather: Gather, tries: "_Tries", paths: Paths) -> None:
+    """세션 하나의 관찰을 모으는 곳으로 옮긴다."""
+    for o in r.observations:
+        if o.kind == "tcp_no_response":
+            continue
+        if o.kind in ("slow_response", "no_reply") and "waits" in o.info:
+            paths.add(o.target.client, (o.target.server, o.target.dport), o.info.pop("waits"))
+            o.info["waited"] = True
+        gather.add(o)
+    tries.add([o for o in r.observations if o.kind == "tcp_no_response"])
+    r.flawed, r.observations = bool(r.observations), []
+
+
+def _gather_key(o: Obs) -> tuple:
+    """묶은 뒤의 처리(_fold, _join_waits)까지 같게 되는 것끼리 모은다."""
+    extra = o.target.client if o.kind in ATTEMPTS else o.info.get("path") if o.info.get("waited") else None
+    return (*_group_key(o), o.confidence, bool(o.info.get("note")), bool(o.info.get("edge")), extra)
+
+
+def _how_many(observations: list[Obs]) -> int:
+    return sum(1 + (o.info["rest"].obs if "rest" in o.info else 0) for o in observations)
+
+
+def _join_waits(observations: list[Obs], proven: set[tuple]) -> None:
     """요청마다 연결을 새로 맺는 롱 폴링: 다른 연결에서 확인한 근거로 이 연결의 늦은 답도 다시 본다."""
-    slow = [o for o in observations if o.kind in ("slow_response", "no_reply") and "waits" in o.info]
-
-    def where(o: Obs) -> tuple:
-        return o.target.server, o.target.dport
-
-    proven = proven_paths([(o.target.client, where(o), o.info["waits"]) for o in slow])
-    for o in slow:
-        if o.confidence != "likely" or (where(o), o.info.get("path")) not in proven:
+    for o in observations:
+        if not o.info.get("waited") or o.confidence != "likely" or ((o.target.server, o.target.dport), o.info.get("path")) not in proven:
             continue
         o.confidence, o.side = "inconclusive", "unknown"
         if o.kind == "slow_response":
@@ -572,15 +592,34 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
     return r
 
 
-def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Obs]:
+class _Tries:
+    """답을 받지 못한 접속의 관찰. 접속마다의 시각은 FlowResult.silent 에 있으므로, 문장과 증거로 쓸 몇 개만 남긴다."""
+
+    def __init__(self):
+        self.kept: dict[str, list[Obs]] = {}            # 세션 -> 관찰들
+        self.like: dict[tuple, list[Obs]] = {}          # (물은 쪽, 서버, 포트) -> 남긴 관찰들
+        self.key_of: dict[str, tuple] = {}              # 세션 -> 그 통신
+        self.seen: Counter = Counter()
+
+    def add(self, obs: list[Obs]) -> None:
+        if not obs:
+            return
+        t, sid = obs[0].target, obs[0].session_id
+        key = self.key_of[sid] = t.client, t.server, t.dport
+        shapes = {(*key, o.confidence, bool(o.info.get("edge"))) for o in obs}
+        if any(self.seen[x] < MAX_EVIDENCE for x in shapes):
+            self.kept[sid] = obs
+            self.like.setdefault(key, []).extend(obs)
+        self.seen.update(shapes)
+
+
+def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float) -> list[Obs]:
     """답을 받지 못한 접속을 곧 다시 연결된 것과 그렇지 않은 것으로 나눈다. 포트를 다시 썼는지는 상관없다.
 
     같은 PC 가 같은 서버와 포트에 3초 안에 다시 접속해 성공했고 그런 일이 드물면 참고다. 다시 연결되지 않았으면 한 번이라도 문제다.
     """
-    mine: dict[str, list[Obs]] = defaultdict(list)
-    for o in observations:
-        if o.kind == "tcp_no_response":
-            mine[o.session_id].append(o)
+    if not waiting.key_of:
+        return []
     starts, total, tries = defaultdict(list), Counter(), defaultdict(list)
     for sid, r in flows.items():
         if r.target is None:
@@ -588,10 +627,9 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
         key = r.target.client, r.target.server, r.target.dport
         starts[key] += r.starts
         total[key] += r.connections
-        if sid in mine:
-            t = mine[sid][0].target
-            tries[(t.client, t.server, t.dport)] += [(*x, sid) for x in r.silent]
-    out = [o for o in observations if o.kind != "tcp_no_response"]
+        if sid in waiting.key_of:
+            tries[waiting.key_of[sid]] += [(*x, sid) for x in r.silent]
+    out = []
     for key, asked in tries.items():
         asked.sort()
         n = int(sum(count for _, _, how, count, _ in asked if how == SILENT))
@@ -611,10 +649,20 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
                 else:
                     what = "note" if back and not often else "failed"
                 found[sid][what].append((first, last, tried, seconds, int(count)))
-        for sid, groups in found.items():
+        rests: dict[str, Rest] = {}
+        told: dict[str, Obs] = {}
+        for sid, groups in sorted(found.items(), key=lambda x: x[0] not in waiting.kept):       # 남긴 관찰이 있는 세션부터
             late = flows[sid].late_reply_n
             for what, group in groups.items():
-                obs = _silent_obs(mine[sid], group, what)
+                if sid in waiting.kept:
+                    obs = _silent_obs(waiting.kept[sid], group, what)
+                elif what in told:
+                    rest = rests.setdefault(what, Rest())
+                    rest.count(sid, flows[sid].target, sum(x[4] for x in group), (group[0][0], max(x[1] for x in group)))
+                    continue
+                else:
+                    obs = _silent_obs([_stand_in(waiting.like[key], sid, flows[sid], group[0], packet_map)], group, what)
+                told.setdefault(what, obs[0])
                 for o in obs:
                     if what == "note" or what == "failed" and often:
                         o.why.append(say("why.syn_silent_rate", total=of, n=n))
@@ -622,7 +670,21 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
                         o.why.append(say("why.syn_late_reply", n=late))
                 out += obs
             flows[sid].judged |= "failed" in groups
+        for what, rest in rests.items():
+            told[what].info["rest"] = rest
     return out
+
+
+def _stand_in(like: list[Obs], sid: str, r: FlowResult, one: tuple, packet_map) -> Obs:
+    """남기지 않은 접속을 말해야 할 때, 모양이 같은 관찰을 본떠 만든다."""
+    first, last = one[:2]
+    o = next((o for o in like if (o.confidence == "confirmed") == (last > first)), like[0])
+    pkts = packet_map[sid]
+    at = next((i for i, p in enumerate(pkts) if p.ts == first), None)
+    ev = [(at, say("ev.syn"))] if at is not None else [(len(pkts) - 1, say("ev.last_stored"))]
+    target = Target(o.target.client, r.target.sport, o.target.server, o.target.dport, "TCP")
+    info = {**{k: v for k, v in o.info.items() if k not in ("more", "more_until", "rest")}, "conn": (first, last), "span": (first, last), "until": last}
+    return replace(o, target=target, session_id=sid, ts=first, why=list(o.why), evidence=ev, info=info)
 
 
 def _silent_runs(asked: list[tuple], starts: list[float], capture_end: float):
@@ -663,19 +725,19 @@ def _silent_obs(kept: list[Obs], group: list[tuple], what: str) -> list[Obs]:
     return obs
 
 
-def _loss(flows, observations) -> tuple[list[Obs], Counter]:
-    """재전송을 같은 두 주소끼리 합쳐, 우연한 한두 번이 아닐 때만 결론으로 만든다. (결론, (서버, 포트)별 손실이 있던 연결 수)
+def _loss(flows, gather: Gather) -> Counter:
+    """재전송을 같은 두 주소끼리 합쳐, 우연한 한두 번이 아닐 때만 결론으로 만든다. (서버, 포트)별로 손실이 있던 연결 수를 돌려준다.
 
     사라진 SYN 의 비율은 접속을 시도한 수로, 데이터의 비율은 데이터 패킷 수로 따로 센다.
     """
-    explained = {o.session_id for o in observations
-                 if o.kind in ("large_packet_stall", "data_not_acked", "missing_data", "zero_window", "loss_stall", "peer_silent")}
-    slow_connects = {o.session_id for o in observations if o.kind == "slow_connect"}
+    explained = set().union(*(gather.sessions.get(k, ()) for k in (
+        "large_packet_stall", "data_not_acked", "missing_data", "zero_window", "loss_stall", "peer_silent")))
+    slow_connects = set(gather.sessions.get("slow_connect", ()))
     pairs: dict[tuple, list] = defaultdict(list)
     for sid, r in flows.items():
         if r.target and r.connected_n:
             pairs[(r.target.client, r.target.server)].append((sid, r))
-    out, hurt = [], Counter()
+    hurt = Counter()
     for items in pairs.values():
         connected = sum(r.connected_n for _, r in items)
         tries = [(sid, r) for sid, r in items if r.syn_n]
@@ -697,7 +759,7 @@ def _loss(flows, observations) -> tuple[list[Obs], Counter]:
                     n = r.late_fine if sid in slow_connects else r.late_n
                     if n:
                         hurt[(r.target.server, r.target.dport)] += r.late_fine
-                        out.append(Obs(
+                        gather.add(Obs(
                             "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text({r.target.dport})],
                             [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
                             {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_n, "more": n - 1}, 0.0))
@@ -706,21 +768,21 @@ def _loss(flows, observations) -> tuple[list[Obs], Counter]:
             if r.retransmits or r.tail_resent:
                 hurt[(r.target.server, r.target.dport)] += r.resent_fine
                 stored = [(i, say("ev.resent")) for i in sorted(r.retransmits)[:3]]
-                out.append(Obs(
+                gather.add(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
                     [say("why.loss", total=total, n=resent, rate=resent / total)]
                     + ([syn_text({r.target.dport for _, r in tries})] if syn else [])
                     + ([say("why.loss_tail", n=tail)] if tail else []),
                     stored or [(r.last_index, say("ev.last_stored_loss"))],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total, "more": max(r.resent_n, 1) - 1}, 0.0))
-    return out, hurt
+    return hurt
 
 
 # ── 묶기 ─────────────────────────────────────────────────────────────────────
 
 def _fold(observations: list[Obs], ok_clients: set[str]) -> list[Obs]:
     """실패가 많은 포트·서버로 흩어지면 하나로 묶는다. 스캔 한 번이 결론 수백 개가 되지 않게."""
-    attempts = [o for o in observations if o.kind in ("tcp_no_response", "tcp_refused") and not o.info.get("note")]
+    attempts = [o for o in observations if o.kind in ATTEMPTS and not o.info.get("note")]
     ports, hosts = defaultdict(set), defaultdict(set)
     for o in attempts:
         if o.confidence == "inconclusive":
@@ -728,16 +790,16 @@ def _fold(observations: list[Obs], ok_clients: set[str]) -> list[Obs]:
         ports[(o.target.client, o.target.server)].add(o.target.dport)
         if o.kind == "tcp_no_response":
             hosts[o.target.client].add((o.target.server, o.target.dport))
+    spread = {client: (len({h for h, _ in x}), len({p for _, p in x})) for client, x in hosts.items()}       # (서버 수, 포트 수)
     for o in attempts:
         t = o.target
         n_ports = len(ports[(t.client, t.server)])
         # 이미 묶을 만큼 실패한 상대라면 캡처 끝에 걸린 요청도 같은 묶음이다
-        targets = hosts[t.client]
-        n_hosts = len({h for h, _ in targets})
+        n_hosts, n_dports = spread.get(t.client, (0, 0))
         if n_ports >= _FOLD_PORTS:
             o.kind, o.info["count"] = "many_ports", n_ports
         elif o.kind == "tcp_no_response" and n_hosts >= _FOLD_HOSTS and t.client not in ok_clients \
-                and len({p for _, p in targets}) <= 3:
+                and n_dports <= 3:
             o.kind, o.info["count"] = "client_wide", n_hosts
         elif o.kind == "tcp_no_response" and n_hosts >= _FOLD_PORTS:
             o.kind, o.info["count"] = "many_hosts", n_hosts
@@ -761,7 +823,7 @@ def _group_key(o: Obs) -> tuple:
     if o.kind in ("dns_servfail", "dns_refused"):       # 서버의 오류다. 이름마다 나누지 않는다
         return o.kind, t.server, o.confidence
     if o.kind == "dns_nxdomain":
-        return o.kind, t.server, o.info["name"], o.confidence
+        return o.kind, t.server, None if o.info.get("many") else o.info["name"], o.confidence
     if o.kind == "one_way":
         return (o.kind,)
     extra = o.info.get("alert") or o.info.get("code") or (o.info.get("icmp") or {}).get("kind") or ""
@@ -776,13 +838,16 @@ def _is_partly_read(s, pkts: list) -> bool:
 
 def _group(observations: list[Obs], ok_counts: dict, resolved: set, clock: _Clock) -> list[dict]:
     groups: dict[tuple, list[Obs]] = defaultdict(list)
+    many = {(o.target.server, o.confidence) for o in observations if o.info.get("many")}
     for o in observations:
+        if many and o.kind == "dns_nxdomain" and (o.target.server, o.confidence) in many:
+            o.info["many"] = True
         groups[(*_group_key(o), bool(o.info.get("note")))].append(o)
     # ICMP 로 원인이 밝혀진 DNS 무응답을 두 번 말하지 않는다
     icmp_dns = {o.target.server for o in observations if o.kind == "udp_icmp" and o.target.dport == 53}
     out = []
     for obs in groups.values():
-        obs.sort(key=lambda o: (_CONF_RANK[o.confidence], -o.info.get("seconds", 0), o.ts))
+        obs.sort(key=order)
         rep = obs[0]
         if rep.kind == "dns_no_response" and rep.target.server in icmp_dns:
             continue
@@ -798,9 +863,13 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
     t = rep.target
     note = bool(rep.info.get("note"))
     # 포트를 다시 쓴 세션은 연결마다, DNS 는 조회마다 센다
-    affected = len({(o.session_id, o.info.get("conn")) for o in obs}) + sum(o.info.get("more", 0) for o in obs)
-    clients = {o.target.client for o in obs}
-    names = list(dict.fromkeys(wording.clean(o.info["name"]) for o in obs if o.info.get("name")))
+    rests = [o.info["rest"] for o in obs if "rest" in o.info]
+    affected = len({(o.session_id, o.info.get("conn")) for o in obs}) + sum(o.info.get("more", 0) for o in obs) + sum(x.n for x in rests)
+    clients = {o.target.client for o in obs}.union(*(x.clients for x in rests))
+    raw_names = dict.fromkeys(n for o in obs if (n := o.info.get("name")))
+    for x in rests:
+        raw_names.update(dict.fromkeys(x.names))
+    names = list(dict.fromkeys(map(wording.clean, raw_names)))
     text = wording.describe(rep, clients=len(clients), names=names)
 
     why = list(rep.why)
@@ -834,8 +903,8 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
     stages.update(rep.stages)
     if rep.stage:
         stages[rep.stage] = "failed"
-    first, last = clock.seen(obs)
-    same_port = len({o.target.sport for o in obs}) == 1
+    first, last = clock.seen(obs, rests)
+    same_port = len({o.target.sport for o in obs}.union(*(x.sports for x in rests))) == 1
     return {
         "kind": rep.kind,
         "category": "info" if note else "failure",
@@ -853,16 +922,16 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
         "next_steps": text["next_steps"],
         "affected_sessions": affected,
         "ok_count": ok,
-        "clients": _addresses(o.target.client for o in obs),
+        "clients": _addresses(clients),
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
         "last_seen": last,
-        "_sessions": {o.session_id for o in obs},
-        "_names": {o.info["name"] for o in obs if o.info.get("name")},
-        "_unnamed": any(o.info.get("more") for o in obs),
+        "_sessions": {o.session_id for o in obs}.union(*(x.sessions for x in rests)),
+        "_names": set(raw_names),
+        "_unnamed": any(o.info.get("more") for o in obs) or any(x.more for x in rests),
         # 확실한 것 먼저, 그 안에서는 못 쓰는 문제 > 느린 문제, 그다음 영향 세션 수
         "_order": (note, rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected,
-                   _CONF_RANK[rep.confidence], rep.ts),
+                   CONF_RANK[rep.confidence], rep.ts),
     }
 
 
