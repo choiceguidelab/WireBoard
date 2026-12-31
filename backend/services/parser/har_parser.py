@@ -2,7 +2,7 @@
 import ipaddress
 import json
 import logging
-import random
+import math
 import re
 import uuid
 from datetime import datetime
@@ -20,6 +20,40 @@ _PLACEHOLDER_MAX = 131070  # /15 대역 크기 한도
 _PAYLOAD_CAP = 1024        # 합성 패킷 페이로드 ASCII 최대 바이트
 # HAR timings 단계 (워터폴 표시용). -1 은 HAR 표준상 '해당 없음'
 _TIMING_PHASES = ("blocked", "dns", "ssl", "connect", "send", "wait", "receive")
+
+
+_MAX_MS = 30 * 86_400_000.0         # 이보다 긴 시간은 잘못 적힌 것으로 본다
+_FIRST_PORT, _PORTS = 1024, 64_512
+
+
+def status_code(value) -> int:
+    """응답 상태. 0~999 의 정수로 바꾸고, 읽을 수 없으면 0(기록 없음)."""
+    if isinstance(value, str) and value.strip().isascii() and value.strip().isdigit() and len(value.strip()) <= 3:
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 999:
+        return 0
+    return int(value)
+
+
+def _millis(value, default: float) -> float:
+    """걸린 시간. 숫자가 아니거나 끝이 없는 값이면 default."""
+    try:
+        n = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return n if math.isfinite(n) and abs(n) <= _MAX_MS else default
+
+
+def _bytes(value) -> int:
+    """크기. 모르면(-1 이나 숫자가 아닌 값) 0."""
+    return int(value) if type(value) in (int, float) and 0 < value < 2 ** 53 else 0
+
+
+def _started(value) -> float | None:
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+    except (ValueError, AttributeError, OverflowError):
+        return None
 
 
 _PLAIN_IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
@@ -81,6 +115,9 @@ class HarParser:
         host_ip: dict[str, str] = {}  # hostname -> placeholder IP (호스트별 고유 배정)
         sessions: list[SessionModel] = []
         skipped = 0
+        # 시각이 없는 요청은 기록의 처음에 둔다. 지금 시각을 쓰면 같은 파일이 올릴 때마다 달라진다
+        known = [t for e in entries if isinstance(e, dict) and (t := _started(e.get("startedDateTime"))) is not None]
+        first = min(known, default=0.0)
         for i, entry in enumerate(entries):
             # 엔트리 하나가 비표준/손상돼도 전체 파일을 실패시키지 않는다.
             # (브라우저 HAR엔 중단 요청·WebSocket 등 request/url 없는 엔트리가 섞임)
@@ -110,33 +147,26 @@ class HarParser:
                     unresolved = True
 
                 server_ip = plain_ip(entry.get("serverIPAddress"))
-                started = entry.get("startedDateTime", "") or ""
-                time_unknown = False        # 기록에 시각이 없어 지금 시각으로 채웠음
-                try:
-                    time_ms = float(entry.get("time") or 0)
-                except (TypeError, ValueError):
-                    time_ms = 0.0
-
-                try:
-                    start_ts = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
-                except (ValueError, AttributeError):
-                    start_ts = datetime.now().timestamp() + i * 0.001
-                    time_unknown = True
+                time_ms = _millis(entry.get("time") or 0, 0.0)
+                start_ts = _started(entry.get("startedDateTime"))
+                time_unknown = start_ts is None         # 기록에 시각이 없음
+                if start_ts is None:
+                    start_ts = first + i * 0.001
                 end_ts = start_ts + max(0.0, time_ms) / 1000.0
 
                 resp = entry.get("response") or {}
-                req_body = max(0, req.get("bodySize") or 0)
-                resp_body = max(0, resp.get("bodySize") or 0)
+                req_body, resp_body = _bytes(req.get("bodySize")), _bytes(resp.get("bodySize"))
+                status = status_code(resp.get("status"))
                 session_id = str(uuid.uuid4())
 
-                packets = self._build_packets(req, resp, parsed, host, start_ts, end_ts)
+                packets = self._build_packets(req, resp, parsed, host, start_ts, end_ts, status)
                 if packets:
                     self.packet_map[session_id] = packets
 
                 timings_raw = entry.get("timings") or {}
                 if not isinstance(timings_raw, dict):
                     timings_raw = {}
-                timings = {p: timings_raw.get(p, -1) for p in _TIMING_PHASES}
+                timings = {p: _millis(timings_raw.get(p, -1), -1) for p in _TIMING_PHASES}
                 mime = (resp.get("content") or {}).get("mimeType", "") or ""
                 size = (resp.get("content") or {}).get("size")      # 압축을 푼 크기. bodySize 는 모르면 -1 이다
                 size = size if type(size) is int and size > 0 else 0
@@ -149,7 +179,7 @@ class HarParser:
                     session_id=session_id,
                     src_ip="127.0.0.1",
                     dst_ip=dst_ip,
-                    src_port=random.randint(49152, 65535),
+                    src_port=_FIRST_PORT + i % _PORTS,
                     dst_port=port,
                     protocol="TCP",
                     start_ts=start_ts,
@@ -160,9 +190,10 @@ class HarParser:
                     payload_length=resp_body,
                     confidence="low" if unresolved else "normal",
                     meta={
+                        "entry": i,             # 몇 번째 요청인가. 요청끼리 합치지 않게 한다 (SessionNormalizer)
                         "method": method,
                         "url": url,
-                        "status_code": resp.get("status") or 0,
+                        "status_code": status,
                         "hostname": host,
                         "time_ms": round(time_ms, 1),
                         "resp_size": resp_body,
@@ -196,7 +227,7 @@ class HarParser:
         return ip
 
     @staticmethod
-    def _build_packets(req: dict, resp: dict, parsed, host: str, start_ts: float, end_ts: float) -> list[PacketRecord]:
+    def _build_packets(req: dict, resp: dict, parsed, host: str, start_ts: float, end_ts: float, status: int) -> list[PacketRecord]:
         """HAR 엔트리를 요청/응답 2개의 합성 패킷으로 변환 → Flow 뷰어에서 표시 가능."""
         packets: list[PacketRecord] = []
 
@@ -221,7 +252,6 @@ class HarParser:
         ))
 
         # ── 응답 패킷 (rev) ──
-        status = resp.get("status") or 0
         status_text = resp.get("statusText") or ""
         resp_ver = resp.get("httpVersion") or "HTTP/1.1"
         rlines = [f"{resp_ver} {status} {status_text}".rstrip()]

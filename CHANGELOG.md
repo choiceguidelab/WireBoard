@@ -13,4 +13,6 @@ v7.13.5 까지의 내용은 [GitHub Releases](https://github.com/choiceguidelab/
 
 ### 고침
 
+- HAR 파일의 요청이 일부 빠지고, 올릴 때마다 수가 달라지던 것. 이제 모든 요청이 나오고 같은 파일은 늘 같은 결과다.
+
 ### 보안
