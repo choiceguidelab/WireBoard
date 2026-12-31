@@ -8,6 +8,8 @@ q1 접속 안 됨(SYN 무응답)      q2 느림(서버 응답 지연)       q3 �
 q4 정책 차단(ICMP admin)       q5 큰 데이터에서 멈춤(MTU)    q6a DNS 무응답  q6b TLS alert
 normal 정상   partial 중간부터·한쪽 방향만   multi 여러 문제   big 대용량   slow.har HAR
 dns_retry 정상인데 DNS 질의 하나만 다시 물음(참고 항목)
+name_search 이름으로 찾기   dns_errors DNS 오류 묶기   udp_stop SNMP 끊김
+limit_only 한계만 있음   syn_once 드문 접속 재시도(참고 항목)
 cut_problem, cut_clean 저장하다 끊겨 뒷부분이 잘린 파일
 """
 import json
@@ -110,9 +112,9 @@ def slow_server(k, t, c="192.0.2.15", cp=52100, s="203.0.113.90", wait=3.2):
     k.ok(t, c, cp, s, 80, b"POST /v1/orders HTTP/1.1\r\nHost: api.example.com\r\n\r\n", OK200, wait=wait)
 
 
-def tls_alert(k, t, c="192.0.2.18", cp=53100, s="198.51.100.44"):
+def tls_alert(k, t, c="192.0.2.18", cp=53100, s="198.51.100.44", sni="pay.example.net"):
     t = k.shake(t, c, cp, s, 443)
-    h = hello("pay.example.net")
+    h = hello(sni)
     k.tcp(t, c, cp, s, 443, True, "PA", 1001, 5001, h)
     k.tcp(t + .013, c, cp, s, 443, False, "PA", 5001, 1001 + len(h), ALERT)
     k.tcp(t + .014, c, cp, s, 443, False, "FA", 5001 + len(ALERT), 1001 + len(h))
@@ -175,6 +177,44 @@ def build(out):
     k.dns(7, "192.0.2.34", 31700, "www.example.com", "203.0.113.80")
     k.ok(7.01, "192.0.2.34", 41700, "203.0.113.80", 443, hello("www.example.com"), SHELLO)
     k.save(out / "dns_retry.pcap")
+
+    # 이름으로 찾기: erp 에 직접 일어난 일(DNS 재시도, TLS 거절)과, 같은 주소의 다른 문제(8443 무응답)
+    k = Cap(); k.noise(n=24)
+    k.dns(2, "192.0.2.10", 31800, "erp.example.com", answer=False)
+    k.dns(3, "192.0.2.10", 31800, "erp.example.com", "198.51.100.44")
+    for i in range(2):
+        tls_alert(k, 3.1 + i * 2, c="192.0.2.10", cp=53200 + i, sni="erp.example.com")
+    for i in range(3):
+        syn_timeout(k, 4 + i * .3, c="192.0.2.10", cp=53300 + i, s="198.51.100.44", sp=8443)
+    k.save(out / "name_search.pcap")
+
+    k = Cap(); k.noise(n=24)  # DNS 오류 묶기: SERVFAIL 60개, 없는 이름 3개
+    for i in range(60):
+        k.dns(1 + i * .2, f"192.0.2.{20 + i % 4}", 32000 + i, f"app{i + 1:02}.example.net", rcode=2, srv="198.51.100.53")
+    for i in range(3):
+        k.dns(2 + i, "192.0.2.25", 32100 + i, f"old{i + 1}.example.org", rcode=3)
+    k.save(out / "dns_errors.pcap")
+
+    k = Cap(); k.noise(n=24)  # 답이 오던 SNMP 가 6초부터 끊김
+    for i in range(16):
+        ask = b"\x30\x26\x02\x01\x01\x04\x06public\xa0\x19\x02\x01" + bytes([i + 1]) + b"\x02\x01\x00\x02\x01\x00\x30\x0e\x30\x0c\x06\x08\x2b\x06\x01\x02\x01\x01\x03\x00\x05\x00"
+        udp = lambda a, b, p, q, d: IP(src=a, dst=b) / UDP(sport=p, dport=q) / Raw(d)
+        k.put(1 + i, True, udp("192.0.2.50", "198.51.100.90", 45000, 161, ask))
+        if i < 5:
+            k.put(1.01 + i, False, udp("198.51.100.90", "192.0.2.50", 161, 45000, ask.replace(b"\xa0", b"\xa2", 1)))
+    k.save(out / "udp_stop.pcap")
+
+    k = Cap(); k.noise(n=30)  # 문제는 없고 한계만 있음: 53번 포트의 DNS 아닌 통신 2개
+    for i in range(2):
+        for j in range(4):
+            k.put(3 + i * 4 + j * .5, True, IP(src="192.0.2.35", dst="203.0.113.70") / UDP(sport=46000 + i, dport=53) / Raw(b"\xff\xfe" + bytes(range(60, 140))))
+            k.put(3.02 + i * 4 + j * .5, False, IP(src="203.0.113.70", dst="192.0.2.35") / UDP(sport=53, dport=46000 + i) / Raw(b"\xff\xfd" + bytes(range(90, 170))))
+    k.save(out / "limit_only.pcap")
+
+    k = Cap(); k.noise(n=30)  # 드문 접속 재시도: 한 번 답이 없었지만 곧 새로 접속해 연결됨 (참고 항목)
+    k.tcp(6, "192.0.2.34", 41800, "203.0.113.80", 80, True, "S", 1000)
+    k.ok(7, "192.0.2.34", 41801, "203.0.113.80", 80, GET, OK200)
+    k.save(out / "syn_once.pcap")
 
     k = Cap()  # 연결 도중부터, 나가는 방향만 잡힌 캡처
     for i in range(12):

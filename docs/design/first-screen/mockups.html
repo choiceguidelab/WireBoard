@@ -50,6 +50,7 @@ header nav{margin-left:auto;display:flex;gap:6px}
 .fold{border-top:1px solid var(--line);padding:2px 0}.fold summary{cursor:pointer}.fold[open]{padding-bottom:8px}
 .cutn{background:var(--warn-bg);border:1px solid var(--warn);border-radius:7px;padding:5px 11px;font-size:13px}.cutn b{color:var(--warn)}
 .bk{max-width:860px;width:100%;margin:28px auto;display:grid;gap:14px}.bk .drop{border:2px dashed var(--t3);border-radius:12px;padding:46px 20px;text-align:center;background:transparent;font-size:16px}
+.lim,.nm{font-size:12.5px;color:var(--t2)}.lim summary,.nm summary{cursor:pointer}.nm details{display:inline}.nm details[open]{display:block;max-height:88px;overflow:auto}.mx .grp td{padding:5px 14px;font-size:12.5px;font-weight:600;color:var(--t2);background:var(--surface)}.mx .grp{cursor:default}
 .itag{display:inline-block;border:1px solid var(--t3);border-radius:4px;padding:0 7px;font-size:12.5px;color:var(--t2);margin-bottom:4px}.info{color:var(--unk);background:var(--unk-bg)}
 .mx .inf td:first-child{padding:0}.mx .inf button{display:block;width:100%;text-align:left;background:none;border:0;padding:7px 14px;color:var(--t2)}
 .cap{display:block;font-size:12.5px;line-height:1.45;color:var(--t2)}
@@ -64,7 +65,7 @@ header nav{margin-left:auto;display:flex;gap:6px}
 .ev button{display:grid;grid-template-columns:62px 104px 1fr auto;gap:8px;width:100%;text-align:left;background:none;border:0;padding:6px 4px}
 .ev button:hover{background:var(--hover)}
 .ev .go{color:var(--blue);white-space:nowrap}
-.facts{display:flex;gap:8px 26px;flex-wrap:wrap;margin-top:12px;font-size:13.5px}
+.facts{display:flex;gap:8px 16px;flex-wrap:wrap;margin-top:12px;font-size:13px}
 .facts dt{color:var(--t3);font-size:12.5px}.facts dd{font-weight:600}
 ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 /* A */
@@ -98,10 +99,10 @@ ul.pl{padding-left:18px}ul.pl li{margin:2px 0}
 .tl svg,.fl svg{display:block;width:100%}
 .tl text,.fl text{font-family:var(--font);font-size:12.5px;fill:var(--t2);paint-order:stroke;stroke:var(--card);stroke-width:4px}
 .tl text.k,.fl text.k{fill:var(--t1);font-weight:600}.fl text.mm{font-family:var(--mono);font-size:12px}
-.fl{flex:1;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;min-height:250px}
+.fl{flex:1;display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:18px;min-height:216px}
 .fl.one{grid-template-columns:minmax(0,1fr)}
 .fl>div{display:flex;flex-direction:column;min-width:0}
-.fl .cv{flex:1;min-height:220px;position:relative}.fl .cv svg{position:absolute;inset:0;height:100%}
+.fl.few .cv{min-height:186px!important}.fl .cv{flex:1;min-height:220px;position:relative}.fl .cv svg{position:absolute;inset:0;height:100%}
 .fl [data-pkt]{cursor:pointer}.fl [data-pkt]:hover .hit,.fl [data-pkt]:focus .hit{fill:var(--hover)}.fl .hit{fill:transparent}
 .fl h2 small{font-weight:400;color:var(--t2);font-size:12.5px}
 .ans{display:flex;flex-direction:column}
@@ -173,14 +174,14 @@ function synF(o){return{sev:'bad',row:'접속 실패',
  next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.20',443),'FortiGate CLI'],['들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다',sniff4('192.0.2.10','198.51.100.20',443),'FortiGate CLI',CAPN],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10','198.51.100.20',443),'Linux 서버',CAPN],['PC에서 같은 접속을 다시 해 봅니다','Test-NetConnection -ComputerName 198.51.100.20 -Port 443','Windows PowerShell']],
  ask:'위 시각에 이 접속 요청이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.',
  lad:{src:'192.0.2.10',dst:'198.51.100.20:443',steps:o.lad,end:'응답 0개'},cmp:o.cmp||WEB,cmpNote:'같은 캡처의 정상 연결. 받은 패킷도 보이므로 캡처 자체는 양쪽 방향을 잡고 있습니다.'}}
-const Q1=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 연결 1건이 실패했고, 문제없는 연결은 없습니다.',aff:'실패 1건 · 문제없음 0건 · PC 1대',when:'18:00:03 ~ 18:00:18',
+const Q1=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 접속 1건이 실패했고, 문제없는 연결은 없습니다.',aff:'접속 1건 실패 · 문제없음 0건 · PC 1대',when:'18:00:03 ~ 18:00:18',
  ev:[[62,'18:00:03.004','DNS 응답: erp.example.com = 198.51.100.20'],[63,'18:00:03.010','첫 접속 요청(SYN)'],[76,'18:00:04.010','1초 뒤 다시 요청. 응답 없음'],[175,'18:00:18.010','15초 뒤 5번째 요청. 응답 없음']],
  lad:[[63,'+0초',1,'SYN','bad'],[76,'+1초',1,'SYN 다시','bad'],[113,'+3초',1,'SYN 다시','bad'],[174,'+7초',1,'SYN 다시','bad'],[175,'+15초',1,'SYN 다시','bad']]});
-const M1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 연결 6건이 실패했고, 문제없는 연결은 없습니다.',aff:'실패 6건 · 문제없음 0건 · PC 3대',when:'18:00:03 ~ 18:00:19',
+const M1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 접속 6건이 실패했고, 문제없는 연결은 없습니다.',aff:'접속 6건 실패 · 문제없음 0건 · PC 3대',when:'18:00:03 ~ 18:00:19',
  ev:[[67,'18:00:02.994','DNS 응답: erp.example.com = 198.51.100.20'],[68,'18:00:03.000','첫 접속 요청(SYN)'],[84,'18:00:04.000','1초 뒤 다시 요청. 응답 없음'],[352,'18:00:18.000','15초 뒤 5번째 요청. 응답 없음']],
  lad:[[68,'+0초',1,'SYN','bad'],[84,'+1초',1,'SYN 다시','bad'],[140,'+3초',1,'SYN 다시','bad'],[228,'+7초',1,'SYN 다시','bad'],[352,'+15초',1,'SYN 다시','bad']],
  cmp:{src:'192.0.2.36',dst:'203.0.113.80:443',steps:[[88,'+0 ms',1,'SYN','ok'],[89,'+12 ms',0,'SYN+ACK','ok'],[91,'+13 ms',1,'TLS 시작 78 B','ok'],[93,'+55 ms',0,'서버 응답 49 B','ok'],[95,'+65 ms',1,'정상 종료 (FIN)','ok']]}});
-const B1=synF({who:'PC 5대가',src:'192.0.2.10 외 4대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12','192.0.2.13','192.0.2.14'],scope:'이 목적지로 간 연결 40건이 실패했고, 문제없는 연결은 없습니다.',aff:'실패 40건 · 문제없음 0건 · PC 5대',when:'18:01:40 ~ 18:05:49',
+const B1=synF({who:'PC 5대가',src:'192.0.2.10 외 4대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12','192.0.2.13','192.0.2.14'],scope:'이 목적지로 간 접속 40건이 실패했고, 문제없는 연결은 없습니다.',aff:'접속 40건 실패 · 문제없음 0건 · PC 5대',when:'18:01:40 ~ 18:05:49',
  ev:[[19997,'18:01:40.000','첫 접속 요청(SYN)'],[20198,'18:01:41.000','1초 뒤 다시 요청. 응답 없음'],[23007,'18:01:55.000','15초 뒤 5번째 요청. 응답 없음']],
  lad:[[19997,'+0초',1,'SYN','bad'],[20198,'+1초',1,'SYN 다시','bad'],[20599,'+3초',1,'SYN 다시','bad'],[21401,'+7초',1,'SYN 다시','bad'],[23007,'+15초',1,'SYN 다시','bad']]});
 B1.stages[0]=unk();B1.title=B1.title.replace('erp.example.com(198.51.100.20:443)','198.51.100.20:443');B1.name='';
@@ -188,7 +189,7 @@ B1.cmp={...WEB,src:'192.0.2.20',dst:'203.0.113.80:443',steps:WEB.steps.map((s,i)
 const M2={sev:'slow',row:'서버 응답 느림',title:'203.0.113.90:80 서버가 첫 응답까지 3.2초 걸렸습니다',
  sub:'요청을 받았다는 확인(ACK)은 12 ms 만에 왔습니다. 네트워크 왕복은 빠르고, 응답을 만드는 데 오래 걸렸습니다.',
  src:'192.0.2.15',srcs:['192.0.2.15'],dst:'203.0.113.90',port:80,name:'api.example.com',stages:[unk(),ok('12 ms'),['skip','안 씀'],slow('3.2초'),ok()],failed:3,
- side:'서버 쪽',conf:'l',confWhy:'왕복 12 ms, 재전송 없음, 응답만 3.2초',affected:'느림 3건 · 문제없음 0건 · PC 1대',when:'18:00:02 ~ 18:00:13',
+ side:'서버 쪽',conf:'l',confWhy:'왕복 12 ms, 재전송 없음, 응답만 3.2초',affected:'연결 3건 느림 · 문제없음 0건 · PC 1대',when:'18:00:02 ~ 18:00:13',
  ev:[[40,'18:00:02.013','요청: POST /v1/orders'],[41,'18:00:02.025','서버가 요청을 받았다고 확인 (12 ms)'],[122,'18:00:05.225','첫 응답 도착 (3.2초 뒤)']],
  cannot:['서버 안에서 왜 늦었는지 (DB, 프로그램, 부하)'],
  next:[['서버 담당에게 이 시각의 POST /v1/orders 처리 기록을 요청합니다. 서버에서 응답 시각을 직접 볼 수도 있습니다',dump('192.0.2.15','203.0.113.90',80,'-ttt '),'Linux 서버',NATN]],
@@ -197,7 +198,7 @@ const M2={sev:'slow',row:'서버 응답 느림',title:'203.0.113.90:80 서버가
 const M3={sev:'bad',row:'TLS 거절',title:'pay.example.net 서버가 TLS 연결을 거절했습니다',
  sub:'TCP 연결은 됐지만 서버가 handshake_failure(40) 를 보내고 끊었습니다. TLS 버전이나 암호 방식이 서로 맞지 않을 때 자주 나옵니다.',
  src:'192.0.2.18',srcs:['192.0.2.18'],dst:'198.51.100.44',port:443,name:'pay.example.net',stages:[unk(),ok('12 ms'),bad('서버가 거절'),skip(),['skip','서버가 끊음']],failed:2,
- side:'서버 쪽이 끊음',conf:'c',confWhy:'서버 주소에서 온 alert 패킷이 있음',affected:'실패 1건 · 문제없음 0건 · PC 1대',when:'18:00:05',
+ side:'서버 쪽이 끊음',conf:'c',confWhy:'서버 주소에서 온 alert 패킷이 있음',affected:'연결 1건 실패 · 문제없음 0건 · PC 1대',when:'18:00:05',
  ev:[[117,'18:00:05.013','PC가 TLS 시작: pay.example.net'],[118,'18:00:05.026','서버가 alert: handshake_failure(40)'],[119,'18:00:05.027','서버가 연결 종료 (FIN)']],
  cannot:['서버가 거절한 정확한 이유','중간 장비가 서버 대신 보냈는지'],
  next:[['TLS 협상을 직접 해 봅니다. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙입니다','openssl s_client -connect 198.51.100.44:443 -tls1_2','Linux']],
@@ -213,12 +214,12 @@ const P1={sev:'unk',row:'판단 불가',title:'이 캡처로는 판단할 수 �
  ask:'양방향이 보이는 지점에서, 접속을 시작하기 전부터 다시 캡처해 주세요.',
  lad:{src:'192.0.2.40',dst:'203.0.113.120:443',steps:[[1,'+0 ms',1,'데이터 300 B','unk'],[2,'+50 ms',1,'데이터 300 B','unk'],[3,'+100 ms',1,'데이터 300 B','unk'],[4,'+150 ms',1,'데이터 300 B','unk']],end:'받은 패킷 0개',start:'연결 시작 부분 없음'},cmp:null,cmpNote:'비교할 정상 연결이 이 캡처에 없습니다.'};
 const H1={sev:'slow',row:'서버 응답 느림',title:'shop.example.com/api/item/6 응답에 4.2초 걸렸습니다',sub:'이 요청의 전체 시간 4.23초 중 4.2초가 서버 응답을 기다린 시간입니다. 나머지 23건은 모두 0.2초 안에 끝났습니다.',
- src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/6',stages:[unk('다시 씀'),ok('1 ms'),slow('4.2초'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'l',confWhy:'같은 서버의 다른 요청은 빠름',affected:'느림 1건 · 문제없음 22건',when:'18:00:00.720',
+ src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/6',stages:[unk('다시 씀'),ok('1 ms'),slow('4.2초'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'l',confWhy:'같은 서버의 다른 요청은 빠름',affected:'요청 1건 느림 · 문제없음 22건',when:'18:00:00.720',
  ev:[[7,'18:00:00.720','GET /api/item/6 · 기다린 시간 4,200 ms'],[6,'18:00:00.600','바로 앞 요청 /api/item/5 · 70 ms (정상)']],cannot:['서버가 늦은 이유','패킷 손실이 있었는지 (HAR에는 패킷이 없음)'],
  next:[['서버 로그에서 이 요청의 시각을 확인합니다'],['같은 상황에서 패킷 캡처(pcap)를 함께 뜹니다']],ask:'위 시각 /api/item/6 의 처리 시간을 확인해 주세요.',
  lad:{src:'브라우저',dst:'shop.example.com',steps:[[7,'+0 ms',1,'GET /api/item/6','ok'],[7,'+4203 ms',0,'200 응답','slow']],gap:[1,'4.2초 동안 응답 없음']},cmp:{src:'브라우저',dst:'shop.example.com',steps:[[6,'+0 ms',1,'GET /api/item/5','ok'],[6,'+73 ms',0,'200 응답','ok']]},cmpNote:'바로 앞 요청은 70 ms 만에 응답이 왔습니다.'};
 const H2={sev:'bad',row:'서버 오류 503',title:'shop.example.com/api/item/11 요청에 서버가 503 오류를 돌려줬습니다',sub:'응답은 88 ms 만에 왔습니다. 시간이 초과된 것은 아닙니다.',
- src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/11',stages:[unk('다시 씀'),ok('1 ms'),bad('503'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'c',confWhy:'503 응답이 기록됨',affected:'실패 1건 · 문제없음 22건',when:'18:00:01.320',
+ src:'브라우저',srcs:['브라우저'],dst:'shop.example.com',port:'',name:'/api/item/11',stages:[unk('다시 씀'),ok('1 ms'),bad('503'),ok('10 ms')],failed:2,side:'서버 쪽',conf:'c',confWhy:'503 응답이 기록됨',affected:'요청 1건 실패 · 문제없음 22건',when:'18:00:01.320',
  ev:[[12,'18:00:01.320','GET /api/item/11 · 503']],cannot:['서버와 앞단 장비(프록시) 중 누가 503을 만들었는지'],next:[['서버 로그에서 이 요청의 시각을 확인합니다'],['같은 상황에서 패킷 캡처(pcap)를 함께 뜹니다']],ask:'위 시각 503 을 만든 장비와 이유를 확인해 주세요.',
  lad:{src:'브라우저',dst:'shop.example.com',steps:[[12,'+0 ms',1,'GET /api/item/11','ok'],[12,'+91 ms',0,'503 응답','bad']]},cmp:H1.cmp,cmpNote:'정상 요청은 200 을 받았습니다.'};
 const R=(a,b)=>Array.from({length:b-a+1},(_,i)=>'192.0.2.'+(a+i));
@@ -231,10 +232,10 @@ const S={
  multi:{label:'여러 문제',file:'multi.pcap',span:'18:00:00 ~ 18:00:19 (KST)',size:'연결 59건',f:[M1,M2,M3],n:[N('PC 9대','203.0.113.80','www.example.com','24건 정상',web()),N('PC 10대','192.0.2.53:53','DNS 서버','25건 정상',[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']])]},
  big:{label:'대용량',file:'big.pcap',span:'18:00:00 ~ 18:10:00 (KST)',size:'연결 12,040건 · 패킷 120,200개',f:[B1],n:[N('PC 200대','목적지 40곳','203.0.113.80 외 39곳','12,000건 정상',[unk(),ok('12 ms'),ok(),ok('42 ms'),ok()])]},
  har:{label:'HAR',file:'slow.har',span:'18:00:00 ~ 18:00:05 (KST)',size:'요청 24건',har:1,limit:'HAR는 브라우저가 적은 기록입니다. 패킷이 없어 재전송, 연결 거부, 경로 문제는 볼 수 없습니다.',f:[H2,H1],n:[N('브라우저','shop.example.com','나머지 요청','22건 정상',[ok(),ok('1 ms'),ok('0.2초 안'),ok('10 ms')])]}};
-const K1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 연결 6건이 실패했고, 문제없는 연결은 없습니다.',aff:'실패 6건 · 문제없음 0건 · PC 3대',when:'18:00:03 ~ 18:00:07',
+const K1=synF({who:'PC 3대가',src:'192.0.2.10 외 2대',srcs:['192.0.2.10','192.0.2.11','192.0.2.12'],scope:'이 목적지로 간 접속 6건이 실패했고, 문제없는 연결은 없습니다.',aff:'접속 6건 실패 · 문제없음 0건 · PC 3대',when:'18:00:03 ~ 18:00:07',
  ev:[[67,'18:00:02.994','DNS 응답: erp.example.com = 198.51.100.20'],[68,'18:00:03.000','첫 접속 요청(SYN)'],[84,'18:00:04.000','1초 뒤 다시 요청. 응답 없음'],[140,'18:00:06.000','3초 뒤 3번째 요청. 응답 없음']],
  lad:[[68,'+0초',1,'SYN','bad'],[84,'+1초',1,'SYN 다시','bad'],[140,'+3초',1,'SYN 다시','bad']],cmp:M1.cmp});
-const K2={...M2,affected:'느림 2건 · 문제없음 0건 · PC 1대',when:'18:00:02 ~ 18:00:09'},K3={...M3};
+const K2={...M2,affected:'연결 2건 느림 · 문제없음 0건 · PC 1대',when:'18:00:02 ~ 18:00:09'},K3={...M3};
 const DN=[ok('4 ms'),['skip','UDP'],['skip','안 씀'],ok(),['skip','UDP']];
 S.cut={label:'일부만 읽음 · 문제 있음',only:1,cut:'18:00:09',file:'cut_problem.pcap',span:'18:00:00 ~ 18:00:09 (KST)',size:'읽은 연결 38건',f:[K1,K2,K3],n:[N('PC 9대','203.0.113.80','www.example.com','읽은 14건',web()),N('PC 10대','192.0.2.53:53','DNS 서버','읽은 15건',DN)]};
 S.cutnone={label:'일부만 읽음 · 못 찾음',only:1,cut:'18:00:09',file:'cut_clean.pcap',span:'18:00:00 ~ 18:00:09 (KST)',size:'읽은 연결 30건',f:[],n:[N('PC 9대','203.0.113.80','www.example.com','읽은 15건',web()),N('PC 9대','192.0.2.53:53','DNS 서버','읽은 15건',DN)]};
@@ -244,13 +245,42 @@ const dumpU=(c,d)=>mk((x,a)=>`tcpdump -c 100 -ni any host ${x} and host ${a} and
 const I1={info:1,sev:'info',row:'참고',title:'www.example.com 이름 해석이 1.0초 늦어졌습니다. DNS 서버 192.0.2.53 로 보낸 질의나 그 답이 사라져 다시 물었습니다.',
  sub:'다시 물은 질의의 답은 4 ms 만에 왔습니다. 드물게 한 번 있던 일이라 문제로 세지 않았습니다.',
  src:'192.0.2.34',srcs:['192.0.2.34'],dst:'192.0.2.53',port:53,name:'www.example.com',stages:[['info','1.0초'],['skip','UDP'],['skip','안 씀'],['skip','UDP'],['skip','UDP']],
- side:'이 캡처로는 알 수 없음',conf:'l',confWhy:'다시 물은 질의에는 바로 답이 옴',affected:'늦음 1건 · 답을 받은 조회 31건 · PC 1대',when:'18:00:06 ~ 18:00:07',
+ side:'이 캡처로는 알 수 없음',conf:'l',confWhy:'다시 물은 질의에는 바로 답이 옴',affected:'조회 1건 늦음 · 답을 받은 조회 31건 · PC 1대',when:'18:00:06 ~ 18:00:07',
  ev:[[109,'18:00:06.000','답이 없는 DNS 질의'],[123,'18:00:07.000','다시 물은 DNS 질의'],[125,'18:00:07.004','DNS 답']],
  cannot:['질의와 답 중 무엇이, 어느 구간에서 사라졌는지'],
  next:[['들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다',sniff4('192.0.2.34','192.0.2.53',53),'FortiGate CLI',CAPN],['서버에 요청이 도착하는지 봅니다',dumpU('192.0.2.34','192.0.2.53'),'Linux 서버',CAPN],['같은 DNS 서버에 직접 물어봅니다. <도메인> 자리에 확인할 이름을 넣습니다',"nslookup '<도메인>' 192.0.2.53",'Windows PowerShell']],
  ask:'같은 일이 자주 있는지 확인할 때만 쓰세요. 지금 처리할 일은 없습니다.',
  lad:{src:'192.0.2.34',dst:'192.0.2.53:53',steps:[[109,'+0초',1,'DNS 질의','unk'],[123,'+1초',1,'다시 물음','unk'],[125,'+1.004초',0,'DNS 답','unk']],gap:[1,'1초 동안 답 없음'],calm:1},cmp:{src:'192.0.2.30',dst:'192.0.2.53:53',steps:[[1,'+0 ms',1,'DNS 질의','ok'],[2,'+4 ms',0,'DNS 답','ok']]}};
 S.info={label:'문제 없음 · 참고 있음',only:1,file:'dns_retry.pcap',span:'18:00:00 ~ 18:00:20 (KST)',size:'연결 62건',f:[],i:[I1],checked:['DNS 31건 모두 응답 (1건은 다시 물은 뒤)','TCP 연결 31건 모두 성공, 재전송 0건','TLS 16건 모두 성공','첫 응답이 가장 늦은 것 42 ms','중간에 끊긴 연결 0건'],n:[N('PC 9대','203.0.113.80','www.example.com','31건 정상',web()),N('PC 9대','192.0.2.53:53','DNS 서버','31건 정상',DN)]};
+/* 이름으로 찾기: 이름에 직접 일어난 일과, 주소만 같은 다른 문제(search.by_address)를 나눈다 */
+const NB=synF({who:'192.0.2.10이',src:'192.0.2.10',srcs:['192.0.2.10'],scope:'이 목적지로 간 접속 3건이 실패했고, 문제없는 연결은 없습니다.',aff:'접속 3건 실패 · 문제없음 0건 · PC 1대',when:'18:00:04 ~ 18:00:19',
+ ev:[[83,'18:00:04.000','첫 접속 요청(SYN)'],[110,'18:00:05.000','1초 뒤 다시 요청. 응답 없음'],[318,'18:00:19.000','15초 뒤 5번째 요청. 응답 없음']],
+ lad:[[83,'+0초',1,'SYN','bad'],[110,'+1초',1,'SYN 다시','bad'],[145,'+3초',1,'SYN 다시','bad'],[219,'+7초',1,'SYN 다시','bad'],[318,'+15초',1,'SYN 다시','bad']]});
+Object.assign(NB,{title:'192.0.2.10이 198.51.100.44:8443에 접속하지 못했습니다',dst:'198.51.100.44',port:8443,name:'',alias:['erp.example.com'],lad:{...NB.lad,dst:'198.51.100.44:8443'},
+ next:[['방화벽을 지나는지, 막혔다면 이유가 무엇인지 봅니다',pol('198.51.100.44',8443),'FortiGate CLI'],['들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다',sniff4('192.0.2.10','198.51.100.44',8443),'FortiGate CLI',CAPN],['서버에 요청이 도착하는지 봅니다',dump('192.0.2.10','198.51.100.44',8443),'Linux 서버',CAPN],['PC에서 같은 접속을 다시 해 봅니다','Test-NetConnection -ComputerName 198.51.100.44 -Port 8443','Windows PowerShell']]});
+const WE={...WEB,src:'192.0.2.30',steps:WEB.steps.map((x,i)=>[[3,4,6,8,10][i],...x.slice(1)])};NB.cmp=WE;
+const NT={...M3,cmp:WE,title:'erp.example.com 서버가 TLS 연결을 거절했습니다',src:'192.0.2.10',srcs:['192.0.2.10'],name:'erp.example.com',stages:[ok('4 ms'),...M3.stages.slice(1)],affected:'연결 2건 실패 · 문제없음 0건 · PC 1대',when:'18:00:03 ~ 18:00:05',
+ ev:[[67,'18:00:03.113','PC가 TLS 시작: erp.example.com'],[68,'18:00:03.126','서버가 alert: handshake_failure(40)'],[69,'18:00:03.127','서버가 연결 종료 (FIN)']],
+ lad:{src:'192.0.2.10',dst:'198.51.100.44:443',steps:[[64,'+0 ms',1,'SYN','ok'],[65,'+12 ms',0,'SYN+ACK','ok'],[67,'+13 ms',1,'TLS 시작','ok'],[68,'+26 ms',0,'거절: handshake_failure','bad'],[69,'+27 ms',0,'서버가 종료 (FIN)','bad']]}};
+const NI={...I1,title:I1.title.replace('www.','erp.'),src:'192.0.2.10',srcs:['192.0.2.10'],name:'erp.example.com',affected:'조회 1건 늦음 · 답을 받은 조회 25건 · PC 1대',when:'18:00:02 ~ 18:00:03',
+ ev:[[37,'18:00:02.000','답이 없는 DNS 질의'],[62,'18:00:03.000','다시 물은 DNS 질의'],[63,'18:00:03.004','DNS 답']],
+ next:[['들어온 쪽과 나간 쪽 인터페이스에 모두 보이는지 봅니다',sniff4('192.0.2.10','192.0.2.53',53),'FortiGate CLI',CAPN],['서버에 요청이 도착하는지 봅니다',dumpU('192.0.2.10','192.0.2.53'),'Linux 서버',CAPN],I1.next[2]],
+ lad:{...I1.lad,src:'192.0.2.10',steps:[[37,'+0초',1,'DNS 질의','unk'],[62,'+1초',1,'다시 물음','unk'],[63,'+1.004초',0,'DNS 답','unk']]}};
+S.name={web:WE,label:'이름으로 찾기',only:1,ask:'erp.example.com',file:'name_search.pcap',span:'18:00:00 ~ 18:00:19 (KST)',size:'연결 54건',f:[NB,NT],i:[NI],n:[N('PC 9대','203.0.113.80','www.example.com','24건 정상',web()),N('PC 9대','192.0.2.53:53','DNS 서버','24건 정상',DN)]};
+/* DNS 오류 묶음: 이름은 처음 5개까지, 나머지는 접는다 */
+const DS=n=>[bad(n),['skip','UDP'],['skip','안 씀'],['skip','UDP'],['skip','UDP']],LKP=(a,n,t,c)=>({src:a,dst:c,steps:[[n,'+0 ms',1,'DNS 질의','ok'],[n+(n==25?1:2),'+4 ms',0,t,'bad']]});
+const DE={sev:'bad',row:'DNS 서버 오류',title:'app01.example.net 외 59개 이름 해석 실패. DNS 서버 198.51.100.53 이(가) SERVFAIL 로 답했습니다',sub:'DNS 서버가 app01.example.net (A) 조회에 SERVFAIL 로 답했습니다. 같은 모양이 60번 보입니다.',
+ src:'192.0.2.20 외 3대',srcs:['192.0.2.20','192.0.2.21','192.0.2.22','192.0.2.23'],dst:'198.51.100.53',port:53,name:'app01.example.net 외 59개',names:Array.from({length:60},(_,i)=>`app${String(i+1).padStart(2,'0')}.example.net`),stages:DS('DNS 서버 오류'),
+ side:'서버 쪽',conf:'c',confWhy:'오류 답이 캡처에 있음',affected:'조회 60건 실패 · PC 4대',when:'18:00:01 ~ 18:00:12',ev:[[25,'18:00:01.000','DNS 질의'],[26,'18:00:01.004','DNS 답: SERVFAIL']],cannot:['DNS 서버 안에서 난 오류인지, 상위 DNS에서 난 오류인지'],
+ next:[['같은 DNS 서버에 직접 물어봅니다. <도메인> 자리에 확인할 이름을 넣습니다',"nslookup '<도메인>' 198.51.100.53",'Windows PowerShell']],ask:'위 시각 이 DNS 서버의 로그와 상위 DNS 상태를 확인해 주세요.',lad:LKP('192.0.2.20',25,'SERVFAIL','198.51.100.53:53'),cmp:I1.cmp};
+const DX=[[1,48,2],[2,84,3],[3,108,4]].map(([i,n,t])=>({sev:'bad',row:'없는 이름',title:`old${i}.example.org 이름 해석 실패. DNS 서버 192.0.2.53 이(가) 없는 이름이라고 답했습니다`,sub:`DNS 서버가 old${i}.example.org 은 없는 이름이라고 답했습니다(NXDOMAIN).`,
+ src:'192.0.2.25',srcs:['192.0.2.25'],dst:'192.0.2.53',port:53,name:`old${i}.example.org`,stages:DS('없는 이름'),side:'이 캡처로는 알 수 없음',conf:'c',confWhy:'오류 답이 캡처에 있음',affected:'조회 1건 실패 · PC 1대',when:`18:00:0${t}`,ev:[[n,`18:00:0${t}.000`,'DNS 질의'],[n+2,`18:00:0${t}.004`,'DNS 답: NXDOMAIN']],cannot:['이름을 잘못 적은 것인지, DNS에 등록이 빠진 것인지'],
+ next:[['같은 DNS 서버에 직접 물어봅니다. <도메인> 자리에 확인할 이름을 넣습니다',"nslookup '<도메인>' 192.0.2.53",'Windows PowerShell']],ask:'이 이름이 맞는지, DNS에 등록되어 있는지 확인해 주세요.',lad:LKP('192.0.2.25',n,'NXDOMAIN','192.0.2.53:53'),cmp:I1.cmp}));
+S.dnserr={web:WE,label:'DNS 오류 묶음',only:1,file:'dns_errors.pcap',span:'18:00:00 ~ 18:00:16 (KST)',size:'연결 111건',f:[DE,...DX],n:[N('PC 9대','203.0.113.80','www.example.com','24건 정상',web()),N('PC 9대','192.0.2.53:53','DNS 서버','24건 정상',DN)]};
+/* 문제는 없고 상태를 바꾸지 않는 한계만 있음 (limits[].partial 이 모두 false) */
+S.limit={label:'문제 없음 · 한계 있음',only:1,file:'limit_only.pcap',span:'18:00:00 ~ 18:00:20 (KST)',size:'연결 62건',f:[],lim:['53번 포트를 쓰지만 DNS 가 아닌 통신이 2개 있습니다. 내용은 읽지 못했습니다.'],n:S.none.n};
+const limLine=d=>d.lim?`<details class="lim"><summary>이 캡처의 한계 ${d.lim.length}가지</summary>${d.lim.map(e).join('<br>')}</details>`:'';
+const nameLine=f=>f.names?`<div class="t2 nm"><b style="color:var(--t1)">이름 ${f.names.length}개:</b> ${f.names.slice(0,5).map(e).join(', ')} <details><summary>나머지 ${f.names.length-5}개</summary>${f.names.slice(5).map(e).join(', ')}</details></div>`:'';
 /* 할 일을 처음부터 펼치는 개수. 소유자 확인 대기: 1(확정안) 또는 전부(?steps=all) */
 const OPEN_STEPS=location.search.includes('steps=all')?Infinity:1;
 const CUTNEXT=[['캡처를 다시 저장하거나 원본 파일을 다시 받아 엽니다'],['파일을 다시 구할 수 없다면 <PC IP>를 채워 증상이 있을 때 다시 캡처합니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]];
@@ -265,7 +295,7 @@ HO.set(Q1,{t:'192.0.2.10이 198.51.100.20:443에 접속하지 못했습니다',c
 HO.set(M1,{t:'PC 3대가 198.51.100.20:443에 접속하지 못했습니다',cap:[[NM,'erp.example.com']],ev:{0:'DNS 응답 = 198.51.100.20'}});
 HO.set(M2,{cap:[[NM,'api.example.com'],[RQ,'POST /v1/orders']],ev:{0:'요청 보냄'},ask:'위 시각 이 요청의 처리 시간과 DB 대기 시간을 확인해 주세요.'});
 HO.set(M3,{t:'198.51.100.44:443 서버가 TLS 연결을 거절했습니다',cap:[[NM,'pay.example.net']],ev:{0:'PC가 TLS 시작'}});
-HO.set(I1,{t:'DNS 서버 192.0.2.53의 답이 1.0초 늦었습니다',cap:[[NM,'www.example.com']]});HO.set(K1,HO.get(M1));HO.set(K2,HO.get(M2));HO.set(K3,HO.get(M3));
+HO.set(NB,{});HO.set(NT,{t:'198.51.100.44:443 서버가 TLS 연결을 거절했습니다',cap:[[NM,'erp.example.com']],ev:{0:'PC가 TLS 시작'}});HO.set(NI,{t:'DNS 서버 192.0.2.53의 답이 1.0초 늦었습니다',cap:[[NM,'erp.example.com']]});HO.set(DE,{t:'DNS 서버 198.51.100.53이 이름 60개에 SERVFAIL로 답했습니다',sub:'같은 모양이 60번 보입니다.',cap:[...DE.names.slice(0,5).map(x=>[NM,x])],more:'[이름] 처음 5개만 적음. 모두 60개\n'});DX.forEach(x=>HO.set(x,{t:'DNS 서버 192.0.2.53이 없는 이름이라고 답했습니다',sub:'답의 코드가 NXDOMAIN입니다.',cap:[[NM,x.name]]}));HO.set(I1,{t:'DNS 서버 192.0.2.53의 답이 1.0초 늦었습니다',cap:[[NM,'www.example.com']]});HO.set(K1,HO.get(M1));HO.set(K2,HO.get(M2));HO.set(K3,HO.get(M3));
 HO.set(H1,{t:'요청 1건의 응답에 4.2초 걸렸습니다',cap:[[RQ,'GET https://shop.example.com/api/item/6']],ev:{0:'기다린 시간 4,200 ms',1:'바로 앞 요청 70 ms (정상)'},ask:'위 시각 이 요청의 처리 시간을 확인해 주세요.'});
 HO.set(H2,{t:'요청 1건에 서버가 503 오류를 돌려줬습니다',cap:[[RQ,'GET https://shop.example.com/api/item/11']],ev:{0:'503 응답'}});
 const V={A:'진단서',B:'패킷 그림 비교',C:'신고 대조표'};
@@ -288,7 +318,10 @@ const rest=a=>a.map(x=>x[1]===undefined?`<div class="fold">${e(x[0])}</div>`:`<d
 const vis=x=>{let o='';for(const c of String(x)){const n=c.codePointAt(0);o+=n<32||(n>=127&&n<160)||(n>=0x200b&&n<=0x200f)||(n>=0x2028&&n<=0x202e)||(n>=0x2060&&n<=0x206f)||n==0xfeff?'\\u'+n.toString(16).padStart(4,'0'):c}const a=[...o];return a.length>120?a.slice(0,120).join('')+'…(잘림)':o};
 const vis_=vis;
 const defang=x=>vis(String(x).replace(/[?#].*$/,'').replace(/\/\/[^/@]*@/,'//')).replace(/\.(?=[a-z])/gi,'[.]');
-const hand=f=>{const h=HO.get(f)||{},d=S[s],C=h.cap||[];return `${f.info?'[참고] 문제로 세지 않음. ':'[결론] '}${h.t||f.title}\n[근거] ${f.sub}\n[대상] ${f.srcs.join(', ')} → ${d.har?'서버 (HAR에 적힌 주소)':f.dst+':'+f.port}\n${C.map(([k,x])=>`[${k}] "${defang(x)}"\n`).join('')}[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] 파일 "${vis(d.file)}"\n${f.ev.map((x,i)=>`  #${x[0]} ${x[1]} ${(h.ev||{})[i]||x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n${d.limit||d.cut?`[한계] ${d.limit||'일부만 읽음. '+cutLine(d)}\n`:''}[요청] ${h.ask||f.ask}`};
+/* 표의 작은 글씨: PC 수는 왼쪽에 있으니 빼고, 영어는 단위도 뺀다 */
+const short=t=>{t=t.replace(/ · PC \d+대$/,'');return en?t.replace(/(?:접속|연결|조회|요청) ([\d,]+)건 (실패|느림|늦음)/,(m,n,k)=>n+' '+{실패:'failed',느림:'slow',늦음:'delayed'}[k]).replace(/답을 받은 (?:조회|요청) (\d+)건/,'$1 answered'):t};
+const byAddr=r=>!!r.alias&&!ip4(q)&&r.alias.some(x=>x.includes(q))&&!(r.name||'').includes(q);
+const hand=f=>{const h=HO.get(f)||{},d=S[s],C=h.cap||[];return `${f.info?'[참고] 문제로 세지 않음. ':'[결론] '}${h.t||f.title}\n[근거] ${h.sub||f.sub}\n[대상] ${f.srcs.join(', ')} → ${d.har?'서버 (HAR에 적힌 주소)':f.dst+':'+f.port}\n${C.map(([k,x])=>`[${k}] "${defang(x)}"\n`).join('')}${h.more||''}${q&&byAddr(f)?'[찾은 방법] 이름이 아니라 같은 주소로 찾음\n':''}[시각] 2026-12-01 ${f.when} KST(UTC+9)\n[확실한 정도] ${CONF[f.conf]} (${f.confWhy})\n[어느 쪽] ${f.side}\n[증거] 파일 "${vis(d.file)}"\n${f.ev.map((x,i)=>`  #${x[0]} ${x[1]} ${(h.ev||{})[i]||x[2]}`).join('\n')}\n[이 캡처로 알 수 없는 것] ${f.cannot.join(' / ')}\n${d.limit||d.cut?`[한계] ${d.limit||'일부만 읽음. '+cutLine(d)}\n`:''}[요청] ${h.ask||f.ask}`};
 
 function head(){const d=S[s];if(d.err)return `<header><b>WireBoard</b><span class="m">${d.file}</span><nav><button class="b" data-lang>${en?'한국어':'English'}</button></nav></header>`;return `<header><b>WireBoard</b><span class="m">${d.file}</span><span class="meta">${d.size} · ${d.span}</span><nav><button class="b">전체 ${d.har?'요청':'패킷'}</button><button class="b">통계와 도구</button><button class="b">내보내기</button><button class="b">새 파일</button>${v=='C'?`<button class="b" data-lang>${en?'한국어':'English'}</button>`:''}</nav></header>${d.limit?`<div class="limit">${d.limit}</div>`:''}`}
 const names=()=>S[s].har?HS:ST;
@@ -327,12 +360,12 @@ function B(){const d=S[s],f=d.f[sel];
 const DNSL={src:'192.0.2.30',dst:'192.0.2.53:53',steps:[[1,'+0 ms',1,'DNS 질의 www.example.com','ok'],[2,'+4 ms',0,'DNS 응답 203.0.113.80','ok']]};
 const IDEAL={src:'PC',dst:'서버',eg:1,steps:[['','',1,'SYN','ok'],['','',0,'SYN+ACK','ok'],['','',1,'데이터','ok'],['','',0,'응답 데이터','ok']]};
 const span=(n,a,b,l)=>Array.from({length:n},(_,i)=>[a+i*b,l]);
-const TL={problem:{dur:18,p:[[[3.01,15]]],ok:span(14,0,.7,.09)},none:{dur:20.4,p:[],ok:span(30,0,.7,.09)},info:{dur:20.4,p:[],i:[[[6,1.004]]],ok:span(30,0,.7,.09)},inconclusive:{dur:5.9,p:[span(12,0,.5,.35)],ok:[]},
+const TL={problem:{dur:18,p:[[[3.01,15]]],ok:span(14,0,.7,.09)},none:{dur:20.4,p:[],ok:span(30,0,.7,.09)},limit:{dur:20.4,p:[],ok:span(30,0,.7,.09)},name:{dur:19.6,p:[[[4,15.6]],[[3.1,.03],[5.1,.03]]],i:[[[2,1.004]]],ok:span(24,0,.7,.09)},dnserr:{dur:16.2,p:[span(60,1,.2,.004),[[2,.004]],[[3,.004]],[[4,.004]]],ok:span(24,0,.7,.09)},info:{dur:20.4,p:[],i:[[[6,1.004]]],ok:span(30,0,.7,.09)},inconclusive:{dur:5.9,p:[span(12,0,.5,.35)],ok:[]},
  multi:{dur:19.5,p:[span(6,3,.3,15),span(3,2,4,3.2),[[5,.03]]],ok:span(24,0,.7,.09)},big:{dur:600,p:[span(40,100,6,15)],ok:[[0,600]]},
  cut:{dur:9.25,cut:1,p:[span(6,3,.3,15),span(2,2,4,3.2),[[5,.03]]],ok:span(14,0,.7,.09)},cutnone:{dur:9.9,cut:1,p:[],ok:span(15,0,.7,.09)}};
 const CO={ok:'var(--ok)',bad:'var(--bad)',slow:'var(--warn)',unk:'var(--unk)'};
 const clock=t=>{t=Math.floor(t);return '18:'+String(Math.floor(t/60)).padStart(2,'0')+':'+String(t%60).padStart(2,'0')};
-function timeline(W,f){const d=S[s],T=TL[s],x0=128,xe=W-14,x1=T.cut?xe-150:xe,X=t=>x0+(x1-x0)*Math.min(1,t/T.dur),L=[...d.f.map((g,i)=>[g.row,T.p[i],g.sev,i]),...(f&&f.info?[['참고',T.i[0],'unk',-2]]:[]),...(T.ok.length?[[T.cut?'읽은 통신':'정상',T.ok,T.cut?'unk':'ok',-1]]:[])],h=20;let o='';
+function timeline(W,f){const d=S[s],T=TL[s],x0=128,xe=W-14,x1=T.cut?xe-150:xe,X=t=>x0+(x1-x0)*Math.min(1,t/T.dur),L=[...d.f.reduce((a,g,i)=>{const x=a.find(y=>y[0]==g.row&&g.row=='없는 이름');if(x){x[1]=[...x[1],...T.p[i]];if(d.f[i]==f)x[3]=i}else a.push([g.row,T.p[i],g.sev,i]);return a},[]),...(f&&f.info?[['참고',T.i[0],'unk',-2]]:[]),...(T.ok.length?[[T.cut?'읽은 통신':'정상',T.ok,T.cut?'unk':'ok',-1]]:[])],h=20;let o='';
  L.forEach(([n,a,k,i],j)=>{const y=j*h+4;if(f&&d.f[i]==f&&d.f.length>1)o+=`<rect x="0" y="${y-2}" width="${W}" height="${h-1}" rx="4" fill="var(--hover)"/>`;
   o+=`<text class="${f&&d.f[i]==f?'k':''}" x="6" y="${y+12}">${n}</text><line x1="${x0}" x2="${x1}" y1="${y+8}" y2="${y+8}" stroke="var(--line)"/>`;
   a.forEach(([t,l],q)=>{const m=a.length>1&&l>1&&k=='bad'?(q%3)*4:3;const hh=a.length>1&&l>1&&k=='bad'?3:9;o+=`<rect x="${X(t)}" y="${y+m}" width="${Math.max(3,X(t+l)-X(t))}" height="${hh}" rx="1.5" fill="${CO[k]}"/>`})});
@@ -359,39 +392,48 @@ function paint(){const q=x=>document.querySelector(x),d=S[s],f=curF;const h=q('h
  const t=q('#tl');if(t)t.innerHTML=tr(timeline(t.clientWidth,f));
  const put=(id,fn)=>{const x=q(id);if(x){x.innerHTML='';const w=x.clientWidth,H=x.clientHeight;x.innerHTML=tr(fn(w,H))}};
  if(d.har)return put('#f1',fall);
- let main=!f?null:f.normal?(f.dst.endsWith(':53')?DNSL:d.f[0]&&d.f[0].cmp||WEB):{...f.lad,pre:sel==0?PRE[s]:null};
+ let main=!f?null:f.normal?(f.dst.endsWith(':53')?DNSL:d.web||d.f[0]&&d.f[0].cmp||WEB):{...f.lad,pre:sel==0?PRE[s]:null};
  if(main&&d.cut&&f.normal)main={...main,steps:main.steps.map(x=>[...x.slice(0,4),'unk'])};
  if(main)put('#f1',(w,H)=>flow(main,w,H));
  if(f&&!f.normal)put('#f2',(w,H)=>flow(f.cmp||IDEAL,w,H))}
 const noteBox=t=>`<div class="note q" data-m="전달"><div class="top"><h2>넘겨줄 내용</h2><button class="b p" data-copy="${e(t)}">복사</button></div><pre tabindex="0">${e(t)}</pre></div>`;
-const okNote=(t,basis)=>`[결론] ${vis(t)}\n[근거] ${basis}\n[시각] 2026-12-01 ${S[s].span}\n[증거] 파일 "${vis(S[s].file)}"\n[이 캡처로 알 수 없는 것] ${(S[s].cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join(' / ')}\n${S[s].cut?`[한계] 일부만 읽음. ${cutLine(S[s])}\n`:''}[요청] 증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.`;
+const okNote=(t,basis)=>`[결론] ${vis(t)}\n[근거] ${basis}\n[시각] 2026-12-01 ${S[s].span}\n[증거] 파일 "${vis(S[s].file)}"\n[이 캡처로 알 수 없는 것] ${(S[s].cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join(' / ')}\n${S[s].cut?`[한계] 일부만 읽음. ${cutLine(S[s])}\n`:''}${(S[s].lim||[]).map(x=>`[한계] ${x}\n`).join('')}[요청] 증상이 있었던 정확한 시각과 PC 주소를 알려 주세요.`;
 function broken(){curF=null;return `<main class="bk"><section class="card" data-m="결론"><h1>파일을 읽지 못했습니다</h1><p style="margin-top:4px">문제가 없다는 뜻이 아닙니다. 통신을 하나도 보지 못했습니다.</p><p class="t2" style="margin-top:4px">이유: 파일이 깨졌거나 지원하지 않는 형식입니다.</p></section><button class="drop">다른 파일을 끌어다 놓거나 눌러서 고르기</button><section class="card" data-m="다음"><h2>다음에 할 일</h2>${nx([['캡처를 다시 저장하거나 원본 파일을 다시 받아 엽니다'],['Wireshark에서 열리는지 봅니다. 열리면 pcapng로 다시 저장해 올립니다'],['FortiGate 로그라면 16진수가 나오게 다시 캡처합니다. <PC IP>를 채웁니다',"diagnose sniffer packet any 'host <PC IP>' 6 1000 a",'FortiGate CLI',CAPN]])}</section></main>`}
-function C(){if(S[s].err)return broken();const d=S[s],rows=[...d.f,...d.n,...(d.i||[])],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
- const all=rows.map((r,i)=>[r,i]),found=all.filter(([r])=>hit(r)),notes=found.filter(([r])=>r.info),io=infoOpen||q&&notes.length,vis=found.filter(([r])=>!r.info||io),miss=q&&!vis.length;
- const cur=vis.find(([r,i])=>i==sel)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];curF=f;
- const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:r.affected}</small></button></td>${r.stages.map(x=>`<td>${d.cut&&r.normal&&x[0]=='ok'?tag(x).replace('tag ok','tag skip'):cell(x)}</td>`).join('')}</tr>`;
+function C(){if(S[s].err)return broken();const d=S[s],rows=[...d.f,...d.n,...(d.i||[])],hit=r=>!q||[r.src,...(r.srcs||[]),...(r.dsts||[]),r.dst,r.name,(r.dst||'')+':'+r.port,...(r.alias||[]),...(r.names||[])].some(x=>x&&(/^\d+(\.\d+){3}$/.test(q)?String(x).split(':')[0]==q:String(x).toLowerCase().includes(q)));
+ const all=rows.map((r,i)=>[r,i]),found=all.filter(([r])=>hit(r)),notes=found.filter(([r])=>r.info),io=infoOpen||q&&notes.length,B=q?found.filter(([r])=>byAddr(r)):[],A=B.length?[...found.filter(([r])=>!byAddr(r)&&!r.info&&!r.normal),...notes]:[],vis=B.length?[...A,...B,...found.filter(([r])=>r.normal)]:found.filter(([r])=>!r.info||io),miss=q&&!vis.length;
+ const cur=vis.find(([r,i])=>i==sel)||vis.find(([r])=>!r.info)||vis[0];const f=cur&&cur[0];if(cur)sel=cur[1];curF=f;
+ const row=([r,i])=>`<tr data-sel="${i}" aria-selected="${!!cur&&i==cur[1]}"><td><button class="who"><span class="m">${r.src} → ${r.dst}${r.port?':'+r.port:''}</span><small>${r.name?e(r.name)+' · ':''}${r.normal?r.n:short(r.affected)}</small></button></td>${r.stages.map(x=>`<td>${d.cut&&r.normal&&x[0]=='ok'?tag(x).replace('tag ok','tag skip'):cell(x)}</td>`).join('')}</tr>`;
  let ans;
  const odd=q&&!ip4(raw)&&!/^[\w-]+(\.[\w-]+)*(:\d+)?(\/.*)?$/.test(raw)&&!/^[\da-f:]+$/i.test(raw)||/^[\d.]+$/.test(raw)&&!ip4(raw);
  if(!f&&odd)ans=`<div data-m="결론"><h1>“${e(vis_(raw))}” 는 찾을 수 있는 모양이 아닙니다. IP 주소, 대역(198.51.100.0/24), 이름, URL 가운데 하나를 넣어 주세요</h1></div>`;
  else if(!f)ans=`<div data-m="결론"><h1>“${e(raw)}” ${d.cut?'를 찾지 못했지만 캡처를 다 읽지 못해 없다고 할 수 없습니다':'는 이 캡처에 없습니다'}</h1>${d.cut?'':`<p class="t2" style="margin-top:4px">신고받은 통신이 이 지점을 지나지 않았거나, 캡처 시간(${d.span}) 밖입니다. 다른 결과를 이 신고의 원인으로 보지 마세요.</p>`}</div>${cutBox(d)}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx([['증상이 있을 때 이 주소만 골라 다시 캡처합니다',sniff1(raw),'FortiGate CLI',CAPN]])}</div>${noteBox(okNote(`“${defang(raw)}” ${d.cut?'를 찾지 못했지만 캡처를 다 읽지 못해 없다고 할 수 없습니다':'는 이 캡처에 없습니다'}`,'이 지점을 지난 통신에서 이 주소를 찾지 못했습니다.'))}`;
  else if(f.normal){const none=!d.f.length&&!q,t=d.cut?(none?'이 캡처로는 판단할 수 없습니다':q?`“${e(raw)}” 의 통신에서 문제를 찾지 못했지만, 다 읽지 못해 문제가 없다고 할 수 없습니다`:'이 통신은 읽은 부분만으로 판단할 수 없습니다'):none?NONE.title:'이 통신에서는 문제를 찾지 못했습니다',sub=d.cut?`읽은 부분에서는 문제가 보이지 않습니다. 그래도 문제가 없다고 할 수 없습니다.`:none?NONE.sub:`${f.src} → ${f.dst} ${f.name} · ${f.n}. 이 주소가 신고받은 것이라면, 증상이 있던 시각이 캡처 시간(${d.span})에 들어 있는지 확인하세요.`;
-  ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div>${cutBox(d)}<div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${(d.cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join('. ')}</div>${q&&notes.length?`<div class="q" data-m="참고"><h2>참고 <small class="t2" style="font-weight:400">문제로 세지 않음</small></h2>${notes.map(([r,i])=>`<div>${e(r.title)} <button class="b" data-sel="${i}">자세히</button></div>`).join('')}</div>`:''}${none&&!d.cut?`<div class="q"><h2>확인한 것</h2>${list(d.checked||NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(d.cut?CUTNEXT:NONE.next)}</div>${noteBox(okNote(t,d.cut?'읽은 부분에서는 문제가 보이지 않습니다.':none?(d.checked||NONE.checked).join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
- else ans=`<div data-m="결론">${f.info?'<span class="itag">참고 · 문제로 세지 않음</span>':''}<h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p></div>${cutBox(d)}${facts(f,1)}
+  ans=`<div data-m="결론"><h1>${t}</h1><p class="t2" style="margin-top:4px">${e(sub)}</p></div>${cutBox(d)}<div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${(d.cut?['읽지 못한 뒷부분',...NONE.cannot]:NONE.cannot).join('. ')}</div>${limLine(d)}${q&&notes.length?`<div class="q" data-m="참고"><h2>참고 <small class="t2" style="font-weight:400">문제로 세지 않음</small></h2>${notes.map(([r,i])=>`<div>${e(r.title)} <button class="b" data-sel="${i}">자세히</button></div>`).join('')}</div>`:''}${none&&!d.cut?`<div class="q"><h2>확인한 것</h2>${list(d.checked||NONE.checked)}</div>`:''}<div class="q" data-m="다음"><h2>다음에 할 일</h2>${nx(d.cut?CUTNEXT:NONE.next)}</div>${noteBox(okNote(t,d.cut?'읽은 부분에서는 문제가 보이지 않습니다.':none?(d.checked||NONE.checked).join(' / '):`${f.src} → ${d.har?'서버':f.dst} · ${f.n}`))}`}
+ else ans=`<div data-m="결론">${f.info?'<span class="itag">참고 · 문제로 세지 않음</span>':q&&byAddr(f)?`<span class="itag">같은 주소의 다른 문제 · “${e(raw)}” 이름은 보이지 않음</span>`:q&&f.names&&!ip4(q)&&f.names[0]!=q&&f.names.some(x=>x.includes(q))?`<span class="itag">“${e(raw)}” 도 이 묶음에 들어 있습니다</span>`:''}<h1>${e(f.title)}</h1><p class="t2" style="margin-top:4px">${e(f.sub)}</p></div>${cutBox(d)}${facts(f,1)}${nameLine(f)}
  <div class="t2" data-m="모르는것"><b style="color:var(--t1)">이 캡처로 알 수 없는 것:</b> ${f.cannot.map(e).join('. ')}</div>
  <div class="q" data-m="다음"><h2>${f.info?'자주 되풀이될 때 할 일':'다음에 할 일'}</h2>${f.info?rest(f.next):nx(f.next,OPEN_STEPS)}</div>${!f.info&&f.next[OPEN_STEPS]?`<div class="more">${rest(f.next.slice(OPEN_STEPS))}</div>`:''}${noteBox(hand(f))}`;
  const cnt=d.f.filter(x=>x.sev!='unk').length,ips=[...new Set(rows.flatMap(r=>r.srcs||[]))];
  const pic=miss?`<section class="card" style="flex:1"><h2>이 캡처에 있는 PC 주소 ${ips.length}개</h2><div class="chips">${ips.slice(0,40).map(x=>`<button class="b m" data-ask="${x}">${x}</button>`).join('')}</div></section>`
   :d.har?`<section class="card fl one" data-m="증거"><div><h2>요청 24건의 전체 시간 <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
   :f.normal?`<section class="card fl one" data-m="증거"><div><h2>${d.cut?'읽은 연결 하나의 흐름':'정상 연결의 흐름'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div></section>`
-  :`<section class="card fl" data-m="증거"><div><h2>${f.info?'다시 물은 흐름':f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.info?'정상 조회와 비교':f.cmp?'정상 연결과 비교':'제대로 됐다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
- return `<main class="C"><div class="ask"><label for="ask">${d.har?'신고받은 이름이나 주소(URL)':'신고받은 주소나 이름'}</label><input id="ask" value="${e(raw)}" placeholder="${d.har?'예: shop.example.com 또는 /api/item/6':'예: 192.0.2.10 또는 erp.example.com'}"><span class="t2">${q?(miss?'맞는 통신 없음':`${vis.filter(([r])=>!r.info).length}줄이 맞습니다`):(d.cut?(cnt?`읽은 부분에서 문제 ${cnt}건을 찾았습니다`:'일부만 읽어 판단할 수 없습니다'):d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
- <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${(miss?all:vis).filter(([r])=>!r.info).map(row).join('')}${(d.i||[]).length&&(!q||miss||notes.length)?`<tr class="inf"><td colspan="6"><button data-info aria-expanded="${!!io}">${io?'▾':'▸'} 참고 ${d.i.length}건 · 이미 해결되어 문제로 세지 않음</button></td></tr>`:''}${io?(miss?[]:notes).map(row).join(''):''}</tbody></table></section>
+  :`<section class="card fl${f.lad.steps.length<4&&!f.info?' few':''}" data-m="증거"><div><h2>${f.info?'다시 물은 흐름':f.sev=='unk'?'잡힌 패킷':'어디서 멈췄나'} <small>누르면 그 위치가 열립니다</small></h2><div class="cv" id="f1"></div></div><div><h2>${f.info?'정상 조회와 비교':f.cmp?'정상 연결과 비교':'제대로 됐다면 (예시)'}</h2><div class="cv" id="f2"></div></div></section>`;
+ return `<main class="C"><div class="ask"><label for="ask">${d.har?'신고받은 이름이나 주소(URL)':'신고받은 주소나 이름'}</label><input id="ask" value="${e(raw)}" placeholder="${d.har?'예: shop.example.com 또는 /api/item/6':'예: 192.0.2.10 또는 erp.example.com'}"><span class="t2">${q?(miss?'맞는 통신 없음':B.length?`이 이름의 문제 ${A.filter(([r])=>!r.info).length}건 · 같은 주소의 다른 문제 ${B.length}건`:`${vis.filter(([r])=>!r.info).length}줄이 맞습니다`):(d.cut?(cnt?`읽은 부분에서 문제 ${cnt}건을 찾았습니다`:'일부만 읽어 판단할 수 없습니다'):d.f.length&&d.f[0].sev=='unk'?'판단할 수 있는 연결 없음':cnt?`문제 ${cnt}건을 영향이 큰 순서로 보여 줍니다`:'문제를 찾지 못했습니다')}</span></div>
+ <div class="Cg"><div class="Cl"><section class="card mx" data-m="단계"><table><thead><tr><th>누가 → 어디로</th>${names().map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${B.length?(()=>{const G=x=>`<tr class="grp"><td colspan="6">${x}</td></tr>`;return G(`“${e(raw)}” 에 직접 일어난 일`)+(A.length?A.map(row).join(''):G('없음'))+G('같은 주소의 다른 문제 · 이 이름은 보이지 않음')+B.map(row).join('')+vis.filter(([r])=>r.normal).map(row).join('')})():(miss?all:vis).filter(([r])=>!r.info).map(row).join('')}${B.length?'':(d.i||[]).length&&(!q||miss||notes.length)?`<tr class="inf"><td colspan="6"><button data-info aria-expanded="${!!io}">${io?'▾':'▸'} 참고 ${d.i.length}건 · 이미 해결되어 문제로 세지 않음</button></td></tr>`:''}${!B.length&&io?(miss?[]:notes).map(row).join(''):''}</tbody></table></section>
  ${d.har?'':`<section class="card tl" data-m="언제"><h2>언제 일어났나</h2><div id="tl"></div></section>`}${pic}</div><section class="card ans">${ans}</section></div></main>`}
 
 /* 영어 화면 (시안 C만). 시안이라 그려진 문장을 규칙으로 바꾼다. 제품은 문구 키를 쓴다 (SPEC.md). */
 let en=location.search.includes('en');
 const c1=(n,a,b)=>n+' '+(n=='1'?a:b);
 const EN=[
+[/([\w.-]+) 외 (\d+)개 이름 해석 실패\. DNS 서버 (\S+) 이\(가\) SERVFAIL 로 답했습니다/g,'Name lookup failed for $1 and $2 more. DNS server $3 answered SERVFAIL'],[/([\w.-]+) 이름 해석 실패\. DNS 서버 (\S+) 이\(가\) 없는 이름이라고 답했습니다/g,'Name lookup failed for $1. DNS server $2 answered that the name does not exist'],
+[/DNS 서버가 (\S+) \(A\) 조회에 SERVFAIL 로 답했습니다\./g,'The DNS server answered SERVFAIL for $1 (A).'],[/같은 모양이 60번 보입니다\./g,'The same pattern appears 60 times.'],[/DNS 서버가 (\S+) 은 없는 이름이라고 답했습니다\(NXDOMAIN\)\./g,'The DNS server answered that $1 does not exist (NXDOMAIN).'],
+[/DNS 서버 ([\d.]+)이 이름 60개에 SERVFAIL로 답했습니다/g,'DNS server $1 answered SERVFAIL for 60 names'],[/DNS 서버 ([\d.]+)이 없는 이름이라고 답했습니다/g,'DNS server $1 answered that the name does not exist'],[/답의 코드가 NXDOMAIN입니다\./g,'The answer code is NXDOMAIN.'],[/\[이름\] 처음 5개만 적음\. 모두 60개/g,'[Names] First 5 only. 60 in total'],
+[/오류 답이 캡처에 있음/g,'the error answer is in the capture'],[/DNS 서버 안에서 난 오류인지, 상위 DNS에서 난 오류인지/g,'Whether the error arose in the DNS server or its upstream DNS'],[/이름을 잘못 적은 것인지, DNS에 등록이 빠진 것인지/g,'Whether the name is mistyped or missing from DNS'],
+[/위 시각 이 DNS 서버의 로그와 상위 DNS 상태를 확인해 주세요\./g,'Please check the logs of this DNS server and its upstream DNS at the time above.'],[/이 이름이 맞는지, DNS에 등록되어 있는지 확인해 주세요\./g,'Please check that this name is correct and registered in DNS.'],
+[/이름 (\d+)개:/g,'$1 names:'],[/나머지 (\d+)개/g,'$1 more'],[/([\w.-]+) 외 (\d+)개/g,'$1 and $2 more'],[/“([^”]*)” 도 이 묶음에 들어 있습니다/g,'“$1” is also in this group'],
+[/“([^”]*)” 에 직접 일어난 일/g,'Seen under “$1”'],[/같은 주소의 다른 문제 · 이 이름은 보이지 않음/g,'Other problems at the same address · this name was not seen'],[/같은 주소의 다른 문제 · “([^”]*)” 이름은 보이지 않음/g,'Another problem at the same address · “$1” was not seen'],
+[/이 이름의 문제 (\d+)건 · 같은 주소의 다른 문제 (\d+)건/g,(m,a,b)=>c1(a,'problem','problems')+' under this name · '+b+' more at the same address'],[/\[찾은 방법\] 이름이 아니라 같은 주소로 찾음/g,'[Matched by] Same address, not the name'],
+[/이 캡처의 한계 (\d+)가지/g,(m,n)=>c1(n,'limit','limits')+' of this capture'],[/53번 포트를 쓰지만 DNS 가 아닌 통신이 2개 있습니다\. 내용은 읽지 못했습니다\./g,'2 flows use port 53 but are not DNS. The content could not be read.'],[/DNS 서버 오류/g,'DNS SERVFAIL'],[/없는 이름/g,'Name not found'],[/DNS 답: (SERVFAIL|NXDOMAIN)/g,'DNS answer: $1'],
 [/“([^”]*)” 는 찾을 수 있는 모양이 아닙니다\. IP 주소, 대역\(198\.51\.100\.0\/24\), 이름, URL 가운데 하나를 넣어 주세요/g,'“$1” is not something that can be searched. Enter one IP address, range (198.51.100.0/24), name or URL'],[/“([^”]*)” 의 통신에서 문제를 찾지 못했지만, 다 읽지 못해 문제가 없다고 할 수 없습니다/g,'No problem was found in the traffic for “$1”, but not everything could be read, so one may still exist'],
 [/([\w.-]+) 이름 해석이 1\.0초 늦어졌습니다\. DNS 서버 (\S+) 로 보낸 질의나 그 답이 사라져 다시 물었습니다\./g,'Name lookup for $1 was delayed by 1.0 s. A query to DNS server $2 or its answer was lost and had to be repeated.'],[/DNS 서버 (\S+)의 답이 1\.0초 늦었습니다/g,'The answer from DNS server $1 was delayed by 1.0 s'],
 [/다시 물은 질의의 답은 4 ms 만에 왔습니다\. 드물게 한 번 있던 일이라 문제로 세지 않았습니다\./g,'The repeated query was answered in 4 ms. This happened only once, so it is not counted as a problem.'],
@@ -400,7 +442,7 @@ const EN=[
 [/같은 DNS 서버에 직접 물어봅니다\. &lt;도메인&gt; 자리에 확인할 이름을 넣습니다/g,'Ask the same DNS server directly. Replace &lt;도메인&gt; with the name to check'],[/같은 일이 자주 있는지 확인할 때만 쓰세요\. 지금 처리할 일은 없습니다\./g,'Use this only to check whether it happens often. Nothing needs to be done now.'],
 [/다시 물은 흐름/g,'Flow of the repeated query'],[/정상 조회와 비교/g,'Compared with a normal lookup'],[/1초 동안 답 없음/g,'No answer for 1 s'],[/다시 물음/g,'Asked again'],[/DNS 답/g,'DNS answer'],[/DNS (\d+)건 모두 응답 \((\d+)건은 다시 물은 뒤\)/g,'All $1 DNS queries answered ($2 after a retry)'],[/참고/g,'Note'],
 [/접속 요청\(SYN\)을 보냈지만 응답이 한 번도 보이지 않습니다\./g,'Connection requests (SYN) were sent, but no reply was seen.'],
-[/이 목적지로 간 연결 (\d+)건이 실패했고, 문제없는 연결은 없습니다\./g,(m,n)=>c1(n,'connection','connections')+' failed, none OK.'],
+[/이 목적지로 간 접속 (\d+)건이 실패했고, 문제없는 연결은 없습니다\./g,(m,n)=>c1(n,'attempt','attempts')+' failed, none OK.'],
 [/요청을 받았다는 확인\(ACK\)은 12 ms 만에 왔습니다\. 네트워크 왕복은 빠르고, 응답을 만드는 데 오래 걸렸습니다\./g,'The server acknowledged the request (ACK) in 12 ms. The network round trip is fast; producing the response took long.'],
 [/TCP 연결은 됐지만 서버가 handshake_failure\(40\) 를 보내고 끊었습니다\. TLS 버전이나 암호 방식이 서로 맞지 않을 때 자주 나옵니다\./g,'TCP connected, but the server sent handshake_failure(40) and closed. Common when TLS versions or ciphers do not match.'],
 [/PC에서 나간 패킷 96개만 있고 돌아온 패킷이 없습니다\. 연결을 시작하는 부분도 캡처 전에 지나갔습니다\./g,'Only 96 outgoing packets were captured and none coming back. The connections also started before the capture.'],
@@ -411,7 +453,7 @@ const EN=[
 [/(\d+\.\d+\.\d+\.\d+)이 (\S+)에 접속하지 못했습니다/g,(m,a,d)=>a+' could not connect to '+d.replace('(',' (')],
 [/PC (\d+)대가 (\S+)에 접속하지 못했습니다/g,(m,a,d)=>a+' PCs could not connect to '+d.replace('(',' (')],
 [/(\S+) 서버가 첫 응답까지 3\.2초 걸렸습니다/g,(m,a)=>'Server '+a+' took 3.2 s to start responding'],
-[/pay\.example\.net 서버가 TLS 연결을 거절했습니다/g,'Server pay.example.net rejected the TLS connection'],
+[/([\w.:-]+) 서버가 TLS 연결을 거절했습니다/g,'Server $1 rejected the TLS connection'],
 [/shop\.example\.com\/api\/item\/11 요청에 서버가 503 오류를 돌려줬습니다/g,'The server returned a 503 error for shop.example.com/api/item/11'],
 [/shop\.example\.com\/api\/item\/6 응답에 4\.2초 걸렸습니다/g,'shop.example.com/api/item/6 took 4.2 s to respond'],
 [/이 캡처로는 판단할 수 없습니다/g,'This capture is not enough to tell'],
@@ -462,13 +504,13 @@ const EN=[
 [/첫 패킷이 이미 데이터 전송 중/g,'First packet is already mid-transfer'],[/마지막 패킷\. 여기까지 받은 패킷 0개/g,'Last packet. 0 packets received up to here'],[/받은 패킷 0개/g,'0 packets received'],[/기다린 시간 4,200 ms/g,'waited 4,200 ms'],[/바로 앞 요청 (\S+) · 70 ms \(정상\)/g,'Previous request $1 · 70 ms (normal)'],
 [/실제 제품에서는 지금 있는 세션 화면\(Ladder, Packets\)이 (#\d+) 위치에서 열립니다\./g,'In the product, the existing session view (Ladder, Packets) opens at $1.'],
 [/문제 (\d+)건을 영향이 큰 순서로 보여 줍니다/g,(m,n)=>n=='1'?'1 problem found':n+' problems, largest impact first'],[/판단할 수 있는 연결 없음/g,'No connection can be judged'],[/문제를 찾지 못했습니다/g,'No problem found'],[/맞는 통신이 없습니다\./g,'No matching traffic.'],[/맞는 통신 없음/g,'No matching traffic'],[/(\d+)줄이 맞습니다/g,(m,n)=>c1(n,'match','matches')],
-[/실패 ([\d,]+)건/g,'$1 failed'],[/느림 ([\d,]+)건/g,'$1 slow'],[/늦음 ([\d,]+)건/g,'$1 delayed'],[/문제없음 ([\d,]+)건/g,'$1 OK'],[/답을 받은 조회 ([\d,]+)건/g,(m,n)=>c1(n,'answered lookup','answered lookups')],[/연결 12건 모두/g,'All 12 connections'],[/([\d,]+)건 정상/g,'$1 OK'],
+[/(접속|연결|조회|요청) ([\d,]+)건 (실패|느림|늦음)/g,(m,u,n,k)=>c1(n,...{접속:['attempt','attempts'],연결:['connection','connections'],조회:['lookup','lookups'],요청:['request','requests']}[u])+' '+{실패:'failed',느림:'slow',늦음:'delayed'}[k]],[/문제없음 ([\d,]+)건/g,'$1 OK'],[/답을 받은 조회 ([\d,]+)건/g,(m,n)=>c1(n,'answered lookup','answered lookups')],[/연결 12건 모두/g,'All 12 connections'],[/([\d,]+)건 정상/g,'$1 OK'],
 [/연결 ([\d,]+)건/g,'$1 connections'],[/요청 (\d+)건/g,'$1 requests'],[/패킷 ([\d,]+)개/g,'$1 packets'],[/ 외 (\d+)대/g,' +$1'],[/ 외 (\d+)곳/g,' +$1'],[/PC (\d+)대/g,(m,n)=>c1(n,'PC','PCs')],[/목적지 (\d+)곳/g,'$1 destinations'],
 [/신고받은 이름이나 주소\(URL\)/g,'Reported name or URL'],[/예: shop\.example\.com 또는/g,'e.g. shop.example.com or'],[/신고받은 주소나 이름/g,'Reported address or name'],[/예: 192\.0\.2\.10 또는/g,'e.g. 192.0.2.10 or'],
 [/전체 패킷/g,'All packets'],[/전체 요청/g,'All requests'],[/통계와 도구/g,'Stats &amp; tools'],[/내보내기/g,'Export'],[/새 파일/g,'New file'],[/닫기/g,'Close'],
 [/누가 → 어디로/g,'Who → where'],[/TCP 연결/g,'TCP connect'],[/요청 보냄/g,'Send'],[/내려받기/g,'Download'],[/서버 응답/g,'Response'],[/DNS 서버/g,'DNS server'],[/나머지 요청/g,'Other requests'],[/브라우저/g,'Browser'],
 [/\[결론\]/g,'[Finding]'],[/\[근거\]/g,'[Basis]'],[/\[대상\]/g,'[Endpoints]'],[/\[시각\]/g,'[Time]'],[/\[확실한 정도\]/g,'[Confidence]'],[/\[어느 쪽\]/g,'[Which side]'],[/\[증거\]/g,'[Evidence]'],[/\[이 캡처로 알 수 없는 것\]/g,'[Cannot tell from this capture]'],[/\[요청\]/g,'[Request]'],
-[/이 캡처로 알 수 없는 것/g,'Cannot tell from this capture'],[/이 캡처로는 알 수 없음/g,'Cannot tell from this capture'],[/알 수 없음/g,'Unknown'],[/어느 쪽/g,'Which side'],[/확실한 정도/g,'Confidence'],[/확인됨/g,'Confirmed'],[/가능성 높음/g,'Likely'],[/판단 불가/g,'Inconclusive'],[/범위/g,'Scope'],[/시각 \(KST\)/g,'Time (KST)'],
+[/이 캡처로 알 수 없는 것/g,'Cannot tell from this capture'],[/이 캡처로는 알 수 없음/g,'Cannot tell'],[/알 수 없음/g,'Unknown'],[/어느 쪽/g,'Which side'],[/확실한 정도/g,'Confidence'],[/확인됨/g,'Confirmed'],[/가능성 높음/g,'Likely'],[/판단 불가/g,'Inconclusive'],[/범위/g,'Scope'],[/시각 \(KST\)/g,'Time (KST)'],
 [/다음에 할 일/g,'What to do next'],[/확인한 것/g,'What was checked'],[/넘겨줄 내용 복사/g,'Copy'],[/넘겨줄 내용/g,'Handoff note'],[/(패킷|요청) 흐름 열기/g,(m,a)=>a=='패킷'?'Open packet flow':'Open request flow'],[/증거 패킷/g,'Evidence packets'],[/증거 요청/g,'Evidence requests'],[/누르면 그 위치가 열립니다/g,'Click to open at that point'],[/(패킷|요청) 보기/g,'View'],[/복사했습니다/g,'Copied'],[/복사/g,'Copy'],
 [/서버 쪽이 끊음/g,'Closed by server side'],[/서버 쪽/g,'Server side'],[/서버가 거절/g,'Rejected'],[/서버가 끊음/g,'Server closed'],[/무응답/g,'No reply'],[/시작 안 함/g,'Not started'],[/안 보임/g,'Not seen'],[/안 씀/g,'Not used'],[/시작 못 잡음/g,'Start missed'],[/받은 것 0개/g,'0 received'],[/다시 씀/g,'Reused'],[/0\.2초 안/g,'&lt; 0.2 s'],[/([\d.]+)초/g,'$1 s'],
 [/SYN 다시/g,'SYN retry'],[/TLS 시작/g,'TLS start'],[/거절: /g,'Rejected: '],[/서버가 종료 \(FIN\)/g,'Server closed (FIN)'],[/받았다는 확인 \(ACK\)/g,'Acknowledged (ACK)'],[/데이터 300 B/g,'Data 300 B'],[/응답 200|200 응답/g,'200 response'],[/503 응답/g,'503 response'],[/보냄/g,'Sent'],[/받음/g,'Received'],[/ 패킷 보기/g,' view'],[/데이터/g,'Data'],[/서버/g,'Server'],[/정상/g,'Normal'],[/요청/g,'Request'],[/종료/g,'Close'],[/됨/g,'OK'],[/연결/g,'Connect']];
@@ -479,21 +521,21 @@ function draw(){if(v!='C'&&S[s].only)s='problem';const sw=document.getElementByI
  if(v=='C')paint();
  const h='#'+v+'/'+s;if(location.hash!=h)history.replaceState(null,'',h)}
 function drawer(n){const d=S[s],f=curF&&v=='C'?curF:d.f[sel],D=document.getElementById('dr');if(!f)return;
- const has=l=>l&&l.steps.some(x=>x[0]==n);let l=!f.normal&&has(f.lad)?f.lad:!f.normal&&has(f.cmp)?f.cmp:has(DNSL)?DNSL:[d.f[0]&&d.f[0].cmp,WEB].find(has);
+ const has=l=>l&&l.steps.some(x=>x[0]==n);let l=!f.normal&&has(f.lad)?f.lad:!f.normal&&has(f.cmp)?f.cmp:has(DNSL)?DNSL:[d.web,d.f[0]&&d.f[0].cmp,WEB].find(has);
  if(d.har&&v=='C'){const i=n-1,w=i==6?4200:55+i*3;l={src:'브라우저',dst:'shop.example.com',steps:[[n,'+0 ms',1,'GET /api/item/'+i],[n,'+'+(w+3)+' ms',0,(i==11?503:200)+' 응답']]}}
  let L=l?l.steps:f.lad.steps;const x=!f.normal&&f.ev.find(x=>x[0]==n);if(!L.some(y=>y[0]==n)&&x)L=[[x[0],x[1].slice(0,8),null,x[2]],...L];l=l||f.lad;
  D.innerHTML=tr(`<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:10px"><h2 class="m">${l.src} → ${l.dst}</h2><button class="b" data-close>닫기</button></div><p class="t2" style="margin-bottom:12px">실제 제품에서는 지금 있는 세션 화면(Ladder, Packets)이 #${n} 위치에서 열립니다.</p>${L.map(x=>`<div class="row m ${x[0]==n?'on':''}"><span>#${x[0]}</span><span>${x[1]}</span><span>${x[2]===null?'':x[2]?'보냄':'받음'}</span><span>${e(x[3])}</span></div>`).join('')}`);D.hidden=false;D.querySelector('[data-close]').focus()}
 let tm;function toast(x){const t=document.getElementById('toast');t.textContent=tr(x);t.hidden=false;clearTimeout(tm);tm=setTimeout(()=>t.hidden=true,1600)}
 async function copy(x){try{await navigator.clipboard.writeText(x)}catch(_){const a=document.createElement('textarea');a.value=x;document.body.append(a);a.select();document.execCommand('copy');a.remove()}toast('복사했습니다')}
 document.addEventListener('click',ev=>{const t=ev.target.closest('[data-v],[data-s],[data-th],[data-lang],[data-ask],[data-copy],[data-pkt],[data-close],[data-sel],[data-info]');if(!t)return;const d=t.dataset;
- if(d.v)v=d.v,sel=0,infoOpen=false,q=raw='';else if(d.s)s=d.s,sel=0,infoOpen=false,q=raw='';else if('info'in d){infoOpen=!infoOpen;if(!infoOpen)sel=0}else if('th'in d){const r=document.documentElement;r.dataset.theme=r.dataset.theme=='dark'?'light':'dark';return}
+ if(d.v)v=d.v,sel=0,infoOpen=false,q=raw='';else if(d.s)s=d.s,infoOpen=false,q=raw=S[d.s].ask||'',sel=q?-1:0;else if('info'in d){infoOpen=!infoOpen;if(!infoOpen)sel=0}else if('th'in d){const r=document.documentElement;r.dataset.theme=r.dataset.theme=='dark'?'light':'dark';return}
  else if('lang'in d)en=!en;
- else if(d.ask)raw=q=d.ask,sel=0;
+ else if(d.ask)raw=q=d.ask,sel=-1;
  else if('copy'in d)return copy(d.copy);else if(d.pkt)return drawer(+d.pkt);else if('close'in d)return document.getElementById('dr').hidden=true;else if(d.sel){sel=+d.sel;if((S[s].i||[]).length&&sel>=S[s].f.length+S[s].n.length)infoOpen=true}
  document.getElementById('dr').hidden=true;draw();if(d.sel){const b=document.querySelector(`tr[data-sel="${sel}"] .who`);b&&b.focus({preventScroll:true})}});
-document.addEventListener('input',ev=>{if(ev.target.id!='ask')return;raw=ev.target.value.trim();q=raw.toLowerCase();sel=0;const p=ev.target.selectionStart;draw();const i=document.getElementById('ask');i.focus();i.setSelectionRange(p,p)});
+document.addEventListener('input',ev=>{if(ev.target.id!='ask')return;raw=ev.target.value.trim();q=raw.toLowerCase();sel=q?-1:0;const p=ev.target.selectionStart;draw();const i=document.getElementById('ask');i.focus();i.setSelectionRange(p,p)});
 document.addEventListener('keydown',ev=>{if(ev.key=='Escape')document.getElementById('dr').hidden=true;if((ev.key=='Enter'||ev.key==' ')&&ev.target.matches('g[data-pkt]')){ev.preventDefault();drawer(+ev.target.dataset.pkt)}});
-function route(){const[a,b]=location.hash.slice(1).split('/');if(V[a])v=a;if(S[b])s=b;sel=0;infoOpen=false;if(S[s].i&&location.search.includes('note')){infoOpen=true;sel=S[s].f.length+S[s].n.length}draw()}
+function route(){const[a,b]=location.hash.slice(1).split('/');if(V[a])v=a;if(S[b])s=b;q=raw=v=='C'&&S[s].ask||'';sel=q?-1:0;infoOpen=false;if(S[s].i&&location.search.includes('note')){infoOpen=true;sel=S[s].f.length+S[s].n.length}draw()}
 if(location.search.includes('shot'))document.body.classList.add('shot');
 if(location.search.includes('light'))document.documentElement.dataset.theme='light';
 addEventListener('hashchange',route);addEventListener('resize',()=>{if(v=='C')paint()});route();

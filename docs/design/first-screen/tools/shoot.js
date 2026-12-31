@@ -15,7 +15,7 @@ const states=['problem','none','inconclusive','multi','big','har'];
  const p=await b.newPage({viewport:{width:1440,height:900},deviceScaleFactor:2});
  await p.goto(url+'?shot#C/multi');await p.fill('#ask','192.0.2.99');await p.screenshot({path:dir+'/img/C_not_in_capture.png'});
  await p.goto('about:blank');await p.goto(url+'?shot&light#C/problem');await p.screenshot({path:dir+'/img/C_problem_light.png'});
- for(const s of ['cut','cutnone','broken','info']){await p.goto('about:blank');await p.goto(url+'?shot#C/'+s);await p.screenshot({path:`${dir}/img/C_${s}.png`})}
- for(const s of ['problem','multi','cut','cutnone','info']){await p.goto('about:blank');await p.goto(url+'?shot&en#C/'+s);await p.screenshot({path:`${dir}/img/C_${s}_en.png`})}
+ for(const s of ['cut','cutnone','broken','info','name','dnserr','limit']){await p.goto('about:blank');await p.goto(url+'?shot#C/'+s);await p.screenshot({path:`${dir}/img/C_${s}.png`})}
+ for(const s of ['problem','multi','cut','cutnone','info','name','dnserr','limit']){await p.goto('about:blank');await p.goto(url+'?shot&en#C/'+s);await p.screenshot({path:`${dir}/img/C_${s}_en.png`})}
  for(const L of['','_en']){await p.goto('about:blank');await p.goto(url+'?shot&note'+(L?'&en':'')+'#C/info');await p.screenshot({path:`${dir}/img/C_info_open${L}.png`})}
  console.log(out.sort().join('\n'));await b.close()})();
