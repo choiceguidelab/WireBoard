@@ -54,6 +54,8 @@ class RawConversion:
     export_pcap: bytes
     export_linktype: int
     packet_count: int
+    lost: int = 0              # 머리나 16진수 줄이 빠져 만들지 못한 패킷
+    cut: bool = False          # 마지막 패킷이 중간에서 끝남
 
 
 @dataclass
@@ -186,8 +188,12 @@ def _classify(d: bytes, prefer_ip: bool = False) -> tuple[str, int, int, int, bo
     return "unknown", -1, 0, len(d), False
 
 
-def _iter_packets(text: str):
-    """(sec, usec, bytes, last_line_odd) 를 순서대로 yield. 유실·조각 패킷은 건너뛴다."""
+def _iter_packets(text: str, stats: dict | None = None):
+    """(sec, usec, bytes, last_line_odd) 를 순서대로 yield. 유실·조각 패킷은 건너뛰고 stats["lost"] 에 센다."""
+    stats = {} if stats is None else stats
+    stats["lost"] = 0
+    orphan = False             # 머리 없이 이어지는 hex 줄
+    pending_line = ""
     pending = None           # 다음 hex 블록에 붙일 (sec, usec)
     cur: dict | None = None
     for raw in text.splitlines():
@@ -201,10 +207,13 @@ def _iter_packets(text: str):
             if off == 0:
                 if cur and not cur["bad"] and cur["buf"]:
                     yield cur["ts"][0], cur["ts"][1], bytes(cur["buf"]), cur["odd"]
+                stats["lost"] += bool(cur and cur["bad"])
                 cur = {"ts": pending, "buf": bytearray(), "bad": pending is None, "partial": False, "odd": False}
                 pending = None
             elif cur is None:
-                continue  # 로그가 패킷 중간에서 시작
+                stats["lost"] += not orphan     # 로그가 패킷 중간에서 시작
+                orphan, pending = True, None
+                continue
             if cur["bad"]:
                 continue
             if off != len(cur["buf"]) or cur["partial"]:
@@ -218,10 +227,25 @@ def _iter_packets(text: str):
         if hdr is not None:
             if cur and not cur["bad"] and cur["buf"]:
                 yield cur["ts"][0], cur["ts"][1], bytes(cur["buf"]), cur["odd"]
-            cur = None
-            pending = hdr
+            stats["lost"] += bool(cur and cur["bad"]) + (pending is not None and _counts(pending_line))
+            cur, orphan = None, False
+            pending, pending_line = hdr, s
     if cur and not cur["bad"] and cur["buf"]:
         yield cur["ts"][0], cur["ts"][1], bytes(cur["buf"]), cur["odd"]
+    stats["lost"] += bool(cur and cur["bad"]) + (pending is not None and _counts(pending_line))
+
+
+_NOT_IP_RE = re.compile(r"\barp\b|who-has|\b802\.1[qd]\b|\bllc\b|\bstp\b", re.I)
+
+
+def _counts(line: str) -> bool:
+    """16진수가 따라오지 않은 머리 줄이 읽지 못한 IP 패킷인지."""
+    return not _NOT_IP_RE.search(line)
+
+
+def count_packet_lines(data: bytes) -> int:
+    """글자 로그에서 IP 패킷의 머리로 보이는 줄의 수."""
+    return sum(1 for raw in _decode(data).splitlines() if (s := _clean(raw)) and _parse_header(s) and _counts(s))
 
 
 def _verbose_hint(text: str) -> int | None:
@@ -262,7 +286,8 @@ def convert_raw_log(data: bytes) -> RawConversion | None:
     verbose = _verbose_hint(text)
     prefer_ip = verbose in (2, 5)
     pkts: list[_Pkt] = []
-    for sec, usec, d, odd in _iter_packets(text):
+    stats: dict = {}
+    for sec, usec, d, odd in _iter_packets(text, stats):
         kind, ip_off, ip_end, wire, amb = _classify(d, prefer_ip)
         # 마지막 줄이 2자리 토큰으로 끝났는데 IP 길이 밖이면 ASCII 열을 hex 로 읽은 것 → 버림
         if odd and ip_end and len(d) > ip_end:
@@ -305,7 +330,10 @@ def convert_raw_log(data: bytes) -> RawConversion | None:
         if dropped:
             logger.info("raw→pcap 내보내기: 이더넷 헤더 없는 패킷이 섞여 RAW IP 로 저장, 비IP %d개 제외", dropped)
 
-    return RawConversion(_build(internal, LINKTYPE_ETHERNET), _build(export, export_lt), export_lt, len(pkts))
+    # 마지막 패킷만 짧으면 로그가 잘린 것이고, 여럿이 짧으면 짧게 뜬 캡처(snaplen)다
+    short = [p.wire_len > len(p.data) for p in pkts]
+    return RawConversion(_build(internal, LINKTYPE_ETHERNET), _build(export, export_lt), export_lt, len(pkts),
+                         stats["lost"], short[-1] and sum(short) == 1)
 
 
 def convert_raw_log_to_pcap(data: bytes) -> tuple[bytes, int] | None:

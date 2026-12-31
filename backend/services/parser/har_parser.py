@@ -3,12 +3,13 @@ import ipaddress
 import json
 import logging
 import random
+import re
 import uuid
 from datetime import datetime
-from urllib.parse import urlparse
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from utils.urls import split_url
 
 logger = logging.getLogger(__name__)
 
@@ -21,9 +22,31 @@ _PAYLOAD_CAP = 1024        # 합성 패킷 페이로드 ASCII 최대 바이트
 _TIMING_PHASES = ("blocked", "dns", "ssl", "connect", "send", "wait", "receive")
 
 
+_PLAIN_IP_RE = re.compile(r"[0-9A-Fa-f.:]{2,45}")
+
+
+def plain_ip(value) -> str:
+    """파일에 적힌 주소. 순수한 IPv4/IPv6 만 표준 표기로 돌려주고, 영역 표시(%) 등 다른 글자가 있으면 빈 값.
+
+    Chrome 은 IPv6 를 [2001:db8::1] 처럼 적는다. 바깥 대괄호 한 쌍만 벗기고 똑같이 검사한다.
+    """
+    if not isinstance(value, str):
+        return ""
+    bracketed = value.startswith("[") and value.endswith("]")
+    if bracketed:
+        value = value[1:-1]
+    if not _PLAIN_IP_RE.fullmatch(value) or bracketed and ":" not in value:
+        return ""
+    try:
+        return str(ipaddress.ip_address(value))
+    except ValueError:
+        return ""
+
+
 class HarParser:
     def __init__(self) -> None:
         self.packet_map: dict[str, list[PacketRecord]] = {}
+        self.capture_stats: dict[str, int] = {}
 
     @staticmethod
     def _decode(data: bytes) -> str:
@@ -71,7 +94,7 @@ class HarParser:
                     skipped += 1
                     continue
                 method = req.get("method", "GET")
-                parsed = urlparse(url)
+                parsed = split_url(url)
 
                 host = parsed.hostname or ""
                 scheme = parsed.scheme or "http"
@@ -86,7 +109,9 @@ class HarParser:
                     dst_ip = self._placeholder_ip(host or url, host_ip)
                     unresolved = True
 
+                server_ip = plain_ip(entry.get("serverIPAddress"))
                 started = entry.get("startedDateTime", "") or ""
+                time_unknown = False        # 기록에 시각이 없어 지금 시각으로 채웠음
                 try:
                     time_ms = float(entry.get("time") or 0)
                 except (TypeError, ValueError):
@@ -96,6 +121,7 @@ class HarParser:
                     start_ts = datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp()
                 except (ValueError, AttributeError):
                     start_ts = datetime.now().timestamp() + i * 0.001
+                    time_unknown = True
                 end_ts = start_ts + max(0.0, time_ms) / 1000.0
 
                 resp = entry.get("response") or {}
@@ -112,6 +138,8 @@ class HarParser:
                     timings_raw = {}
                 timings = {p: timings_raw.get(p, -1) for p in _TIMING_PHASES}
                 mime = (resp.get("content") or {}).get("mimeType", "") or ""
+                size = (resp.get("content") or {}).get("size")      # 압축을 푼 크기. bodySize 는 모르면 -1 이다
+                size = size if type(size) is int and size > 0 else 0
 
                 # dst_port는 0~65535로 클램프 (비정상 URL 포트 방어)
                 if not (0 <= port <= 65535):
@@ -140,6 +168,9 @@ class HarParser:
                         "resp_size": resp_body,
                         "mime": mime,
                         "timings": timings,
+                        **({"server_ip": server_ip} if server_ip else {}),
+                        **({"content_size": size} if size else {}),
+                        **({"time_unknown": True} if time_unknown else {}),
                     },
                 ))
             except Exception as exc:  # 개별 엔트리 실패는 건너뛰고 계속
@@ -150,6 +181,7 @@ class HarParser:
         if skipped and parse_warnings is not None:
             parse_warnings.append(f"HAR: {skipped}/{len(entries)} entries skipped (non-standard/incomplete)")
 
+        self.capture_stats = {"skipped_entries": skipped} if skipped else {}
         return sessions
 
     @staticmethod

@@ -7,6 +7,8 @@ import uuid
 
 from models.packet import PacketRecord
 from models.session import SessionModel
+from services.parser.capture_file import ETHERNET, read_records
+from services.parser.long_flow import ASK_PORTS, BASE_BYTES, Asks, Budget, LongDns, LongFlow
 from utils.constants import MAX_UPLOAD_BYTES
 
 logger = logging.getLogger(__name__)
@@ -28,6 +30,7 @@ _VALID_MAGICS_LE = {_MAGIC_LE, _MAGIC_BE, _MAGIC_NS_LE, _MAGIC_NS_BE, _MAGIC_PCA
 _STRUCT_MAGICS   = {_MAGIC_LE, _MAGIC_BE, _MAGIC_NS_LE, _MAGIC_NS_BE}
 
 _VLAN_ETHERTYPES = {0x8100, 0x88A8}
+_PPPOE_SESSION = 0x8864
 
 # 흐름당 최대 기록 패킷 수 (메모리 상한)
 _MAX_PKTS_PER_FLOW = 200
@@ -37,8 +40,22 @@ _PAYLOAD_CAPTURE_BYTES = 128
 _TLS_PAYLOAD_CAPTURE_BYTES = 1024
 
 
-def _capture_payload_hex(payload: bytes) -> str:
-    """TLS 핸드셰이크 레코드(0x16 0x03)는 더 많은 바이트를 보존해 SNI·cipher 추출을 보장."""
+def _dns_question_end(payload: bytes, start: int) -> int:
+    """DNS 질문(이름, 종류, 클래스)이 끝나는 자리. 형식에 맞지 않으면 0."""
+    at = start
+    while at < len(payload) and at - start < 255:
+        if payload[at] == 0:
+            return at + 5
+        if payload[at] > 63:
+            return 0
+        at += 1 + payload[at]
+    return 0
+
+
+def _capture_payload_hex(payload: bytes, dns: bool = False, tcp: bool = False) -> str:
+    """TLS 핸드셰이크 레코드(0x16 0x03)는 더 많은 바이트를 보존해 SNI·cipher 추출을 보장. DNS 는 이름이 길어도 질문까지 남긴다."""
+    if dns and len(payload) > _PAYLOAD_CAPTURE_BYTES:
+        return payload[:max(_PAYLOAD_CAPTURE_BYTES, _dns_question_end(payload, 14 if tcp else 12))].hex()
     if len(payload) >= 3 and payload[0] == 0x16 and payload[1] == 0x03:
         return payload[:_TLS_PAYLOAD_CAPTURE_BYTES].hex()
     return payload[:_PAYLOAD_CAPTURE_BYTES].hex()
@@ -70,6 +87,25 @@ def _fmt_mac(mac: bytes) -> str:
     if not mac or len(mac) != 6:
         return ""
     return ":".join(f"{b:02x}" for b in mac)
+
+
+def _should_be_ip(eth, buf: bytes, link: int) -> bool:
+    """IP 로 읽지 못한 패킷이 원래 IP 였는지. ARP 처럼 처음부터 IP 가 아닌 것은 읽지 못한 것이 아니다."""
+    return link != ETHERNET or len(buf) < 14 or eth.type in (0x0800, 0x86DD, _PPPOE_SESSION)
+
+
+def _should_have_ports(ip) -> bool:
+    """TCP/UDP 라고 적혀 있는데 머리를 읽지 못했는지. 나뉜 패킷의 뒷조각에는 원래 없다."""
+    if hasattr(ip, "nxt"):
+        return ip.nxt in (6, 17)
+    return ip.p in (6, 17) and not ip.offset
+
+
+def _wire_l4_len(ip, l4_proto: int) -> int:
+    """IP 헤더에 적힌 L4 길이. 알 수 없으면(-1): TSO 로 0 인 길이, IPv6 확장 헤더."""
+    if hasattr(ip, "plen"):
+        return int(ip.plen) if ip.plen and ip.nxt == l4_proto else -1
+    return int(ip.len) - ip.hl * 4 if ip.len else -1
 
 
 def _quic_inspect(payload: bytes):
@@ -108,6 +144,8 @@ def _tcp_flags_str(flags_int: int) -> str:
 class PcapParser:
     def __init__(self) -> None:
         self._icmp_events: list[dict] = []
+        self.capture_stats: dict[str, int] = {}
+        self._budget = Budget()
 
     @property
     def icmp_events(self) -> list[dict]:
@@ -131,6 +169,7 @@ class PcapParser:
         max_bytes: 직접 업로드 바이너리 pcap 은 기본 50 MB. 텍스트 hex 로그에서
         변환된 pcap 은 호출부에서 상향 한도를 넘겨 받는다."""
         self._icmp_events = []
+        self._budget = Budget()
         if len(data) > max_bytes:
             raise ValueError(f"입력 크기 {len(data)} 바이트가 {max_bytes // (1024 * 1024)} MB 제한 초과")
         if len(data) < 24:
@@ -168,6 +207,7 @@ class PcapParser:
         읽어 scapy/struct 폴백(드묾, 대용량이면 폴백 생략).
         """
         self._icmp_events = []
+        self._budget = Budget()
         if size is not None and size > max_bytes:
             raise ValueError(f"입력 크기 {size} 바이트가 {max_bytes // (1024 * 1024)} MB 제한 초과")
         try:
@@ -206,16 +246,12 @@ class PcapParser:
         except Exception:
             dpkt.icmp6 = None  # type: ignore
 
-        try:
-            pcap = dpkt.pcap.Reader(f)
-        except Exception:
-            f.seek(0)
-            pcap = dpkt.pcapng.Reader(f)
-
         flow_map: dict[tuple, dict] = {}
         pkt_map: dict[tuple, list]  = {}
+        stats = {"truncated_packets": 0, "dropped_flow_packets": 0}
+        self.capture_stats = stats
 
-        for ts, buf in pcap:
+        for ts, buf, link in read_records(f, stats):
             try:
                 eth = dpkt.ethernet.Ethernet(buf)
                 eth_src_mac = _fmt_mac(eth.src)
@@ -236,12 +272,14 @@ class PcapParser:
                     src_ip = socket.inet_ntop(socket.AF_INET6, ip.src)
                     dst_ip = socket.inet_ntop(socket.AF_INET6, ip.dst)
                 else:
+                    stats["damaged"] = stats.get("damaged", 0) + _should_be_ip(eth, buf, link)
                     continue
 
                 l4 = ip.data
                 syn_wscale = None
                 quic_info = None
                 app_proto = None
+                wire_len = -1  # 헤더에 적힌 페이로드 길이 (snaplen 절단 확인용)
                 if isinstance(l4, dpkt.tcp.TCP):
                     t       = l4
                     proto   = "TCP"
@@ -253,6 +291,9 @@ class PcapParser:
                     sport, dport = t.sport, t.dport
                     win     = int(t.win)
                     # SYN 옵션에서 window scale shift 추출 (실제 window 계산용)
+                    wire_len = _wire_l4_len(ip, 6)
+                    if wire_len >= 0:
+                        wire_len = max(0, wire_len - t.off * 4)
                     if (t.flags & dpkt.tcp.TH_SYN) and t.opts:
                         try:
                             for otype, odata in dpkt.tcp.parse_opts(t.opts):
@@ -274,6 +315,7 @@ class PcapParser:
                     payload = bytes(t.data)
                     sport, dport = t.sport, t.dport
                     win     = 0
+                    wire_len = max(0, int(t.ulen) - 8) if t.ulen else -1
                     # QUIC long-header 감지(전체 payload 기준) → 버전/타입/SNI
                     if payload and (payload[0] & 0x80):
                         try:
@@ -321,8 +363,11 @@ class PcapParser:
                     sport, dport = 0, 0
                     win     = 0
                 else:
+                    stats["damaged"] = stats.get("damaged", 0) + _should_have_ports(ip)
                     continue
 
+                if wire_len > len(payload):
+                    stats["truncated_packets"] += 1
                 pkt_len = len(buf)
                 fts     = float(ts)
 
@@ -330,6 +375,7 @@ class PcapParser:
                     flow_map, fts, src_ip, dst_ip, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    stats["dropped_flow_packets"] += 1
                     continue
                 canonical, direction = flow_result
                 # window scale는 방향별 SYN에서만 협상됨 → flow에 기록
@@ -349,17 +395,24 @@ class PcapParser:
                         ts=fts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win,
                         ttl=ip_ttl,
                         ip_id=ip_id,
                         df=ip_df,
+                        wire_payload_len=wire_len,
                     ),
                 )
             except Exception as exc:
+                stats["damaged"] = stats.get("damaged", 0) + 1
                 if parse_warnings is not None and len(parse_warnings) < _MAX_PARSE_WARNINGS:
                     parse_warnings.append(f"dpkt packet error: {type(exc).__name__}: {exc}")
 
+        if parse_warnings is not None:
+            if "cut" in stats:
+                parse_warnings.append(f"capture file is damaged or cut off at byte {stats['cut']}; packets after it were not read")
+            if stats.get("damaged"):
+                parse_warnings.append(f"{stats['damaged']} damaged or unsupported packet records were skipped")
         return self._to_sessions(flow_map, pkt_map)
 
     # ─── scapy ───────────────────────────────────────────────────────
@@ -369,6 +422,8 @@ class PcapParser:
         data: bytes,
         parse_warnings: list[str] | None,
     ) -> tuple[list[SessionModel], dict[str, list]]:
+        # 여기로 왔다는 것은 파일이 보통 모양이 아니라는 뜻이다. 다 읽었는지 확인할 수 없다
+        self.capture_stats = {"fallback": 1}
         import os, tempfile
         import scapy.all as scapy  # noqa: PLC0415
 
@@ -444,6 +499,7 @@ class PcapParser:
                     flow_map, fts, ip.src, ip.dst, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    self.capture_stats["dropped_flow_packets"] = self.capture_stats.get("dropped_flow_packets", 0) + 1
                     continue
                 canonical, direction = flow_result
                 self._record_packet(
@@ -452,7 +508,7 @@ class PcapParser:
                         ts=fts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win,
                         ttl=int(ip.hlim if ip_ver == 6 else ip.ttl),
                         ip_id=int(0 if ip_ver == 6 else ip.id),
@@ -472,6 +528,7 @@ class PcapParser:
         data: bytes,
         parse_warnings: list[str] | None,
     ) -> tuple[list[SessionModel], dict[str, list]]:
+        self.capture_stats = {"fallback": 1}
         magic = struct.unpack_from("<I", data, 0)[0]
         if magic == _MAGIC_PCAPNG:
             if parse_warnings is not None:
@@ -589,6 +646,7 @@ class PcapParser:
                     flow_map, pkt_ts, src_ip, dst_ip, sport, dport, proto, pkt_len, rst
                 )
                 if flow_result is None:
+                    self.capture_stats["dropped_flow_packets"] = self.capture_stats.get("dropped_flow_packets", 0) + 1
                     continue
                 canonical, direction = flow_result
                 self._record_packet(
@@ -597,7 +655,7 @@ class PcapParser:
                         ts=pkt_ts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win, ttl=ip_ttl, ip_id=ip_id, df=ip_df,
                     ),
                 )
@@ -654,8 +712,8 @@ class PcapParser:
             }
             return key, "fwd"
 
-    @staticmethod
     def _record_packet(
+        self,
         pkt_map: dict,
         canonical: tuple,
         record: PacketRecord,
@@ -663,6 +721,15 @@ class PcapParser:
         pkts = pkt_map.setdefault(canonical, [])
         if len(pkts) < _MAX_PKTS_PER_FLOW:
             pkts.append(record)
+        elif record.proto == "TCP" or record.proto == "UDP" and (53 in canonical[2:4] or canonical[3] in ASK_PORTS):
+            # 세션 화면에는 앞부분만 둔다. 그 뒤는 연결마다, 질의마다 따로 모아 판정에만 쓴다
+            last = pkts[-1]
+            if last.flow_tail is None:
+                if not self._budget.take(BASE_BYTES):
+                    return              # 못 본 것은 저장된 수와 센 수의 차이로 안다
+                last.flow_tail = LongFlow(pkts, canonical, self._budget) if record.proto == "TCP" else \
+                    LongDns(pkts, self._budget) if 53 in canonical[2:4] else Asks(pkts)
+            last.flow_tail.add(record)
 
     @staticmethod
     def _to_sessions(
@@ -710,6 +777,8 @@ class PcapParser:
                 meta=meta or None,
             ))
             key = (src_ip, dst_ip, src_port, dst_port, proto)
-            session_pkt_map[sid] = pkt_map.get(key, [])
+            pkts = session_pkt_map[sid] = pkt_map.get(key, [])
+            if pkts and pkts[-1].flow_tail is not None:     # 세는 데 쓴 상태는 버리고 요약만 남긴다
+                pkts[-1].flow_tail.finish()
 
         return sessions, session_pkt_map
