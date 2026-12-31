@@ -71,9 +71,12 @@
 | `limit.skipped_entries` | HAR 의 요청에 내용이 없거나 주소가 깨짐 |
 | `limit.dropped` | 세션 수가 상한(5만 개)을 넘음 |
 | `limit.memory` | 판정용 보관이 한도(256MB)에 걸려 뒷부분을 보지 못한 세션. UDP DNS 도 여기에 든다 |
-| `limit.dns_unread` | 이름의 형식이 잘못돼 읽지 못한 UDP DNS 질의 |
+| `limit.dns_unread` | 이름의 형식이 잘못돼 읽지 못한 UDP DNS 질의. 많을 때만 `partial` 이다 |
+| `limit.not_dns` | 53번 포트를 쓰지만 DNS 가 아닌 통신(VPN 등). 많을 때만 `partial` 이다 |
 | `limit.unclear`, `limit.error`, `limit.dns_truncated` | 저장하지 않은 뒷부분이나 분석 오류 때문에 판단하지 못한 통신. `limit.dns_truncated` 는 TCP 로 물은 DNS 다 |
 
+- 읽지 못한 DNS 질의는, 모두 실패였다고 쳐도 문제라고 할 비율(3개 이상이고 5% 초과, 또는 10개 이상이고 2% 초과. 손실과 같은 기준)을 넘지 않으면 한계로만 적고 `status` 와 `partial` 을 바꾸지 않는다. 그 수로는 결론이 달라지지 않기 때문이다. 다만 이름으로 찾았는데 보이지 않으면 '없음' 대신 `inconclusive` 로 답한다.
+- DNS 가 아닌 통신은 DNS 판정과 상관이 없다. 전체 세션의 절반을 넘어 캡처의 대부분을 읽지 못했을 때만 `partial` 이다. 판단하지 못한 세션이 절반을 넘으면 `inconclusive` 라고 하는 기준과 같다. DNS 인지는 머리의 명령 번호, 빈 자리, 질문 수로 가린다.
 - ARP 처럼 원래 IP 가 아닌 패킷과 나뉜 패킷의 뒷조각은 읽지 못한 것으로 세지 않는다. 짧게 뜬 캡처(snaplen)는 `limit.snaplen` 으로 알리고 `partial` 로 보지 않는다.
 - 내용(페이로드)만 바뀐 것은 알아내지 못한다. 체크섬은 확인하지 않는다. 캡처하는 컴퓨터가 나중에 채우는 경우가 많아 틀려 보이기 때문이다.
 - GRE·ESP 같은 터널 안의 통신은 보지 못하며, 이것은 아직 알리지 않는다.

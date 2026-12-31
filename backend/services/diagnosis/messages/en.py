@@ -344,6 +344,7 @@ EN = {
     "limit.skipped_entries": '{n} {n|request|requests} in the browser record could not be read because of missing or damaged content.',
     "limit.dns_truncated": 'Only the first 200 packets are stored for {n} DNS {n|flow|flows}, so later queries were not checked.',
     "limit.dns_unread": '{n} DNS {n|query|queries} could not be read because the name is malformed.',
+    "limit.not_dns": '{n} {n|flow uses|flows use} port 53 but {n|is|are} not DNS. The content could not be read.',
     "limit.memory": 'The memory limit was reached, so the later part of {n} {n|session|sessions} was not checked. Only the part before that was judged.',
     "limit.har": 'This is a browser record (HAR) without packets. Retransmissions, round trips and refused connections cannot be seen.',
     "limit.no_packets": '{n} {n|session is|sessions are} summary logs without packet content and could not be judged. On FortiGate, capture with verbose 3 or higher (with hex).',

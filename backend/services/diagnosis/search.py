@@ -56,13 +56,12 @@ def _is_broken_range(text: str) -> bool:
     return bool(slash) and address(base) is not None and not any(ch.isalpha() for ch in rest) and bool(rest)
 
 
-def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str]) -> dict:
-    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션."""
+def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str], unnamed: bool = False) -> dict:
+    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션. unnamed: 이름을 읽지 못한 질의가 있다."""
     net = parse_range(query)
     ip, name, port, path = parse_query(query) if net is None else (None, "", 0, "")
     judged = {sid for sid, r in flows.items() if r.judged}
     sessions = capture.sessions
-    unnamed = False
     text = query.strip()
     if net is None and (not ip and not _is_name(name) or not text.isprintable() or _is_broken_range(text)):
         return _answer("unsupported", say("search.unsupported", text=captured(query.strip())),
@@ -72,7 +71,8 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     elif ip:
         hit = {s.session_id for s in sessions if _has_address(s, ip, port, capture.source_type)}
     else:
-        hit, unnamed = _by_name(name, port, capture)
+        hit, hidden = _by_name(name, port, capture)
+        unnamed |= hidden
 
     if path and capture.source_type == "har":       # 기록에는 전체 주소가 있으므로 그 요청만 본다
         hit = {s.session_id for s in sessions if s.session_id in hit
@@ -95,7 +95,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         result, title = "inconclusive", say("search.unjudged", text=shown)
     elif unread:
         result, title = "inconclusive", say("search.incomplete", text=shown)
-    elif unnamed:
+    elif unnamed and name:
         result, title = "inconclusive", say("search.unnamed", text=shown)
     else:
         result, title = "not_in_capture", say("search.not_in_capture", text=shown)

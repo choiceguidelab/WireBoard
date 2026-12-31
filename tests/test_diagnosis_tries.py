@@ -170,7 +170,7 @@ def query(name: bytes):
 
 class TestDnsNames:
     @pytest.mark.parametrize("name", [b"\xc0\xff", b"\x50" + b"a" * 80 + b"\0"])
-    @pytest.mark.parametrize("n", [1, 230])
+    @pytest.mark.parametrize("n", [3, 230])
     def test_malformed_names_are_counted(self, run, name, n):  # noqa: F811
         cap = Cap(); web(cap)
         for i in range(n):

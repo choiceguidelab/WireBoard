@@ -19,7 +19,7 @@ from services.attack_detector.exfiltration_detector import ExfiltrationDetector
 from services.attack_detector.portscan_detector import PortScanDetector
 from services.diagnosis import wording
 from services.diagnosis.commands import command
-from services.diagnosis.dns_rules import analyze_dns
+from services.diagnosis.dns_rules import DnsResult, analyze_dns
 from services.diagnosis.messages import Msg, say
 from services.diagnosis.model import (
     MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, is_lossy, payload,
@@ -56,7 +56,8 @@ def diagnose(capture, query: str | None = None) -> dict:
     flows: dict[str, FlowResult] = {}
     observations: list[Obs] = []
     resolved: set = set()
-    udp_silent = ping_ok = dns_unread = 0
+    udp_silent = ping_ok = 0
+    dns = DnsResult()
     hurt: Counter = Counter()
     ok_counts: Counter = Counter()      # (서버, 포트) -> 문제를 찾지 못한 연결(DNS 는 답을 받은 질의) 수
 
@@ -71,7 +72,6 @@ def diagnose(capture, query: str | None = None) -> dict:
         icmp = _icmp_errors(with_packets, packet_map)
         dns = analyze_dns(with_packets, packet_map, capture_end)
         observations += dns.observations
-        dns_unread = dns.unread
         resolved, dns_ok, dns_unknown = dns.resolved, dns.judged, dns.unjudged
         ok_counts.update({(server, 53): n for server, n in dns.answered.items()})
         for s in with_packets:
@@ -127,7 +127,11 @@ def diagnose(capture, query: str | None = None) -> dict:
     unread = any(stats.get(k) is not None and (k == "cut" or stats[k]) for k in _UNREAD_STATS)
     dns_cut = {s.session_id for s in with_packets if 53 in (s.src_port, s.dst_port) and _is_partly_read(s, packet_map[s.session_id])} \
         if capture.source_type != "har" else set()
-    unclear = unread or bool(dns_cut or dns_unread) or any(r.unclear or r.error for r in flows.values())
+    # 읽지 못한 질의가 모두 실패였다고 쳐도 문제라고 할 비율이 아니면 결론은 바뀌지 않는다. DNS 가 아닌 통신은 세션의 절반을 넘을 때만 본다
+    vague = {"limit.dns_unread"} if is_lossy(dns.broken, dns.asked + dns.broken) else set()
+    if len(dns.other) * 2 > len(sessions):
+        vague.add("limit.not_dns")
+    unclear = unread or bool(dns_cut or vague) or any(r.unclear or r.error for r in flows.values())
     real = [f for f in findings if f["category"] == "failure"]         # 참고는 전체 판정을 바꾸지 않는다
     if any(f["confidence"] != "inconclusive" for f in real):
         status = "problem"
@@ -136,7 +140,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     else:
         status = "no_problem_found"
 
-    limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns_unread,
+    limits = _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns,
                      len(dns_cut), sum(1 for s in with_packets if s.session_id in dns_cut and s.protocol == "UDP"))
     if judged == 0 and not ping_ok:
         limits.append(say("limit.nothing_judged"))
@@ -148,7 +152,7 @@ def diagnose(capture, query: str | None = None) -> dict:
     start, end = _capture_time(sessions, with_packets)
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut)
+        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut, unnamed=bool(dns.broken))
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
@@ -165,7 +169,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         "partial": unclear,
         "capture": {"start": start, "end": end},
         "capture_limits": limits,
-        "limits": [{**m.as_json(), "partial": m.key in _PARTIAL_LIMITS} for m in limits],
+        "limits": [{**m.as_json(), "partial": m.key in _PARTIAL_LIMITS | vague} for m in limits],
         "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged,
                      "connections": sum(r.connections or 1 for r in flows.values())},
         "findings": findings,
@@ -179,7 +183,7 @@ def diagnose(capture, query: str | None = None) -> dict:
 # WireBoard 가 다 읽거나 판단하지 못한 것. 나머지 한계는 캡처 자체의 사정이다
 _UNREAD_STATS = ("cut", "damaged", "fallback", "skipped_entries", "dropped_flow_packets")
 _PARTIAL_LIMITS = {"limit.dropped", "limit.unclear", "limit.error", "limit.cut", "limit.damaged", "limit.fallback", "limit.skipped_entries",
-                   "limit.dns_truncated", "limit.dns_unread", "limit.memory"}
+                   "limit.dns_truncated", "limit.memory"}
 _TEXT_FIELDS = ("title", "text", "note", "why", "cannot_tell", "notices")
 
 
@@ -827,7 +831,7 @@ def _security(sessions, packet_map, findings) -> list[dict]:
 
 # ── 캡처 한계 ────────────────────────────────────────────────────────────────
 
-def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns_unread, dns_cut, dns_memory) -> list[Msg]:
+def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns, dns_cut, dns_memory) -> list[Msg]:
     rs = list(flows.values())
     out: list[Msg] = []
 
@@ -849,8 +853,10 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns
         out.append(say("limit.memory", n=n))
     if n := dns_cut - dns_memory:
         out.append(say("limit.dns_truncated", n=n))
-    if dns_unread:
-        out.append(say("limit.dns_unread", n=dns_unread))
+    if dns.broken:
+        out.append(say("limit.dns_unread", n=dns.broken))
+    if dns.other:
+        out.append(say("limit.not_dns", n=len(dns.other)))
     if no_packets:
         out.append(say("limit.no_packets", n=no_packets))
     if n := count(lambda r: r.error):

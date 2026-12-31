@@ -261,7 +261,7 @@ class LongDns:
         self.kept: list[Query] = []
         self.pending: dict[tuple, Query] = {}   # 답을 기다리는 질의
         self.asking: Counter = Counter()        # 이름 -> 답을 기다리는 질의 수
-        self.unread = 0                         # 형식이 잘못돼 읽지 못한 질의
+        self.unread: Counter = Counter()        # unread_kind -> 읽지 못한 패킷 수
         self.late: dict[tuple, Query] = {}      # 저장된 부분에서 답을 받지 못한 질의의 뒷이야기
         self.late_at: dict[tuple, float] = {}   # 그 질의를 마지막으로 보낸 시각. 지우면 더 잇지 않는다
         self.answered: dict[tuple, Query] = {}  # 남긴 질의 중 답을 받은 것. 답이 또 오는지 본다
@@ -288,7 +288,7 @@ class LongDns:
             return
         got = read_dns(p)
         if got is None:
-            self.unread += is_unread(p)
+            self.unread[unread_kind(p)] += 1
             return
         key, is_reply, rcode, ips = got
         q = self.late[key] if key in self.late_at else self.pending.get(key)
@@ -392,7 +392,7 @@ def read_dns(p, tcp: bool = False):
         return None
     if tcp:
         data = data[2:]                         # TCP DNS 는 앞에 길이 2바이트
-    if len(data) < 12:
+    if not _is_dns(data):
         return None
     txid, flags = struct.unpack_from("!HH", data, 0)
     res = _extractor.extract(data)
@@ -415,10 +415,23 @@ def _cut_name(data: bytes) -> str:
     return ".".join(labels) + "…"
 
 
-def is_unread(p) -> bool:
-    """UDP DNS 질의인데 이름의 형식이 잘못돼 읽지 못했는가. 잘려 저장된 것과 이름이 빈(루트) 질의는 아니다."""
-    data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
-    if len(data) < 12 or p.wire_payload_len > p.payload_len or data[2] & 0x80 or data[4:6] == b"\0\0":
+def _is_dns(data: bytes) -> bool:
+    """머리가 DNS 의 모양인가 (RFC 1035 4.1.1, 6895 2): 아는 명령, 빈 자리는 0, 질문은 하나, 질의에는 답이 없다."""
+    if len(data) < 12 or data[2] >> 3 & 15 not in (0, 1, 2, 4, 5) or data[3] & 0x40:
         return False
+    questions, answers, _, extra = struct.unpack_from("!HHHH", data, 4)
+    return questions <= 1 and (bool(data[2] & 0x80) or questions == 1 and extra <= 4 and (answers == 0 or data[2] >> 3 & 15 in (4, 5)))
+
+
+def unread_kind(p) -> str:
+    """read_dns 가 읽지 못한 UDP 패킷. broken: 이름이 깨진 질의, other: DNS 가 아닌 통신, 빈 글자: 세지 않는 것."""
+    data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
+    if not data:
+        return ""
+    if not _is_dns(data):
+        return "other"
+    # 짧게 뜬 것(snaplen)은 따로 알리고, 이름이 빈 질의는 루트를 묻는 정상 질의다
+    if p.wire_payload_len > p.payload_len or data[2] & 0x80:
+        return ""
     res = _extractor.extract(data)
-    return res is None or res.query_name is None
+    return "broken" if res is None or res.query_name is None else ""
