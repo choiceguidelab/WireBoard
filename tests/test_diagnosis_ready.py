@@ -246,3 +246,49 @@ def test_one_server_error_is_one_finding(run, fixed, rcode, kind):  # noqa: F811
         cap.udp(i * 1.5 + .02, D, 53, C, sp, dns(i, f"h{i}.example.com", rcode if bad else 0, None if bad else S))
     web(cap, 800); f = only(run(cap))
     assert (f["kind"], f["affected_sessions"]) == (kind, 60) and "외 59개" in f["title"]
+
+
+class TestSearchByName:
+    """이름으로 찾으면 그 이름에 직접 일어난 일이 먼저다."""
+
+    def cap(self, late=5.0, refused=8, fixed=True, n=60, at=20, rcode=None):
+        cap = Cap()
+        for i in range(n):
+            sp, q = 30000 if fixed else 10000 + i, dns(i, f"v{i}.example.com")
+            cap.udp(i * 20, C, sp, D, 53, q); t = i * 20 + .02
+            if i == at and late:
+                cap.udp(i * 20 + late, C, sp, D, 53, q); t += late
+            bad = i == at and rcode
+            cap.udp(t, D, 53, C, sp, dns(i, f"v{i}.example.com", rcode if bad else 0, None if bad else S))
+        for i in range(refused):
+            BAD["refused"](cap, n * 20 + i, (1000, 5000), 40000 + i, 1433)
+        web(cap, n * 20 + 30, server="203.0.113.9")
+        return cap
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n,at", [(60, 20), (300, 250)])
+    def test_own_delay_comes_first(self, ask, fixed, n, at):  # noqa: F811
+        out, = ask(self.cap(fixed=fixed, n=n, at=at), f"v{at}.example.com"); s, fs = out["search"], out["findings"]
+        assert (s["result"], [fs[i]["kind"] for i in s["findings"]]) == ("finding", ["dns_slow", "tcp_refused"])
+        assert [fs[i]["kind"] for i in s["by_address"]] == ["tcp_refused"] and [fs[i]["kind"] for i in s["notes"]] == ["dns_slow"]
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("n,at", [(60, 20), (300, 250)])
+    def test_other_names_are_left_out(self, ask, fixed, n, at):  # noqa: F811
+        """같은 포트로 물은 다른 이름의 실패는 이 이름의 일이 아니다."""
+        cap = self.cap(late=0, refused=0, fixed=fixed, n=n, at=at, rcode=2)
+        a, b = ask(cap, f"v{at}.example.com", f"v{at - 1}.example.com")
+        assert [a["findings"][i]["kind"] for i in a["search"]["findings"]] == ["dns_servfail"] and a["search"]["by_address"] == []
+        assert (b["search"]["result"], b["search"]["findings"]) == ("no_problem", [])
+
+    def test_only_the_address_failed(self, ask):  # noqa: F811
+        """이름은 잘 얻었고 그 주소로 접속하지 못했다."""
+        out, by_ip = ask(self.cap(late=0), "v3.example.com", S); s = out["search"]
+        assert s["result"] == "finding" and s["findings"] == s["by_address"] and out["findings"][s["findings"][0]]["kind"] == "tcp_refused"
+        assert by_ip["search"]["by_address"] == [] and by_ip["search"]["result"] == "finding"
+
+    def test_name_seen_in_the_traffic(self, ask):  # noqa: F811
+        cap = Cap(); cap.udp(0, C, 30000, D, 53, dns(1, "www.example.com")); cap.udp(.02, D, 53, C, 30000, dns(1, "www.example.com", 0, S))
+        BAD["server_error"](cap, 1, (1000, 5000), 40000, 80); BAD["refused"](cap, 5, (1000, 5000), 40001, 1433); web(cap, 20, server="203.0.113.9")
+        out, = ask(cap, "www.example.com"); s, fs = out["search"], out["findings"]
+        assert [fs[i]["kind"] for i in s["findings"]] == ["http_error", "tcp_refused"] and [fs[i]["kind"] for i in s["by_address"]] == ["tcp_refused"]

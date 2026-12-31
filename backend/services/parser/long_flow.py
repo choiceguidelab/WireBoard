@@ -268,6 +268,7 @@ class LongDns:
         self.good: dict[str, array] = {}        # 이름 -> 답을 얻은 시각들
         self.bad_at: dict[str, float] = {}      # 이름 -> 답 없이 끝난 마지막 질의의 시각
         self.ips: set = set()
+        self.found: dict[str, tuple] = {}       # 이름 -> 처음 얻은 주소들. 이름으로 찾을 때 쓴다
         self.total = self.lost = self.folded = 0        # 버린 질의 수, 그중 사라진 것, 답을 받은 것
         self.more = 0                           # 남기지 못한 문제 질의 수
         self.more_until = 0.0
@@ -338,6 +339,8 @@ class LongDns:
             if name not in self.good and not self._pay(_NAME_BYTES + len(name)) or not self._pay(8):
                 return
             self.good.setdefault(name, array("d")).append(p.ts)
+            if ips and name not in self.found and self._pay(_IP_BYTES * len(ips)):
+                self.found[name] = tuple(ips)
             new = [ip for ip in ips if ip not in self.ips][:min(10_000 - len(self.ips), self.budget.ips_left)]
             if new and self._pay(_IP_BYTES * len(new)):
                 self.budget.ips_left -= len(new)

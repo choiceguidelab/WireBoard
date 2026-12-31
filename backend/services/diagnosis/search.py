@@ -11,6 +11,7 @@ from services.diagnosis.commands import address, command, step
 from services.diagnosis.messages import say
 from services.diagnosis.model import payload
 from services.diagnosis.wording import captured
+from services.parser.long_flow import LongDns
 from services.payload_extractor.dns_extractor import DNSExtractor
 from utils.urls import split_url
 
@@ -66,12 +67,13 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     if net is None and (not ip and not _is_name(name) or not text.isprintable() or _is_broken_range(text)):
         return _answer("unsupported", say("search.unsupported", text=captured(query.strip())),
                        steps=[command("recapture_host", text)] if capture.source_type != "har" else [])
+    direct = None               # 이름으로 찾았을 때, 그 이름이 직접 보인 세션
     if net is not None:
         hit = {s.session_id for s in sessions if any(ipaddress.ip_address(a) in net for a in _addresses(s, capture.source_type))}
     elif ip:
         hit = {s.session_id for s in sessions if _has_address(s, ip, port, capture.source_type)}
     else:
-        hit, hidden = _by_name(name, port, capture)
+        hit, direct, hidden = _by_name(name, port, capture)
         unnamed |= hidden
 
     if path and capture.source_type == "har":       # 기록에는 전체 주소가 있으므로 그 요청만 본다
@@ -79,11 +81,21 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
                and split_url(str((s.meta or {}).get("url") or "")).path.rstrip("/") == path}
 
     def related(category: str) -> list[int]:
-        return [i for i, f in enumerate(findings) if f["category"] == category and not f["_sessions"].isdisjoint(hit)]
+        return [i for i, f in enumerate(findings) if f["category"] == category and not f["_sessions"].isdisjoint(hit)
+                and (direct is None or not f["kind"].startswith("dns_") or f["_unnamed"] or _asked(f, name))]
+
+    def by_name(i: int) -> bool:
+        f = findings[i]
+        return _asked(f, name) if f["kind"].startswith("dns_") else not f["_sessions"].isdisjoint(direct)
 
     rows, notes = related("failure"), related("info")       # 보안 신호와 참고는 장애 판정에 넣지 않는다
+    linked = []
+    if direct is not None:      # 그 이름에 직접 일어난 일이 먼저다. 같은 주소의 다른 일은 뒤에 두고 따로 알린다
+        linked = [i for i in rows + notes if not by_name(i)]
+        if rows:
+            rows = [i for i in rows + notes if i not in linked] + [i for i in rows if i in linked]
     shown = captured(query.strip())
-    if any(findings[i]["confidence"] != "inconclusive" for i in rows):
+    if any(findings[i]["confidence"] != "inconclusive" and findings[i]["category"] == "failure" for i in rows):
         result, title = "finding", say("search.finding")
     elif rows:
         result, title = "inconclusive", say("search.undecided", text=shown)
@@ -102,11 +114,11 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
     steps = []
     if result in ("not_in_capture", "inconclusive") and not rows and capture.source_type != "har":
         steps = [step(say("step.pick_address")) if net is not None else command("recapture_host", ip or name)]
-    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes)
+    return _answer(result, title, rows, len(hit), len(hit & judged), steps, notes, linked)
 
 
-def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=()) -> dict:
-    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
+def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, steps=(), notes=(), linked=()) -> dict:
+    return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "next_steps": list(steps)}
 
 
 def _partly_seen(hit: set[str], flows: dict, capture) -> bool:
@@ -136,13 +148,27 @@ def _same_name(seen: str, asked: str) -> bool:
     return bool(asked) and (seen == asked or "." not in asked and seen.startswith(asked + "."))
 
 
-def _by_name(name: str, port: int, capture) -> tuple[set[str], bool]:
-    """(그 이름의 세션, 이름이 보이지 않는 세션이 있는가). DNS 로 얻은 주소로 간 통신도 그 이름의 통신이다."""
+def _asked(f: dict, name: str) -> bool:
+    return any(_same_name(x, name) for x in f["_names"])
+
+
+def _by_name(name: str, port: int, capture) -> tuple[set[str], set[str], bool]:
+    """(그 이름의 세션, 그중 이름이 직접 보인 세션, 이름이 보이지 않는 세션이 있는가). DNS 로 얻은 주소로 간 통신도 그 이름의 통신이다."""
     packet_map = capture.packet_map or {}
     hit: set[str] = set()
     resolved: set[tuple[str, str]] = set()      # (물은 쪽, 얻은 주소)
     known: set[tuple[str, str]] = set()         # 다른 이름으로 얻은 것까지
     rest = []
+
+    def note(s, seen: str, ips) -> None:
+        client = s.src_ip if s.dst_port == 53 else s.dst_ip
+        pairs = {(client, ip) for ip in ips}
+        known.update(pairs)
+        if _same_name(seen, name):
+            resolved.update(pairs)
+            if port in (0, 53):
+                hit.add(s.session_id)
+
     for s in capture.sessions:
         meta = s.meta or {}
         pkts = packet_map.get(s.session_id) or []
@@ -152,23 +178,26 @@ def _by_name(name: str, port: int, capture) -> tuple[set[str], bool]:
                 res = _dns.extract(data[2:] if s.protocol == "TCP" else data)
                 if not res or not res.query_name:
                     continue
-                client = s.src_ip if s.dst_port == 53 else s.dst_ip
-                pairs = {(client, ip) for ip in res.response_ips}
-                known |= pairs
-                if _same_name(res.query_name, name):
-                    resolved |= pairs
-                    if port in (0, 53):
-                        hit.add(s.session_id)
+                note(s, res.query_name, res.response_ips)
+            long = pkts[-1].flow_tail if pkts else None
+            if isinstance(long, LongDns):       # 저장되지 않은 뒷부분
+                for x in long.good:
+                    note(s, x, long.found.get(x, ()))
+                for q in long.kept:
+                    note(s, q.key[1], q.reply[2] if q.reply else ())
             continue
         seen = [str(meta[k]) for k in ("hostname", "tls_sni", "quic_sni") if meta.get(k)]
         seen += [m[1].decode("ascii", "replace").strip() for p in pkts[:_HOST_PACKETS] if (m := _HOST_RE.search(payload(p)))]
         rest.append((s, seen))
-    unnamed = False
+    direct, unnamed = set(hit), False
     for s, seen in rest:
         if port and port not in (s.src_port, s.dst_port):
             continue
-        if any(_same_name(x, name) for x in seen) or not seen and (s.src_ip, s.dst_ip) in resolved:
+        if any(_same_name(x, name) for x in seen):
+            hit.add(s.session_id)
+            direct.add(s.session_id)
+        elif not seen and (s.src_ip, s.dst_ip) in resolved:
             hit.add(s.session_id)
         elif not seen and (s.src_ip, s.dst_ip) not in known:
             unnamed = True
-    return hit, unnamed
+    return hit, direct, unnamed

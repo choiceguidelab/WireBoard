@@ -154,14 +154,15 @@ def diagnose(capture, query: str | None = None) -> dict:
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
-        keep = list(range(MAX_FINDINGS)) + [i for i in [*(found or {}).get("findings", []), *(found or {}).get("notes", [])] if i >= MAX_FINDINGS][:MAX_FINDINGS]
+        keep = list(range(MAX_FINDINGS)) + [i for i in dict.fromkeys([*(found or {}).get("findings", []), *(found or {}).get("notes", [])]) if i >= MAX_FINDINGS][:MAX_FINDINGS]
         findings = [findings[i] for i in keep]
         if found:
             place = {old: new for new, old in enumerate(keep)}
-            found["findings"] = [place[i] for i in found["findings"] if i in place]
-            found["notes"] = [place[i] for i in found["notes"] if i in place]
+            for k in ("findings", "notes", "by_address"):
+                found[k] = [place[i] for i in found[k] if i in place]
     for f in findings:
-        del f["_sessions"]
+        for k in ("_sessions", "_names", "_unnamed"):
+            f.pop(k, None)
     out = {
         "status": status,
         "partial": unclear,
@@ -786,6 +787,8 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
         "first_seen": first,
         "last_seen": last,
         "_sessions": {o.session_id for o in obs},
+        "_names": {o.info["name"] for o in obs if o.info.get("name")},
+        "_unnamed": any(o.info.get("more") for o in obs),
         # 확실한 것 먼저, 그 안에서는 못 쓰는 문제 > 느린 문제, 그다음 영향 세션 수
         "_order": (note, rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected,
                    _CONF_RANK[rep.confidence], rep.ts),
