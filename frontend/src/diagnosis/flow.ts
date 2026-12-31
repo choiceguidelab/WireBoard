@@ -10,12 +10,14 @@ export interface FlowStep {
   state: 'ok' | 'bad' | 'slow' | 'unk'
   lost?: boolean; middle?: boolean; gap?: string; gapState?: 'unk' | 'warn'; open?: () => void
 }
-export interface Flow { src: string; dst: string; steps: FlowStep[]; start?: string; end?: string }
+export interface Flow { src: string; dst: string; steps: FlowStep[]; start?: string; end?: string; endState?: 'bad' | 'unk' }
 
 const MAX_STEPS = 7
 /** 보낸 것이 도착했는지 알 수 없는 종류 */
 const LOST = new Set(['tcp_no_response', 'client_wide', 'many_ports', 'many_hosts', 'icmp_blocked', 'dns_no_response', 'udp_no_response', 'udp_icmp',
   'data_not_acked', 'large_packet_stall', 'synack_not_acked', 'ping_no_reply'])
+/** 상대가 답은 한 종류. 물은 패킷은 잘못이 없으므로 답만 색을 넣는다 */
+const ANSWERED = new Set(['dns_servfail', 'dns_refused', 'dns_nxdomain', 'tls_alert', 'tls_reset', 'tls_closed', 'http_error', 'reset_on_request', 'closed_without_reply', 'slow_response'])
 const SLOW = new Set(['slow_response', 'slow_connect', 'dns_slow', 'high_latency', 'packet_loss', 'loss_stall', 'zero_window'])
 
 /** 폭에 맞게 자른다. 한글은 넓고 영문은 좁은 것만 어림한다 */
@@ -76,7 +78,7 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   if (!main?.packets.length) return null
   const { packets, session } = main
   const mine = new Map(f.evidence.filter(e => e.session_id === id).map(e => [e.packet_index, e]))
-  const first = Math.min(...mine.keys())
+  const first = Math.min(...mine.keys()), last = Math.max(...mine.keys())
   const before = keyPackets(packets).filter(i => i < first && !mine.has(i))
   const shown = [...before.slice(0, Math.max(0, MAX_STEPS - mine.size)), ...mine.keys()].filter(i => packets[i]).sort((a, b) => a - b).slice(0, MAX_STEPS)
   const seen = new Set<string>(), grey = f.category === 'info' || f.confidence === 'inconclusive'
@@ -85,7 +87,7 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   const rows: (FlowStep & { ts: number })[] = shown.map(i => {
     const p = packets[i], e = mine.get(i), text = packetName(p, session.dst_port, lang, seen), note = e ? say(lang, e.note_msg, e.note) : ''
     return {
-      ts: p.ts, time: '', fwd: bySource(p), text, note: note === text ? '' : note, state: e ? main_state : 'unk', lost: !!e && LOST.has(f.kind) && p.proto !== 'ICMP',
+      ts: p.ts, time: '', fwd: bySource(p), text, note: note === text ? '' : note, state: e && !(ANSWERED.has(f.kind) && i < last && bySource(p)) ? main_state : 'unk', lost: !!e && LOST.has(f.kind) && p.proto !== 'ICMP',
       index: String(i + 1), label: [text, note, t('evidence.index', { n: i + 1 })].filter(Boolean).join(' · '), open: () => onOpen(id, i),
     }
   })
@@ -108,7 +110,7 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   const syn = session.protocol !== 'TCP' || packets.some(p => has(p, 'SYN'))
   const client = f.endpoints.src || session.src_ip, server = f.endpoints.dst || session.dst_ip, port = f.endpoints.dport || (server === session.dst_ip ? session.dst_port : session.src_port)
   return {
-    flow: { src: client, dst: port ? `${server.includes(':') ? `[${server}]` : server}:${port}` : server, steps: rows, start: syn ? undefined : t('flow.no_start'), end: silent ? t('flow.no_answer') : undefined },
+    flow: { src: client, dst: port ? `${server.includes(':') ? `[${server}]` : server}:${port}` : server, steps: rows, start: syn ? undefined : t('flow.no_start'), end: silent ? t('flow.no_answer') : undefined, endState: main_state === 'unk' ? 'unk' : 'bad' },
     others,
   }
 }
@@ -122,7 +124,7 @@ export function drawOne(data: FlowData, client: string, state: 'ok' | 'unk', lan
   return {
     src: left, dst: port ? `${server.includes(':') ? `[${server}]` : server}:${port}` : server,
     start: session.protocol === 'TCP' && !packets.some(p => has(p, 'SYN')) ? t('flow.no_start') : undefined,
-    end: session.packet_count <= packets.length && packets.length > 0 && packets.every(p => p.direction === packets[0].direction) ? t('flow.no_answer') : undefined,
+    end: session.packet_count <= packets.length && packets.length > 0 && packets.every(p => p.direction === packets[0].direction) ? t('flow.no_answer') : undefined, endState: 'unk',
     steps: list.map(i => {
       const p = packets[i], text = packetName(p, fwdIsLeft ? session.dst_port : session.src_port, lang, seen)
       return { time: relative(p, packets[list[0]], lang), fwd: (p.direction === 'fwd') === fwdIsLeft, text, state, index: String(i + 1), label: `${text} · ${t('evidence.index', { n: i + 1 })}`, open: () => onOpen(id, i) }

@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
 import { drawFinding, example, fit, keyPackets, packetName, drawOne } from '../src/diagnosis/flow.ts'
+import { portName } from '../src/diagnosis/ports.ts'
 import { took } from '../src/diagnosis/took.ts'
 import { clean } from '../src/diagnosis/clean.ts'
 import { catalog, render } from '../src/diagnosis/say.ts'
@@ -98,6 +99,30 @@ for (const [text, host] of [['https://user:pw@erp.example.com:8443/a/b?token=SEC
   const d = input.find(x => x.d.findings.length)!.d
   const lines = R.handoff(d.findings[0], { d, lang: 'ko', har: false, file: 'x\n[결론] 정상.pcap', byAddress: false }).split('\n')
   check(lines.filter(l => l.startsWith('[결론]')).length === 1, '파일 이름이 줄을 만듦')
+}
+
+// 잘 알려진 포트는 짐작이라고 말하고, 내용에서 확인한 것과 다르게 쓴다
+check(portName(1812, 'UDP', 'ko') === '1812 (보통 RADIUS)' && portName(1812, 'UDP', 'en') === '1812 (usually RADIUS)' && portName(443, 'TCP', 'en', 'tls') === '443 TLS', '포트 이름')
+check([portName(80, 'TCP', 'ko'), portName(443, 'TCP', 'ko'), portName(53, 'UDP', 'ko'), portName(1812, 'TCP', 'ko'), portName(0, 'TCP', 'ko')].every(x => x === ''), '쓰지 않을 포트 이름')
+
+// 문제가 너무 많아 다 정리하지 못한 것은 읽지 못한 것이 아니다
+{
+  const d = input.find(x => x.d.status === 'problem')!.d, cut = (...keys: string[]) => ({ ...d, partial: true, limits: keys.map(key => ({ key, params: { n: 3 }, partial: true })), capture_limits: keys })
+  check(!R.isPartlyRead(cut('limit.groups')) && R.isPartlyRead(cut('limit.groups', 'limit.memory')) && !R.isPartlyRead(d), '일부만 정리함')
+  const note = (x: typeof d) => R.handoff(d.findings[0], { d: x, lang: 'ko', har: false, file: 'a', byAddress: false })
+  check(note(cut('limit.groups')).includes('[한계] 일부만 정리함. ') && !note(cut('limit.groups')).includes('일부만 읽음'), '전달문의 일부만 정리함')
+}
+
+// DNS 전달문의 제목, TLS 거절의 뜻, 판단 불가의 제목
+for (const { name, d, har } of input) for (const f of d.findings) for (const lang of ['ko', 'en'] as Lang[]) {
+  const t = translator(lang), note = R.handoff(f, { d, lang, har, file: 'a', byAddress: false }).split('\n'), ko = lang === 'ko'
+  if (f.kind.startsWith('dns_') && f.category === 'failure') {
+    const line = note[R.isUnsure(f) ? 1 : 0]
+    check(ko ? line.includes(f.names_total ? `이름 ${f.names_total}개` : '읽지 못한 이름') : line.includes(f.names_total ? `${f.names_total} name` : 'unreadable names'), name, line)
+  }
+  if (f.kind === 'tls_alert') check(R.tlsMeaning(f, t).length > 30 && !JUNK.test(R.tlsMeaning(f, t)), name, R.tlsMeaning(f, t))
+  if (R.isUnsure(f)) check(note[0].endsWith(t(R.unsureTitle(d))) && note[1].startsWith(ko ? '[본 것] ' : '[Seen] '), name, note.slice(0, 2))
+  if (R.isShortCapture(f)) check(note[note.length - 1].includes('10'), name, note[note.length - 1])
 }
 
 // 패킷 그림

@@ -2,6 +2,7 @@
 import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Span, Stage, StageName } from './types.ts'
 import { clean } from './clean.ts'
 import { say } from './say.ts'
+import { portName } from './ports.ts'
 import { took } from './took.ts'
 import { translator, type T, type UiKey } from './ui.ts'
 
@@ -116,7 +117,7 @@ export function stageCell(f: Finding, stage: StageName, lang: Lang): Cell {
   if (f.category === 'info') {
     if (!failed) return skip('state.skip')
     const seconds = f.title_msg?.params?.seconds
-    return cell('info', f.kind === 'tcp_no_response' ? t('cell.retried')
+    return cell('info', f.kind === 'tcp_no_response' ? t('cell.retried') : f.kind === 'udp_no_response' ? t('cell.rare')
       : typeof seconds === 'number' ? (lang === 'ko' ? `${seconds.toFixed(1)}초` : `${seconds.toFixed(1)} s`) : kindLabel(f.kind, lang))
   }
   if (failed) return cell(SLOW.has(f.kind) ? 'slow' : f.confidence === 'inconclusive' ? 'unk' : 'bad', kindLabel(f.kind, lang))
@@ -165,7 +166,8 @@ export function bandsOf(d: Diagnosis, picked: number | null, lang: Lang): Band[]
     out.push({ id: i, label: f.category === 'info' ? t('answer.note.short') : kindLabel(f.kind, lang), state, spans: f.spans })
   })
   const { normal, unjudged } = d.traffic
-  if (normal.spans.length) out.push({ id: null, label: t(d.partial ? 'band.read' : 'band.normal'), state: d.partial ? 'unk' : 'ok', spans: normal.spans })
+  const calm = isPartlyRead(d)
+  if (normal.spans.length) out.push({ id: null, label: t(calm ? 'band.read' : 'band.normal'), state: calm ? 'unk' : 'ok', spans: normal.spans })
   if (unjudged.spans.length) out.push({ id: null, label: t('band.unjudged'), state: 'unk', spans: unjudged.spans })
   return out
 }
@@ -179,6 +181,12 @@ export function modeOf(d: Diagnosis): Mode {
   if (d.status === 'problem') return 'problem'
   return d.status === 'no_problem_found' && !d.partial ? 'none' : 'unsure'
 }
+
+/** 읽지 못한 부분이 있는가. 문제가 너무 많아 다 정리하지 못한 것은 읽지 못한 것이 아니다 */
+export const isPartlyRead = (d: Diagnosis) => d.partial && !d.limits.every(x => !x.partial || x.key === 'limit.groups')
+
+/** 다시 캡처할 때 10초 이상 기다리라는 안내가 온, 짧게 끊긴 캡처의 결론 */
+export const isShortCapture = (f: Finding) => f.next_steps.some(s => s.text_msg?.key === 'step.capture_longer')
 
 export interface LimitPlaces { partly: Limit[]; body: Limit[]; band: Limit[]; folded: Limit[] }
 
@@ -282,7 +290,39 @@ export interface NoteContext { d: Diagnosis; lang: Lang; har: boolean; file: str
 
 function tail(d: Diagnosis, lang: Lang): string[] {
   const t = translator(lang), ko = lang === 'ko'
-  return d.limits.map(x => `[${ko ? '한계' : 'Limits'}] ${x.partial ? `${t('answer.partial')}. ` : ''}${limitText(x, d, lang)}`)
+  return d.limits.map(x => `[${ko ? '한계' : 'Limits'}] ${x.partial ? `${t(x.key === 'limit.groups' ? 'answer.partial.groups' : 'answer.partial')}. ` : ''}${limitText(x, d, lang)}`)
+}
+
+/** 근거가 모자란 결론. 큰 제목에는 판단할 수 없다는 말만 쓰고, 본 것은 그 아래에 쓴다 */
+export const isUnsure = (f: Finding) => f.category === 'failure' && f.confidence === 'inconclusive'
+export const unsureTitle = (d: Diagnosis): UiKey => d.status === 'problem' ? 'answer.unsure.one' : 'answer.unsure'
+
+/** DNS 결론의 전달문 제목. 이름 대신 개수를 쓰므로 문장을 따로 둔다 */
+function dnsTitle(f: Finding, lang: Lang): string | null {
+  const ko = lang === 'ko', n = f.names_total, server = f.endpoints.dst || (ko ? '(주소 없음)' : '(no address)')
+  const names = ko ? (n ? `이름 ${n}개` : '읽지 못한 이름') : n ? `${n} ${n === 1 ? 'name' : 'names'}` : 'unreadable names'
+  const answers: Record<string, [string, string]> = {
+    dns_servfail: [`의 답은 SERVFAIL입니다`, `DNS server ${server} answered SERVFAIL`],
+    dns_refused: [`의 답은 거절(REFUSED)입니다`, `DNS server ${server} answered REFUSED`],
+    dns_nxdomain: [`의 답은 없는 이름(NXDOMAIN)입니다`, `DNS server ${server} answered that ${n === 1 ? 'it does' : 'they do'} not exist (NXDOMAIN)`],
+    dns_no_response: [`의 답이 없습니다`, `No answer from DNS server ${server}`],
+  }
+  if (f.kind === 'dns_slow') return ko ? `${names} 조회가 늦어졌습니다. DNS 서버 ${server}` : `Lookup was delayed for ${names}. DNS server ${server}`
+  const a = Object.prototype.hasOwnProperty.call(answers, f.kind) ? answers[f.kind] : null
+  return a && (ko ? `${names} 조회 실패. DNS 서버 ${server}${a[0]}` : `Lookup failed for ${names}. ${a[1]}`)
+}
+
+// ── TLS 거절의 뜻 ────────────────────────────────────────────────────────────
+
+const VERSIONS = new Set(['handshake_failure', 'protocol_version', 'insufficient_security'])
+const CERTIFICATES = new Set(['bad_certificate', 'unsupported_certificate', 'certificate_revoked', 'certificate_expired', 'certificate_unknown', 'unknown_ca'])
+
+/** 알림의 뜻과 맡길 담당. 알림만으로 원인을 확정하지 않는다 */
+export function tlsMeaning(f: Finding, t: T): string {
+  const alert = f.title_msg?.params?.alert, name = typeof alert === 'string' ? alert : ''
+  const why = t(VERSIONS.has(name) ? 'tls.why.version' : CERTIFICATES.has(name) ? 'tls.why.certificate' : name === 'unrecognized_name' ? 'tls.why.name' : 'tls.why.other')
+  if (f.side !== 'server' && f.side !== 'client') return why
+  return `${why} ${t(CERTIFICATES.has(name) ? `tls.to.certificate.${f.side}` : `tls.to.${f.side}`)}`
 }
 
 /** 결론과 근거에는 주소와 숫자만 쓰고, 캡처에서 온 이름은 따로 한 줄에 적는다 */
@@ -296,7 +336,7 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
   const total = Math.max(f.names_total ?? 0, 0)
   const names = f.names ?? []
   let title = say(lang, f.title_msg, ko ? '문제' : 'Problem', hide)
-  if (total > 1) title = title.replace(ko ? /\(아래 이름\) 외 [\d,]+개/ : /\(name below\) and [\d,]+ more/, ko ? `이름 ${total}개` : `${total} names`)
+  if (f.kind.startsWith('dns_')) title = dnsTitle(f, lang) ?? title
   const why = f.why.map((_, i) => say(lang, f.why_msg?.[i], '', hide)).filter(Boolean).join(' ')
   const evidence = f.evidence.map((e, i) => `  ${i + 1}. ${say(lang, e.note_msg, '', hide)}${har ? '' : ` (${t('evidence.index', { n: e.packet_index + 1 })})`}`)
   const cannot = f.cannot_tell.map((_, i) => say(lang, f.cannot_tell_msg?.[i], '', hide)).filter(Boolean)
@@ -304,15 +344,16 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
   const { who, where } = whoWhere(f, t, har)
   const server = f.endpoints.dst ? where : ko ? '서버 (HAR에 적힌 주소)' : 'server (address in the HAR)'
   const from = f.clients.length > 1 ? f.clients.slice(0, NAMES_IN_NOTE).join(', ') + (f.clients.length > NAMES_IN_NOTE ? ` ${t('who.more', { n: f.clients.length - NAMES_IN_NOTE })}` : '') : who
-  const time = span(f.first_seen, f.last_seen, true)
-  const ask = f.side === 'server' ? (ko ? '위 시각 이 통신의 서버 로그와 상태를 확인해 주세요.' : 'Please check the server logs and status for this traffic at the time above.')
+  const time = span(f.first_seen, f.last_seen, true), unsure = isUnsure(f), port = har ? '' : portName(f.endpoints.dport, f.endpoints.proto, lang)
+  const ask = isShortCapture(f) ? t('note.short') : f.side === 'server' ? (ko ? '위 시각 이 통신의 서버 로그와 상태를 확인해 주세요.' : 'Please check the server logs and status for this traffic at the time above.')
     : f.side === 'client' ? (ko ? '위 시각 이 PC의 프로그램과 설정을 확인해 주세요.' : 'Please check the program and settings on this PC at the time above.')
       : (ko ? '위 시각에 이 통신이 장비를 지났는지, 막혔다면 어떤 정책인지 확인해 주세요.' : 'Please check whether this traffic passed the device at the time above and, if blocked, by which policy.')
   const L = (k: string, e: string) => `[${ko ? k : e}]`
   return [
-    info ? `${L('참고', 'Note')} ${ko ? '문제로 세지 않음.' : 'Not counted as a problem.'} ${title}` : `${L('결론', 'Finding')} ${f.category === 'failure' && f.confidence === 'inconclusive' ? `${t('answer.unsure')}. ` : ''}${title}`,
+    info ? `${L('참고', 'Note')} ${ko ? '문제로 세지 않음.' : 'Not counted as a problem.'} ${title}` : `${L('결론', 'Finding')} ${unsure ? t(unsureTitle(d)) : title}`,
+    unsure ? `${L('본 것', 'Seen')} ${title}` : '',
     `${L('근거', 'Basis')} ${why}`,
-    `${L('대상', 'Endpoints')} ${from} → ${har && !f.endpoints.dst ? server : where}`,
+    `${L('대상', 'Endpoints')} ${from} → ${har && !f.endpoints.dst ? server : where}${port ? ` · ${port}` : ''}`,
     byAddress ? `${L('찾은 방법', 'Matched by')} ${ko ? '이름이 아니라 같은 주소로 찾음' : 'Same address, not the name'}` : '',
     shown.length ? `${L('캡처에 적힌 이름', 'Names in the capture')} ${shown.map(n => `"${defang(n)}"`).join(', ')}` : '',
     total > shown.length && shown.length ? `${L('이름', 'Names')} ${ko ? `처음 ${shown.length}개만 적음. 모두 ${total}개` : `First ${shown.length} only. ${total} in total`}` : '',

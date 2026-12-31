@@ -272,11 +272,11 @@ function LadderView({ packets, session, focus }: { packets: FlowPacket[]; sessio
     <div className="ladder-wrap">
       <div className="ladder-endpoints">
         <span className="ladder-endpoint src">
-          {session.src_ip}<span className="ep-port">:{session.src_port}</span>
+          {session.src_ip}{session.src_port > 0 && <span className="ep-port">:{session.src_port}</span>}
         </span>
         <span style={{ fontSize: 11, color: 'var(--txt-muted)' }}>{session.protocol} flow · {packets.length} packets</span>
         <span className="ladder-endpoint dst">
-          {session.dst_ip}<span className="ep-port">:{session.dst_port}</span>
+          {session.dst_ip}{session.dst_port > 0 && <span className="ep-port">:{session.dst_port}</span>}
         </span>
       </div>
       <div className="ladder-body">
@@ -432,6 +432,8 @@ function ConnAnalysisView({ packets, session, noScore }: { packets: FlowPacket[]
 
 // ── Follow Stream ────────────────────────────────────────────────────────────
 
+const endOf = (ip: string, port: number) => port ? `${ip}:${port}` : ip
+
 function FollowStreamView({ uploadId, sessionId, session }: {
   uploadId: string; sessionId: string; session: FlowData['session'] | null
 }) {
@@ -469,8 +471,8 @@ function FollowStreamView({ uploadId, sessionId, session }: {
       </div>
       {session && (
         <div className="follow-stream-legend">
-          <span className="follow-fwd-legend">■ {session.src_ip}:{session.src_port} (sent)</span>
-          <span className="follow-rev-legend">■ {session.dst_ip}:{session.dst_port} (received)</span>
+          <span className="follow-fwd-legend">■ {endOf(session.src_ip, session.src_port)} (sent)</span>
+          <span className="follow-rev-legend">■ {endOf(session.dst_ip, session.dst_port)} (received)</span>
         </div>
       )}
       <div className="follow-stream-body">
@@ -561,10 +563,10 @@ function TlsView({ tls }: { tls: TlsInfo }) {
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
-interface Props { uploadId: string; sessionId: string; onClose: () => void; focusPacket?: number | null; /** 진단 화면에서 열었다. 결론과 다르게 읽힐 수 있는 점수와 평가를 숨긴다 */ noScore?: boolean }
+interface Props { uploadId: string; sessionId: string; onClose: () => void; focusPacket?: number | null; /** 진단 화면에서 열었다. 결론과 다르게 읽힐 수 있는 점수와 평가를 숨긴다 */ noScore?: boolean; /** HAR 의 요청 이름. 있으면 파서가 채운 주소와 TCP 값을 숨긴다 */ label?: string }
 type ViewTab = 'ladder' | 'packets' | 'replay' | 'stream' | 'analysis' | 'tls'
 
-export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, noScore = false }: Props) {
+export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, noScore = false, label = '' }: Props) {
   const [data, setData]   = useState<FlowData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [view, setView]   = useState<ViewTab>('ladder')
@@ -572,11 +574,11 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, n
   useEffect(() => {
     setData(null); setError(null)
     getFlow(uploadId, sessionId)
-      .then(setData)
+      .then(d => setData(label ? { ...d, packets: d.packets.map(p => ({ ...p, expert: undefined, expert_top: undefined })) } : d))
       .catch(e => setError(e instanceof Error ? e.message : String(e)))
-  }, [uploadId, sessionId])
+  }, [uploadId, sessionId, label])
 
-  const s        = data?.session
+  const s        = label && data ? { ...data.session, src_ip: 'Browser', src_port: 0, dst_ip: 'Server', dst_port: 0, ip_badge: null, wscale: undefined } : data?.session
   const analysis = useMemo(() => data ? computeFlowAnalysis(data.packets) : null, [data])
   const scoreColor = analysis ? (analysis.score >= 80 ? '#22c55e' : analysis.score >= 50 ? '#f59e0b' : '#ef4444') : undefined
 
@@ -588,10 +590,12 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, n
           <div className="flow-title">
             {s ? (
               <span className="flow-tuple">
-                <span className="flow-src">{s.src_ip}:{s.src_port}</span>
-                <span className="flow-arrow"> → </span>
-                <span className="flow-dst">{s.dst_ip}:{s.dst_port}</span>
-                <span className="flow-proto-badge">{s.protocol}</span>
+                {label ? <span className="flow-dst">{label}</span> : <>
+                  <span className="flow-src">{s.src_ip}:{s.src_port}</span>
+                  <span className="flow-arrow"> → </span>
+                  <span className="flow-dst">{s.dst_ip}:{s.dst_port}</span>
+                  <span className="flow-proto-badge">{s.protocol}</span>
+                </>}
                 {s.rst && <span className="flow-rst-badge">RST</span>}
                 {analysis && !noScore && (
                   <span className="flow-score-badge" style={{ background: scoreColor, color: '#111' }}>
@@ -636,7 +640,7 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, n
             {s.quic_sni && (
               <span title="QUIC ClientHello SNI (decrypted from Initial)">🔑 SNI: {s.quic_sni}</span>
             )}
-            {data.expert_summary && Object.keys(data.expert_summary).length > 0 && (
+            {!label && data.expert_summary && Object.keys(data.expert_summary).length > 0 && (
               <span style={{ color: '#f59e0b' }} title="TCP Expert Info events in this flow">
                 ⚑ {Object.entries(data.expert_summary).map(([k, v]) => `${EXPERT_SHORT[k] ?? k}:${v}`).join(' ')}
               </span>
@@ -646,7 +650,7 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, n
               <button className={`flow-tab${view === 'packets'  ? ' active' : ''}`} onClick={() => setView('packets')}>Packets</button>
               <button className={`flow-tab${view === 'stream'   ? ' active' : ''}`} onClick={() => setView('stream')}>Follow Stream</button>
               <button className={`flow-tab${view === 'replay'   ? ' active' : ''}`} onClick={() => setView('replay')}>Replay</button>
-              <button className={`flow-tab${view === 'analysis' ? ' active' : ''}`} onClick={() => setView('analysis')}>Connection Analysis</button>
+              {!label && <button className={`flow-tab${view === 'analysis' ? ' active' : ''}`} onClick={() => setView('analysis')}>Connection Analysis</button>}
               {data.tls && (
                 <button className={`flow-tab flow-tab-tls${view === 'tls' ? ' active' : ''}`} onClick={() => setView('tls')}>🔒 TLS</button>
               )}
@@ -665,7 +669,7 @@ export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null, n
                   <tr><th>#</th><th>Time</th><th>Direction</th><th>Flags</th><th>Seq</th><th>Ack</th><th>Size</th><th>Payload</th><th>Expert</th><th>Info</th></tr>
                 </thead>
                 <tbody>
-                  {data.packets.map((p, i) => <PacketRow key={i} pkt={p} idx={i} base={`${s.dst_ip}:${s.dst_port}`} />)}
+                  {data.packets.map((p, i) => <PacketRow key={i} pkt={p} idx={i} base={endOf(s.dst_ip, s.dst_port)} />)}
                 </tbody>
               </table>
             </div>

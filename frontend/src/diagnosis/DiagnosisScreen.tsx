@@ -6,17 +6,19 @@ import { say } from './say'
 import { translator, type T, type UiKey } from './ui'
 import { drawFinding, drawOne, example, type Flow } from './flow'
 import { FlowPicture, Requests, TimeBand } from './Picture'
+import { portName } from './ports'
 import { took } from './took'
 import {
-  askedHost, bandsOf, clock, firstRow, GROUP_ROWS, TABLE_ROWS, groupCell, groupEnds, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
-  placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, whoWhere, zone,
+  askedHost, bandsOf, clock, firstRow, GROUP_ROWS, TABLE_ROWS, groupCell, groupEnds, handoff, handoffPlain, isPartlyRead, isProblem, isSlow, isUnsure, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
+  placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, tlsMeaning, unsureTitle, whoWhere, zone,
 } from './rules'
 import './diagnosis.css'
 
 interface Props {
   uploadId: string; filename: string; sourceType: string
   lang: Lang; onLang: (lang: Lang) => void
-  onFlow: (sessionId: string, packet: number | null) => void
+  /** label: 주소 대신 보일 이름 (HAR 의 요청) */
+  onFlow: (sessionId: string, packet: number | null, label?: string) => void
   onPackets: () => void; onTools: () => void; onNew: () => void
   exports: { label: string; run: () => void }[]
   /** 다른 화면에 갔다 와도 남길, 찾던 글자 */
@@ -93,7 +95,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
     <header className="dx-head">
       <b className="dx-brand">WireBoard</b>
       <span className="dx-mono dx-file" title={filename}>{filename}</span>
-      {d && <span className="dx-t2">{t(har ? 'head.requests' : d.partial ? 'head.read' : 'head.connections', { n: d.coverage.connections })} · {
+      {d && <span className="dx-t2">{t(har ? 'head.requests' : isPartlyRead(d) ? 'head.read' : 'head.connections', { n: d.coverage.connections })} · {
         span(d.capture.start, d.capture.end, true) ?? t('time.none')}{d.capture.start !== null && ` (${zone(d.capture.start)})`}</span>}
       <nav>
         <button className="dx-b" onClick={onPackets}>{t('nav.packets')}</button>
@@ -138,7 +140,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
       : result === 'no_problem' ? t('ask.none') : result === 'inconclusive' ? t('ask.unsure') : ''
   } else {
     const mode = modeOf(d)
-    besides = mode === 'problem' ? t(d.partial ? 'ask.count.partial' : 'ask.count', { n: problems })
+    besides = mode === 'problem' ? t(isPartlyRead(d) ? 'ask.count.partial' : d.partial ? 'ask.count.groups' : 'ask.count', { n: problems })
       : mode === 'none' ? t('ask.none') : t(d.partial ? 'ask.unsure.partial' : 'ask.unsure')
   }
 
@@ -151,9 +153,9 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const groups = openGroups ? normal.groups : room ? normal.groups.slice(0, GROUP_ROWS) : []
   const unsure = modeOf(d) === 'unsure' && !problems ? unjudged.groups.slice(0, GROUP_ROWS) : []
   const shownGroup = group ?? (picked ? null : groups[0] ?? unsure[0] ?? null)
-  const calm = d.partial
+  const calm = isPartlyRead(d)
   const groupRow = (g: Group, judged: boolean) => <GroupRow key={`${judged}${g.session_id}`} g={g} selected={g === shownGroup} onPick={() => { setGroup(g); setSel(null) }}
-    lang={lang} t={t} calm={calm || !judged} count={t(!judged ? 'unjudged.count' : calm ? 'normal.count.partial' : 'normal.count', { n: g.connections })} />
+    lang={lang} t={t} calm={calm || !judged} count={!judged && g.packets ? t('unjudged.packets', { a: g.packets.out, b: g.packets.in }) : t(!judged ? 'unjudged.count' : calm ? 'normal.count.partial' : 'normal.count', { n: g.connections })} />
   const hidden = normal.groups_total - groups.length, listed = groups.reduce((n, g) => n + g.connections, 0)
   const row = (i: number) => <Row key={i} f={d.findings[i]} selected={i === sel} onPick={() => pick(i)} lang={lang} t={t} har={har} hostOf={hostOf} />
   const limit = all ? Infinity : MAX_ROWS
@@ -213,10 +215,10 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
                 <TimeBand bands={bands} start={d.capture.start} end={d.capture.end} cut={d.limits.some(x => x.key === 'limit.cut')} picked={problem ? sel : null}
                   label={t('band.title')} unread={t('band.unread')} clock={clock} onPick={pick} /></section>
             )}
-            <PictureCard key={shownGroup?.session_id ?? sel ?? 'none'} uploadId={uploadId} d={d} f={problem ? picked : undefined} g={shownGroup} unsure={!!shownGroup && unjudged.groups.includes(shownGroup)} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} />
+            <PictureCard key={shownGroup?.session_id ?? sel ?? 'none'} uploadId={uploadId} d={d} f={problem ? picked : undefined} g={shownGroup} unsure={!!shownGroup && unjudged.groups.includes(shownGroup)} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} onAsk={text => { setInput(text); ask(text) }} />
           </div>
           <Answer key={`${sel}-${group?.session_id ?? ''}-${found?.text ?? ''}`} d={d} f={picked} g={rows.main.length || rows.grouped ? group : null} unsure={!!group && unjudged.groups.includes(group)} asked={found?.text ?? ''} byAddress={!!d.search && sel !== null && d.search.by_address.includes(sel)}
-            t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} onAsk={ip => { setInput(ip); ask(ip) }} />
+            t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} />
         </div>
       </main>
     </div>
@@ -251,7 +253,7 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
 
 /** 주소와 포트는 숫자 중간에서 나뉘지 않게 한 덩어리로 둔다. 긴 이름은 접힌다 */
 const Ends = ({ who, where }: { who: string; where: string }) =>
-  <span className="dx-mono"><span className="dx-end">{who} →</span> <span className={where.length <= 21 ? 'dx-end dx-nw' : 'dx-end'}>{where}</span></span>
+  <span className="dx-mono"><span className="dx-end">{who} →</span> <span className={where.length <= 21 ? 'dx-end dx-nw' : 'dx-end'}>{(where.match(/:/g)?.length ?? 0) > 1 ? where.split(':').map((x, i) => <span key={i}>{i > 0 && <>:<wbr /></>}{x}</span>) : where}</span></span>
 
 function GroupRow({ g, selected, onPick, lang, t, calm, count }: { g: Group; selected: boolean; onPick: () => void; lang: Lang; t: T; calm: boolean; count: string }) {
   const { who, where } = groupEnds(g, t)
@@ -272,8 +274,8 @@ function GroupRow({ g, selected, onPick, lang, t, calm, count }: { g: Group; sel
 
 const EVERY = 5000       // 화면에 한꺼번에 그릴 HAR 요청의 상한
 
-function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow }: {
-  uploadId: string; d: Diagnosis; f?: Finding; g: Group | null; unsure: boolean; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']
+function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow, onAsk }: {
+  uploadId: string; d: Diagnosis; f?: Finding; g: Group | null; unsure: boolean; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']; onAsk: (text: string) => void
 }) {
   const [flows, setFlows] = useState<Record<string, FlowData>>({})
   useEffect(() => {
@@ -297,23 +299,23 @@ function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow 
     }))
     return (
       <section className="dx-card dx-pic"><h2>{t('flow.requests')} <small>{t('evidence.hint')}</small></h2>
-        <Requests list={list} label={t('flow.requests')} seconds={ms => took(ms, lang)} onOpen={id => onFlow(id, null)} /></section>
+        <Requests list={list} label={t('flow.requests')} seconds={ms => took(ms, lang)} onOpen={id => { const e = entries.find(x => x.session_id === id); onFlow(id, null, e ? `${clean(e.method)} ${clean(e.host)}${pathOf(e.url)}` : '') }} /></section>
     )
   }
   if (!f && g) {
     const data = flows[g.session_id]
-    const flow = data?.packets.length ? drawOne(data, data.session.src_ip === g.server && data.session.dst_ip !== g.server ? data.session.dst_ip : data.session.src_ip, unsure || d.partial ? 'unk' : 'ok', lang, t, onFlow) : null
-    const title = t(unsure ? 'flow.title.seen' : d.partial ? 'flow.normal.partial' : 'flow.normal')
+    const calm = isPartlyRead(d)
+    const flow = data?.packets.length ? drawOne(data, data.session.src_ip === g.server && data.session.dst_ip !== g.server ? data.session.dst_ip : data.session.src_ip, unsure || calm ? 'unk' : 'ok', lang, t, onFlow) : null
+    const title = t(unsure ? 'flow.title.seen' : calm ? 'flow.normal.partial' : 'flow.normal')
     const one = <div><h2>{title} <small>{t('evidence.hint')}</small></h2>{flow && <FlowPicture flow={flow} label={title} tall={150} />}</div>
     return (
-      <section className="dx-card dx-pic"><div className={unsure ? 'dx-pair' : 'dx-pair dx-one'}>{one}
-        {unsure && <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(undefined, t)} label={t('flow.example')} example /></div>}</div></section>
+      <section className="dx-card dx-pic"><div className="dx-pair dx-with-hosts">{one}<Hosts d={d} t={t} lang={lang} onAsk={onAsk} /></div></section>
     )
   }
   if (!f?.evidence.length) return null
   const other = f.compare && flows[f.compare.session_id]
   let beside: Flow | null = null
-  if (f.compare && other?.packets.length) beside = drawOne(other, f.compare.client, d.partial ? 'unk' : 'ok', lang, t, onFlow)
+  if (f.compare && other?.packets.length) beside = drawOne(other, f.compare.client, isPartlyRead(d) ? 'unk' : 'ok', lang, t, onFlow)
   const drawn = drawFinding(f, flows, lang, t, onFlow)
   const state = stateOf(f)
   return (
@@ -337,6 +339,34 @@ function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow 
   )
 }
 
+const PC_ROWS = 20, SERVER_ROWS = 10
+
+/** 이 캡처에 나온 PC와 서버. 신고받은 주소가 들어 있는지 보고, 누르면 그 통신만 찾는다 */
+function Hosts({ d, t, lang, onAsk }: { d: Diagnosis; t: T; lang: Lang; onAsk: (text: string) => void }) {
+  const servers = new Map<string, { ports: Set<string>; names: Set<string> }>()
+  for (const g of [...d.traffic.normal.groups, ...d.traffic.unjudged.groups]) {
+    if (!g.server) continue
+    const s = servers.get(g.server) ?? { ports: new Set<string>(), names: new Set<string>() }
+    if (g.port && s.ports.size < 5) s.ports.add(portName(g.port, g.proto, lang, g.app) || String(g.port))
+    if (g.name) s.names.add(g.name)
+    servers.set(g.server, s)
+  }
+  const total = Math.max(d.traffic.normal.servers_total, d.traffic.unjudged.servers_total, servers.size)
+  const pcs = d.traffic.pcs.slice(0, PC_ROWS), list = [...servers].slice(0, SERVER_ROWS)
+  return (
+    <div><h2>{t('hosts.title')} <small>{t('hosts.hint')}</small></h2>
+      <div className="dx-hosts">
+        <div><b>{t('hosts.pcs', { n: d.traffic.pcs_total })}</b>
+          <div className="dx-chips">{pcs.map(ip => <button key={ip} className="dx-b dx-mono" onClick={() => onAsk(ip)}>{ip}</button>)}
+            {d.traffic.pcs_total > pcs.length && <span className="dx-t2">{t('hosts.more.pcs', { n: d.traffic.pcs_total - pcs.length })}</span>}</div></div>
+        <div><b>{t('hosts.servers', { n: total })}</b>
+          <ul>{list.map(([ip, s]) => <li key={ip}><button className="dx-b dx-mono" onClick={() => onAsk(ip)}>{ip}</button>
+            <span className="dx-t2">{[[...s.ports].join(', '), ...[...s.names].slice(0, 1)].filter(Boolean).join(' · ')}</span></li>)}</ul>
+          {total > list.length && <span className="dx-t2">{t('hosts.more.servers', { n: total - list.length })}</span>}</div>
+      </div></div>
+  )
+}
+
 const stateOf = (f: Finding): 'bad' | 'slow' | 'unk' => {
   if (f.category !== 'failure' || f.confidence === 'inconclusive') return 'unk'
   return isSlow(f.kind) ? 'slow' : 'bad'
@@ -349,15 +379,14 @@ const pathOf = (url: string) => clean(url.replace(/^\w+:\/\/[^/?#]*/, '').replac
 interface AnswerProps {
   d: Diagnosis; f?: Finding; g: Group | null; unsure: boolean; asked: string; byAddress: boolean
   t: T; lang: Lang; har: boolean; file: string; hostOf: HostOf
-  copy: (text: string) => void; onPick: (i: number) => void; onAsk: (text: string) => void
+  copy: (text: string) => void; onPick: (i: number) => void
 }
 
-const PCS_SHOWN = 12
 /** 펼칠 것이 있는 할 일 */
 const canOpen = (s: Step) => s.command_status !== 'none' || s.notices.length > 0
 const localStep = (text: string): Step => ({ text, text_msg: undefined as never, command: '', stop_command: '', command_status: 'none', where: '', notices: [], notices_msg: [] })
 
-function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf, copy, onPick, onAsk }: AnswerProps) {
+function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf, copy, onPick }: AnswerProps) {
   const places = placeLimits(d), s = d.search, result = modeOfSearch(d), info = f?.category === 'info'
   const lines = (list: Limit[]) => list.map(x => limitText(x, d, lang))
   let title = '', lead = '', body: string[] = [], steps: Step[], cannot: string[] = []
@@ -371,7 +400,8 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
     title = say(lang, f.title_msg, f.title)
     body = f.why.slice(0, 2).map((x, i) => say(lang, f.why_msg?.[i], x))
     // 근거가 모자란 결론은 실패처럼 읽히지 않게, 판단할 수 없다는 말을 먼저 한다
-    if (f.category === 'failure' && f.confidence === 'inconclusive') { lead = title; title = t('answer.unsure') }
+    if (isUnsure(f)) { lead = title; title = t(unsureTitle(d)); body = body.slice(0, 1) }
+    if (f.kind === 'tls_alert') body = [body[0], tlsMeaning(f, t)]
     cannot = f.cannot_tell.map((x, i) => say(lang, f.cannot_tell_msg?.[i], x))
     steps = f.next_steps
     if (byAddress) above.push(f.kind.startsWith('dns_') ? t('answer.by_address.dns') : t('answer.by_address', { text: asked }))
@@ -380,7 +410,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
     if (dnsLimit && f.category === 'failure' && stageCell(f, 'dns', lang).state === 'unk') cannot.push(limitText(dnsLimit, d, lang))
   } else if (g) {
     const { who, where } = groupEnds(g, t)
-    title = t(unsure ? 'unjudged.title' : d.partial ? 'normal.partial' : 'answer.search.none')
+    title = t(unsure ? 'unjudged.title' : isPartlyRead(d) ? 'normal.partial' : 'answer.search.none')
     body = [`${who} → ${where}`]
     steps = []
   } else if (s) {
@@ -398,12 +428,11 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
     steps = [...(d.partial ? [localStep(t('steps.resave'))] : mode === 'unsure' ? [localStep(t('steps.both'))] : []), ...d.next_steps]
   }
   if (result === 'unsupported') steps = []
-  if (d.partial) cannot = [t('cannot.unread'), ...cannot]
+  if (isPartlyRead(d)) cannot = [t('cannot.unread'), ...cannot]
 
   const notes = !f && s ? s.notes : []
   const missing = lines(places.body)
   const checked = !f && !g && !s && modeOf(d) === 'none' ? (['tcp', 'dns', 'udp', 'ping', 'har'] as const).filter(k => d.traffic.normal.kinds[k]).map(k => t(`checked.${k}`, { n: d.traffic.normal.kinds[k]! })) : []
-  const pcList = !f && !g && !s ? d.traffic.pcs.slice(0, PCS_SHOWN) : []
   const note = result === 'unsupported' || (g && !f) ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(s ? searchTitle(askedHost(asked)) : title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file }, checked)
   const about = f ?? g, time = about && span(about.first_seen, about.last_seen)
 
@@ -416,7 +445,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
         {lead && <p><b>{lead}</b></p>}
         {body.filter(Boolean).map((x, i) => <p key={i} className="dx-t2">{x}</p>)}
       </div>
-      {places.partly.length > 0 && <div className="dx-partly" role="note"><b>{t('answer.partial')}</b> {lines(places.partly).join(' ')}</div>}
+      {places.partly.length > 0 && <div className="dx-partly" role="note"><b>{t(isPartlyRead(d) ? 'answer.partial' : 'answer.partial.groups')}</b> {lines(places.partly).join(' ')}</div>}
       {missing.length > 0 && <p><b>{t(d.status === 'inconclusive' ? 'answer.missing' : 'answer.limits.title')}:</b> <span className="dx-t2">{missing.join(' ')}</span></p>}
       {notes.map(i => (
         <p key={i} className="dx-noteline"><b>{t('answer.note.short')}</b> <span className="dx-t2">{say(lang, d.findings[i].title_msg, d.findings[i].title)}</span>{' '}
@@ -427,6 +456,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
         <dl className="dx-facts">
           {f.category !== 'security' && <div><dt>{t('fact.side')}</dt><dd>{sideText(f, t)}</dd></div>}
           <div><dt>{t('fact.confidence')}</dt><dd>{t(`conf.${f.confidence}`)}</dd></div>
+          {!har && portName(f.endpoints.dport, f.endpoints.proto, lang) && <div><dt>{t('fact.port')}</dt><dd>{portName(f.endpoints.dport, f.endpoints.proto, lang)}</dd></div>}
           {f.category !== 'security' && <div><dt>{t('fact.scope')}</dt><dd>{[scope(f, lang, har), pcs(f, t)].filter(Boolean).join(' · ')}</dd></div>}
           <div><dt>{t('fact.time')}{f.first_seen !== null && ` (${zone(f.first_seen)})`}</dt><dd className="dx-mono">{time ?? t('time.none')}</dd></div>
           {har && !f.endpoints.dst && <div><dt>{t('col.who')}</dt><dd>{whoWhere(f, t, har, hostOf).where}</dd></div>}
@@ -434,7 +464,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
       )}
       {!f && g && (
         <dl className="dx-facts">
-          <div><dt>{t('fact.scope')}</dt><dd>{[t(unsure ? 'unjudged.count' : d.partial ? 'normal.count.partial' : 'normal.count', { n: g.connections }), g.clients_total ? t('fact.pcs', { n: g.clients_total }) : ''].filter(Boolean).join(' · ')}</dd></div>
+          <div><dt>{t('fact.scope')}</dt><dd>{[t(unsure ? 'unjudged.count' : isPartlyRead(d) ? 'normal.count.partial' : 'normal.count', { n: g.connections }), g.clients_total ? t('fact.pcs', { n: g.clients_total }) : ''].filter(Boolean).join(' · ')}</dd></div>
           <div><dt>{t('fact.time')}{g.first_seen !== null && ` (${zone(g.first_seen)})`}</dt><dd className="dx-mono">{time ?? t('time.none')}</dd></div>
           {g.names_total > 0 && <div><dt>{t('fact.name')}</dt><dd className="dx-mono">{g.name}{g.names_total > 1 && ` +${g.names_total - 1}`}</dd></div>}
         </dl>
@@ -446,12 +476,7 @@ function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf,
         <details className="dx-limits"><summary>{t('answer.limits', { n: places.folded.length })}</summary>
           <ul>{lines(places.folded).map(x => <li key={x}>{x}</li>)}</ul></details>
       )}
-      {steps.length > 0 && <Steps steps={steps} title={t(info ? 'steps.title.note' : 'steps.title')} open={info ? 0 : f ? OPEN_STEPS : Math.max(OPEN_STEPS, steps.findIndex(canOpen) + 1)} t={t} lang={lang} copy={copy} />}
-      {pcList.length > 0 && (
-        <div className="dx-checked"><h2>{t('pcs.title', { n: d.traffic.pcs_total })} <small>{t('pcs.hint')}</small></h2>
-          <div className="dx-chips">{pcList.map(ip => <button key={ip} className="dx-b dx-mono" onClick={() => onAsk(ip)}>{ip}</button>)}
-            {d.traffic.pcs_total > pcList.length && <span className="dx-t2">{t('pcs.more', { n: d.traffic.pcs_total - pcList.length })}</span>}</div></div>
-      )}
+      {steps.length > 0 && <Steps steps={steps} title={t(info ? 'steps.title.note' : 'steps.title')} open={info ? 0 : OPEN_STEPS} t={t} lang={lang} copy={copy} />}
       {note && (
         <div className="dx-handoff">
           <div className="dx-top"><h2>{t('note.title')}</h2><button className="dx-b dx-p" onClick={() => copy(note)}>{t('note.copy')}</button></div>
@@ -467,8 +492,8 @@ function Names({ f, t }: { f: Finding; t: T }) {
   return (
     <div className="dx-names">
       <b>{t('answer.names', { n: f.names_total })}</b> <span className="dx-mono">{f.names.slice(0, NAMES_SHOWN).join(', ')}</span>
-      {rest.length > 0 && <details><summary>{t('answer.names.rest', { n: rest.length })}</summary><div className="dx-mono">{rest.join(', ')}</div></details>}
-      {f.names_total > f.names.length && <p className="dx-t2 dx-s">{t('answer.names.unlisted', { n: f.names_total, m: f.names.length })}</p>}
+      {rest.length > 0 && <details><summary>{t('answer.names.rest', { n: rest.length })}</summary><div className="dx-mono">{rest.join(', ')}</div>
+        {f.names_total > f.names.length && <p className="dx-t2 dx-s">{t('answer.names.unlisted', { n: f.names_total, m: f.names.length })}</p>}</details>}
     </div>
   )
 }
@@ -478,14 +503,17 @@ function Names({ f, t }: { f: Finding; t: T }) {
 const WHERE = new Set(['fortigate', 'linux_server', 'linux', 'windows'])
 
 function Steps({ steps, title, open, t, lang, copy }: { steps: Step[]; title: string; open: number; t: T; lang: Lang; copy: (text: string) => void }) {
+  // 펼칠 것이 있는 할 일만 센다. 글자뿐인 할 일은 늘 보인다
+  const ranks = steps.map((s, i) => canOpen(s) ? i : -1).filter(i => i >= 0)
+  const shown = open <= 0 ? 0 : ranks.length ? (ranks[Math.min(open, ranks.length) - 1] + 1) : 1
   const one = (s: Step, i: number) => {
     const head = <>{s.text_msg ? say(lang, s.text_msg, s.text) : s.text}{WHERE.has(s.where) && <span className="dx-where">{t(`where.${s.where}` as UiKey)}</span>}</>
     // 명령이 없는 할 일은 펼칠 것이 없다
     if (!canOpen(s)) return <p key={i} className="dx-step">{head}</p>
-    return <details key={i} className="dx-step" open={i < open}><summary>{head}</summary><StepBody s={s} t={t} lang={lang} copy={copy} /></details>
+    return <details key={i} className="dx-step" open={i < shown}><summary>{head}</summary><StepBody s={s} t={t} lang={lang} copy={copy} /></details>
   }
   // 낮은 창에서는 나머지 할 일을 전달문 아래로 내린다 (diagnosis.css)
-  const first = Math.max(1, open)
+  const first = Math.max(1, shown)
   return (
     <>
       <div className="dx-steps"><h2>{title}</h2>{steps.slice(0, first).map(one)}</div>
@@ -513,7 +541,7 @@ function StepBody({ s, t, lang, copy }: { s: Step; t: T; lang: Lang; copy: (text
   return (
     <>
       {notices && <p className="dx-t2 dx-s">{notices}</p>}
-      <div className="dx-cmd"><pre>{s.command}</pre><button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy')}</button></div>
+      <div className="dx-cmd"><pre>{s.command.split(' ').map((w, i) => <span key={i}>{i > 0 && ' '}<span className="dx-nw">{w}</span></span>)}</pre><button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy')}</button></div>
     </>
   )
 }

@@ -62,6 +62,7 @@ def test_rules_on_real_answers(ask):  # noqa: F811
         "everything": everything, "servfail": names.cap([(2, 60), (3, 3), (None, 2)], True), "nxdomain": names.cap([(3, 30)], False),
         "udp": made.TestUdpNowAndThen().cap([i % 40 != 3 for i in range(80)], True), "waiting": made.TestStillWaiting().cap(b"/api?wait=25", 8),
         "unread": made.TestUnreadNames().cap(20), "unread_errors": made.TestUnreadNames().cap(20, 2), "html": html, "normal": normal,
+        "short": made.TestShortCapture().cap(), "unread_alone": made.TestUnreadNames().cap(3, 2),
         "cut": names.cap([(2, 5)], True).bytes()[:-20], "nothing": everything.bytes()[:900],
     }
     answers = []

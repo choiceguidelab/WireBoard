@@ -40,6 +40,7 @@ export interface Compare { relation: 'same_server' | 'same_client' | 'nearby'; s
 export interface Group {
   kind: 'tcp' | 'dns' | 'udp' | 'ping' | 'har'; clients_total: number; client: string; server: string; port: number; proto: string
   name: string; name_source: string; names_total: number; connections: number
+  app: 'tls' | 'http' | 'dns' | null; packets: { out: number; in: number } | null
   first_seen: number | null; last_seen: number | null; session_id: string; stages: Stage[]
 }
 export interface Part {

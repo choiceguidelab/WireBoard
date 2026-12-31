@@ -51,7 +51,7 @@ export function FlowPicture({ flow, label, example = false, tall = 96 }: { flow:
           <text className="dx-k dx-m" x={example ? 4 : x1 - 30} y="13">{fit(flow.src, (W - 12) / 2, true)}</text>
           <text className="dx-k dx-m" x={W - 4} y="13" textAnchor="end">{fit(flow.dst, (W - 12) / 2, true)}</text>
           {shapes}
-          {flow.end && <text className="dx-k" x={x2 - 4} y={y + 18} textAnchor="end" style={{ fill: 'var(--bad)' }}>{flow.end}</text>}
+          {flow.end && <text className="dx-k" x={x2 - 4} y={y + 18} textAnchor="end" style={{ fill: `var(--${flow.endState ?? 'bad'})` }}>{flow.end}</text>}
         </svg>
       )
     }}</Sized>
