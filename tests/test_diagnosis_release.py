@@ -79,3 +79,46 @@ class TestStillWaiting:
     def test_problem(self, run, path, waited, before):  # noqa: F811
         """기다릴 시간을 넘겼거나, 그런 말이 없는 요청."""
         assert only(run(self.cap(path, waited, before=before)))["confidence"] == "likely"
+
+
+class TestUdpNowAndThen:
+    """어쩌다 답을 받지 못한 UDP 요청은 접속과 같은 비율로 나누고, 포트에 따라 달라지지 않는다."""
+
+    def cap(self, answers, fixed, gap=10.0, retry=(), port=161, burst=1, reorder=False):
+        cap = Cap()
+        for i, ok in enumerate(answers):
+            for k in range(burst):
+                sp, q = 40000 + (0 if fixed else i * burst + k), b"ask%d.%d" % (i, k)
+                for a in (0, *(retry if not ok else ())):
+                    cap.udp(i * gap + a + k * .001, C, sp, S, port, q)
+                if ok:
+                    cap.udp(i * gap + .05 + (burst - k if reorder else k) * .001, S, port, C, sp, b"re" + q)
+        web(cap, len(answers) * gap + 5, server="203.0.113.9")
+        return cap
+
+    def both(self, run, *args, **k):  # noqa: F811
+        a, b = ([(f["kind"], f["category"], f["affected_sessions"], f["ok_count"], f["title"], f["why"]) for f in run(self.cap(*args, fixed=x, **k))["findings"]
+                 if f["category"] != "security"] for x in (True, False))
+        assert a == b
+        return a
+
+    @pytest.mark.parametrize("gap,retry", [(10, ()), (10, (1, 2)), (4, ()), (1, ())])
+    @pytest.mark.parametrize("n,every,said", [(100, 100, False), (40, 40, False), (400, 100, False), (40, 10, True), (400, 25, True), (6, 3, True)])
+    def test_same_ratio_as_connections(self, run, n, every, said, gap, retry):  # noqa: F811
+        (kind, category, affected, ok, _, why), = self.both(run, [i % every != 1 for i in range(n)], gap=gap, retry=retry)
+        assert (kind, category, affected, ok) == ("udp_no_response", "failure" if said else "info", n // every, n - n // every)
+        assert f"{n}개 중 {n // every}개" in why[0]
+
+    @pytest.mark.parametrize("reorder", [True, False])
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("burst", [2, 7, 60])
+    def test_several_at_once(self, run, burst, fixed, reorder):  # noqa: F811
+        """여러 요청을 한꺼번에 보내고 답도 몰아서 받는다."""
+        fine(run(self.cap([True] * 60, fixed, burst=burst, reorder=reorder)))
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_answered_after_a_retry(self, run, fixed):  # noqa: F811
+        cap = self.cap([True] * 30, fixed)
+        for a, x in ((0, b"late"), (1, b"late"), (2, b"late")):
+            cap.udp(302 + a, C, 40000 if fixed else 45000, S, 161, x)
+        cap.udp(304.1, S, 161, C, 40000 if fixed else 45000, b"relate"); web(cap, 330, server="203.0.113.9"); fine(run(cap))

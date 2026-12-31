@@ -145,7 +145,7 @@ def describe(o: Obs, clients: int, names: list[str]) -> dict:
         return _result(title(".dns" if port == 53 else "", path=path, reason=icmp_reason(ev["kind"]), **{"from": ev["from"]}),
                        ["cannot.udp_icmp"], flow + [sniffer, _todo("step.udp_service", server=server, port=port)])
     if k == "udp_no_response":
-        return _result(title(path=path), ["cannot.where_dropped", "cannot.udp_ignored"], blocked_on_path)
+        return _result(title(".once" if info.get("note") else "", path=path), ["cannot.where_dropped", "cannot.udp_ignored"], blocked_on_path)
     if k == "ping_no_reply":
         return _result(title(client=client, server=server), ["cannot.ping"], [command("sniffer_hosts", client, server)])
 

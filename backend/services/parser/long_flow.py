@@ -400,7 +400,7 @@ class LongDns:
 class Asks:
     """답이 와야 정상인 UDP 통신 하나에서, 답을 받던 때와 답이 끊긴 때. 쓰는 메모리는 고정이다."""
 
-    __slots__ = ("events", "answered", "asks", "sends", "first", "last", "before", "body")
+    __slots__ = ("events", "answered", "asks", "sends", "first", "last", "before", "body", "total", "open", "lost", "reply")
     _MAX_EVENTS = 100
 
     def __init__(self, stored: list = ()):
@@ -409,6 +409,11 @@ class Asks:
         self.asks = self.sends = 0              # 답을 기다리는 요청: 서로 다른 것, 다시 보낸 것까지
         self.first = self.last = self.before = 0.0      # 처음, 마지막, 마지막 바로 앞의 것을 보낸 시각
         self.body = None
+        # 어쩌다 답을 받지 못한 요청. 여러 개를 한꺼번에 보내기도 하므로 답의 수로 짝을 맞춘다
+        self.total = 0                          # 서로 다른 요청의 수
+        self.open: list[list] = []              # 답을 기다리는 요청 [처음, 마지막, 내용, 보낸 수]
+        self.lost: list[tuple] = []             # 답을 받지 못한 요청 (처음, 마지막, 보낸 수, 요청 수)
+        self.reply = None
         for p in stored:
             self.add(p)
 
@@ -422,7 +427,24 @@ class Asks:
             self.asks += not same or not self.sends
             self.sends += 1
             self.before, self.last, self.body = self.last, p.ts, p.payload_hex
+            mine = next((x for x in self.open if x[2] == p.payload_hex), None)
+            if mine:
+                mine[1], mine[3] = p.ts, mine[3] + 1
+                return
+            while self.open and (p.ts - self.open[0][1] >= ASK_WAIT_S or len(self.open) >= 64):
+                self._lose(self.open.pop(0))
+            self.open.append([p.ts, p.ts, p.payload_hex, 1])
+            self.total += 1
             return
+        if self.open:
+            self.open.pop()
+        elif p.payload_hex == self.reply:
+            return                              # 다시 보낸 요청에 답이 또 왔다
+        elif self.lost and p.ts - self.lost[-1][1] < _FORGET_S:
+            a, b, sends, n = self.lost.pop()    # 늦게라도 답이 왔다
+            if n > 1:
+                self.lost.append((a, b, sends - 1, n - 1))
+        self.reply = p.payload_hex
         if self.asks > ASK_TIMES and self.before - self.first >= 1 and p.ts - self.first >= ASK_WAIT_S and len(self.events) < self._MAX_EVENTS:
             self.events.append((False, self.first, self.before, self.asks - 1, self.sends - 1))     # 답은 마지막 요청의 것이다
         self.asks = self.sends = 0
@@ -431,6 +453,14 @@ class Asks:
             self.events[-1] = (True, self.events[-1][1], p.ts, 0, 0)
         elif len(self.events) <= self._MAX_EVENTS:
             self.events.append((True, p.ts, p.ts, 0, 0))
+
+    def _lose(self, one: list) -> None:
+        first, last, _, sends = one
+        n = 1
+        if len(self.lost) >= self._MAX_EVENTS:
+            first, _, before, n = self.lost.pop()
+            sends, n = sends + before, n + 1
+        self.lost.append((first, last, sends, n))
 
     def finish(self) -> list[tuple]:
         return self.events + ([(False, self.first, self.last, self.asks, self.sends)] if self.sends else [])

@@ -330,10 +330,9 @@ class TestUdpStops:
         assert only(run(self.cap([True] * 40 + [False], fixed, retry=(1, 2))))["kind"] == "udp_no_response"
 
     @pytest.mark.parametrize("n", [40, 400])
-    @pytest.mark.parametrize("fixed,retry", [(True, ()), (False, ()), (True, (1, 2))])
-    def test_now_and_then_is_fine(self, run, n, fixed, retry):  # noqa: F811
-        """요청 하나가 어쩌다 답을 받지 못하거나, 캡처가 요청 직후에 끝난다."""
-        fine(run(self.cap([i % 15 != 7 for i in range(n - 1)] + [True], fixed, retry=retry)))
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_ends_right_after_a_request(self, run, n, fixed):  # noqa: F811
+        """캡처가 요청 직후에 끝난다."""
         cap = self.cap([True] * n, fixed); cap.pkts = cap.pkts[:-20]; cap.udp(n * 10, C, 40000 if fixed else 50001, S, 161, b"last"); fine(run(cap))
 
     def test_waiting_for_a_person(self, run):  # noqa: F811
