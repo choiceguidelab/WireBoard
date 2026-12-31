@@ -108,7 +108,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
         total[1] += asked - (1 if q.reply else 0)
     del queries
     seen: Counter = Counter()                               # 세션 -> 지금까지의 관찰 수
-    where: dict[str, tuple] = {}                            # 세기만 한 질의가 있는 세션 -> 마지막 관찰의 묶음
+    where: dict[tuple, tuple] = {}                          # (세기만 한 질의가 있는 세션, 종류) -> 마지막 관찰의 묶음
     missing: dict[tuple, set] = defaultdict(set)            # (서버, 확실함) -> 없다고 한 이름들
 
     for (client, name, qtype, server), qs in lookups.items():
@@ -141,7 +141,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
                 _weigh_loss(o, totals)
                 gather.add(o)
                 if sid in more:
-                    where[sid] = gather.key(o)
+                    where[(sid, kind)] = gather.key(o)
 
             if last.reply is None:
                 until = asks[-1][1].until
@@ -194,9 +194,9 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
                           for i, t in last.sent][:4] + ev[1:]
                 add("dns_slow", "likely", "unknown", why, ev, seconds=took, lost=lost[0] if lost else 0,
                     **({"lost_at": (client, server)} if lost else {}))
-    for sid, key in where.items():              # 남기지 않고 세기만 한 문제 질의
-        if more[sid].more:
-            gather.count(key, more[sid].more, more[sid].more_until)
+    for (sid, kind), key in where.items():      # 남기지 않고 세기만 한 문제 질의
+        if kind in more[sid].more:
+            gather.count(key, *more[sid].more[kind])
     out.unjudged -= out.judged
     return out
 

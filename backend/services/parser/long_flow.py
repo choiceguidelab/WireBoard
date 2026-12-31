@@ -16,6 +16,7 @@ from services.payload_extractor.dns_extractor import DNSExtractor
 _MAX_PACKETS = 200          # 연결 하나에서 그대로 두는 패킷 수. 그 뒤는 FlowTail 이 요약한다
 KEEP_SAME = 5               # 모양이 같은 문제는 한 세션에서 이만큼만 남기고 나머지는 센다
 _KEEP_QUERIES = 300
+_KEEP_KIND = 20
 _KEEP_SILENT = 200          # 답을 받지 못한 접속을 하나씩 적는 수
 BASE_BYTES = 4_000          # 세션마다 드는 기본 값
 _TAIL_BYTES = 18_500        # 재어 본 값 (읽는 중 약 18KB)
@@ -261,6 +262,14 @@ class Query:
         self.size = 0                           # 한도에서 뺀 값
 
 
+def _trouble(q: Query) -> str:
+    """질의 하나가 어떤 결론이 될지. 문제가 아니면 빈 글자."""
+    if q.reply is None:
+        return "dns_no_response"
+    kind = {2: "dns_servfail", 3: "dns_nxdomain", 5: "dns_refused"}.get(q.reply[1], "")
+    return kind or ("dns_slow" if q.reply[0] - q.sent[0] >= 1.0 else "")
+
+
 class LongDns:
     """한 포트로 오래 쓰는 UDP DNS 의 200개째부터."""
 
@@ -279,8 +288,8 @@ class LongDns:
         self.ips_cut = False                    # 주소의 상한에 걸려 적지 못한 것이 있다
         self.found: dict[str, tuple] = {}       # 이름 -> 처음 얻은 주소들. 이름으로 찾을 때 쓴다
         self.total = self.lost = self.folded = 0        # 버린 질의 수, 그중 사라진 것, 답을 받은 것
-        self.more = 0                           # 남기지 못한 문제 질의 수
-        self.more_until = 0.0
+        self.kinds: Counter = Counter()         # 종류 -> 남긴 질의 수
+        self.more: dict[str, list] = {}         # 종류 -> 남기지 못한 문제 질의 [수, 마지막 시각, 이름들]
         self.unseen = False
         for p in stored:
             got = read_dns(p)
@@ -378,8 +387,10 @@ class LongDns:
         name = q.key[1]
         if q.reply is None and (name in self.bad_at or self._pay(_NAME_BYTES + len(name))):
             self.bad_at[name] = q.sent[-1]
-        if len(self.kept) < _KEEP_QUERIES:
+        kind = _trouble(q)
+        if len(self.kept) < _KEEP_QUERIES or self.kinds[kind] < _KEEP_KIND:        # 뒤늦게 나타난 종류도 말할 수 있게
             self.kept.append(q)
+            self.kinds[kind] += 1
             if q.reply is not None:
                 self.answered[q.key] = q
             return
@@ -387,8 +398,12 @@ class LongDns:
         self.total += len(q.sent)
         self.lost += len(q.sent) - (q.reply is not None)
         self.folded += q.reply is not None
-        self.more += 1
-        self.more_until = q.sent[-1]
+        if not kind:
+            return
+        more = self.more.setdefault(kind, [0, 0.0, set()])
+        more[0], more[1] = more[0] + 1, q.sent[-1]
+        if name not in more[2] and self._pay(_NAME_BYTES + len(name)):
+            more[2].add(name)
 
     def finish(self) -> None:
         for q in () if self.unseen else [*self.pending.values()]:

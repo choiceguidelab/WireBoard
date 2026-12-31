@@ -35,6 +35,7 @@ from utils.urls import split_url
 logger = logging.getLogger(__name__)
 
 MAX_FINDINGS = 50
+_MAX_NAMES = 20         # 결론 하나에 적는 이름의 수
 _FOLD_PORTS = 20        # 한 서버의 이만큼 많은 포트에서 실패하면 하나로 묶는다 (PortScanDetector 기준과 같음)
 _FOLD_HOSTS = 5         # 한 클라이언트가 이만큼 많은 서버에서 답을 못 받으면 공통 원인으로 묶는다
 
@@ -898,7 +899,7 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
     clients = {o.target.client for o in obs}.union(*(x.clients for x in rests))
     raw_names = dict.fromkeys(n for o in obs if (n := o.info.get("name")))
     for x in rests:
-        raw_names.update(dict.fromkeys(x.names))
+        raw_names.update(dict.fromkeys(sorted(x.names)))
     names = list(dict.fromkeys(map(wording.clean, raw_names)))
     text = wording.describe(rep, clients=len(clients), names=names)
 
@@ -952,6 +953,8 @@ def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _C
         "next_steps": text["next_steps"],
         "affected_sessions": affected,
         "ok_count": ok,
+        "names": names[:_MAX_NAMES],
+        "names_total": len(names),
         "clients": _addresses(clients),
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
@@ -996,6 +999,7 @@ def _security(sessions, packet_map, findings) -> list[dict]:
                          for s in related if packet_map.get(s.session_id)][:3],
             "cannot_tell": text["cannot_tell"], "next_steps": text["next_steps"],
             "affected_sessions": len(related),
+            "names": [], "names_total": 0,
             "clients": [src] if src else [], "servers": [],
             "first_seen": _real_time(min((s.start_ts for s in related), default=0.0)),
             "last_seen": _real_time(max((s.end_ts for s in related), default=0.0)),

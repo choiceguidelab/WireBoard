@@ -53,6 +53,7 @@
 | `capture` | `{start, end}` 캡처의 처음과 끝. UTC 초. 파일에 날짜가 없으면(상대 시각 로그 등) `null` |
 | `first_seen`, `last_seen` | 그 문제가 있던 처음과 끝. UTC 초 또는 `null`. 연결이 시작된 때가 아니라 일이 있던 때다. 응답 없음은 마지막 재시도까지다 |
 | `clients`, `servers` | 묶인 결론 안의 모든 출발지와 목적지. `endpoints` 와 함께, 해석한 주소만 넣고 아니면 비운다. HAR 의 출발지처럼 모르는 것은 뺀다 |
+| `names`, `names_total` | 묶인 DNS 결론의 이름들(20개까지)과 전체 수. `title` 에 나온 이름이 처음이다. 캡처에서 온 값이라 보이지 않는 글자는 바꿔 적었다. DNS 가 아니면 빈 목록과 0 |
 | 맨 바깥 `next_steps` | `status` 가 `problem` 이 아닐 때 다시 캡처하는 명령. HAR 은 빈 목록 |
 
 `kind`, `category`, `coverage` 는 제품 정의의 '진단 결과 약속'에 더한 것이다.

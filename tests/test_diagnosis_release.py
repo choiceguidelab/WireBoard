@@ -134,3 +134,36 @@ def test_search_for_what_could_not_be_read(ask, others, expected):  # noqa: F811
         web(cap, 10 + i, 50000 + i)
     a, b = ask(cap, D, S)
     assert a["search"]["result"] == expected and b["search"]["result"] == "no_problem"
+
+
+class TestNames:
+    def cap(self, bad, fixed, ok=30):
+        """bad: (답 코드 또는 None, 개수) 들."""
+        cap, i = Cap(), 0
+        for rcode, n in [(0, ok), *bad]:
+            for k in range(n):
+                sp, q = 30000 if fixed else 1024 + i, f"x{rcode}-{k}.example.com"
+                cap.udp(i * 20, C, sp, D, 53, dns(i, q))
+                if rcode is not None:
+                    cap.udp(i * 20 + .02, D, 53, C, sp, dns(i, q, rcode, None if rcode else S))
+                i += 1
+        web(cap, i * 20 + 40, 60000)
+        return cap
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("rcode,n", [(2, 1), (2, 7), (2, 700), (5, 60), (None, 700), (3, 400)])
+    def test_listed_with_the_total(self, run, rcode, n, fixed):  # noqa: F811
+        f = only(run(self.cap([(rcode, n)], fixed)))
+        assert (len(f["names"]), f["names_total"], f["affected_sessions"]) == (min(n, 20), n, n)
+        assert len(set(f["names"])) == len(f["names"]) and f["names"][0] in f["title"]
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_each_kind_has_its_own(self, run, fixed):  # noqa: F811
+        """한 포트에서 오래 이어져 일부만 남겨도, 종류마다 수와 이름이 맞다."""
+        out = run(self.cap([(2, 400), (5, 350), (None, 330)], fixed))
+        assert {f["kind"]: (f["affected_sessions"], f["names_total"]) for f in failed(out)} == {
+            "dns_servfail": (400, 400), "dns_refused": (350, 350), "dns_no_response": (330, 330)}
+
+    def test_others_have_none(self, run):  # noqa: F811
+        cap = Cap(); BAD["refused"](cap, 0, (1000, 5000), 50000, 80); web(cap, 5)
+        f = only(run(cap)); assert (f["names"], f["names_total"]) == ([], 0)

@@ -84,12 +84,12 @@ class Gather:
             b.rest = Rest()
         b.rest.add(o, self.span(o), again)
 
-    def count(self, key: tuple, n: int, until: float) -> None:
+    def count(self, key: tuple, n: int, until: float, names: set) -> None:
         """관찰로 만들지 않고 센 수를 묶음에 더한다."""
         b = self.buckets[key]
         b.rest = b.rest or Rest()
         b.rest.n += n
-        b.rest.more = True
+        b.rest.names |= names
         b.rest.last = until if b.rest.last is None else max(b.rest.last, until)
 
     def take(self) -> list[Obs]:
