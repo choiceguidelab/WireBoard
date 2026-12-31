@@ -8,7 +8,7 @@ import ipaddress
 import logging
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from services.analytics.network_health import _is_one_way_by_design
 from services.attack_detector.beacon_detector import BeaconDetector
@@ -46,8 +46,33 @@ _SECURITY_DETECTORS = (PortScanDetector, BeaconDetector, BruteForceDetector,
                        DDoSDetector, DoSDetector, ExfiltrationDetector)
 
 
+@dataclass
+class Judged:
+    """캡처 하나의 끝난 판정. 찾는 글자가 달라도 같으므로 다시 계산하지 않고 쓴다."""
+    flows: dict
+    findings: list[dict]
+    limits: list[Msg]
+    partial_keys: set[str]
+    status: str
+    partial: bool
+    unread: bool
+    unclear: set            # 다 보지 못한 세션
+    troubled: set           # 어떤 관찰이든 있던 세션
+    pings: set
+    dns: DnsResult
+    ok_counts: Counter
+    clock: "_Clock"
+    capture_time: tuple
+    judged: int
+    unjudged: int
+
+
 def diagnose(capture, query: str | None = None) -> dict:
     """query: 신고받은 주소나 이름. 주면 그 통신에서 찾은 결과를 search 에 더한다."""
+    return answer(capture, judge(capture), query)
+
+
+def judge(capture) -> Judged:
     sessions = capture.sessions
     packet_map = capture.packet_map or {}
     stats = getattr(capture, "capture_stats", None) or {}
@@ -59,7 +84,6 @@ def diagnose(capture, query: str | None = None) -> dict:
     clock, spread = _Clock(sessions, packet_map), _Spread(set())
     gather, tries = Gather(_gather_key, clock.span, _room_key), _Tries()
     hand_over = _HandOver(gather, tries, paths := Paths(), spread)
-    resolved: dict = {}
     udp_silent = ping_ok = 0
     pings: set = set()
     dns = DnsResult()
@@ -76,7 +100,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         ttls = _server_ttls(with_packets, packet_map)
         icmp = _icmp_errors(with_packets, packet_map)
         dns = analyze_dns(with_packets, packet_map, capture_end, gather)
-        resolved, dns_ok, dns_unknown = dns.resolved, dns.judged, dns.unjudged
+        dns_ok, dns_unknown = dns.judged, dns.unjudged
         ok_counts.update({(server, 53): n for server, n in dns.answered.items()})
         for s in with_packets:
             pkts = packet_map[s.session_id]
@@ -118,7 +142,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         kept = [o for o in observations if not (o.info.get("edge") and o.kind in ("tcp_no_response", "dns_no_response"))]
         edge = _how_many(observations) - _how_many(kept)
         observations = kept
-    findings = _group(observations, full=query is not None)
+    findings = _group(observations)
     findings.sort(key=lambda f: f["_order"])
     security = [] if capture.source_type == "har" else _security(sessions, packet_map, findings)
 
@@ -155,10 +179,18 @@ def diagnose(capture, query: str | None = None) -> dict:
     if edge:
         limits.append(say("limit.edge", n=edge))
     findings += security
-    start, end = _capture_time(sessions, with_packets)
+    return Judged(flows=flows, findings=findings, limits=limits, partial_keys=_PARTIAL_LIMITS | vague, status=status, partial=unclear, unread=unread,
+                  unclear=dns_cut | dns.vague | gather.dropped.sessions | (dns.other if "limit.not_dns" in vague else set()),
+                  troubled=set().union(*gather.sessions.values()), pings=pings, dns=dns, ok_counts=ok_counts, clock=clock,
+                  capture_time=_capture_time(sessions, with_packets), judged=judged, unjudged=unjudged)
+
+
+def answer(capture, j: Judged, query: str | None = None) -> dict:
+    """끝난 판정으로 응답을 만든다. j 를 바꾸지 않는다."""
+    findings, limits, flows, dns = j.findings, list(j.limits), j.flows, j.dns
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=unread, unclear=dns_cut | dns.vague | gather.dropped.sessions | (dns.other if "limit.not_dns" in vague else set()), unnamed=bool(dns.broken))
+        found = search(query, capture, findings, flows, unread=j.unread, unclear=j.unclear, unnamed=bool(dns.broken))
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
@@ -169,20 +201,21 @@ def diagnose(capture, query: str | None = None) -> dict:
             for k in ("findings", "notes", "by_address"):
                 found[k] = [place[i] for i in found[k] if i in place]
     hit = found.pop("_hit") if found else None
-    traffic, compare = collect(capture, flows, set().union(*gather.sessions.values()), pings, dns, findings, hit)
-    findings = [{**_finding(*f["_of"], ok_counts, resolved, clock, flows), "compare": x} if "_of" in f else {k: v for k, v in f.items() if k[0] != "_"}
+    traffic, compare = collect(capture, flows, j.troubled, j.pings, dns, findings, hit)
+    start, end = j.capture_time
+    findings = [{**_finding(*f["_of"], j.ok_counts, dns.resolved, j.clock, flows), "compare": x} if "_of" in f else {k: v for k, v in f.items() if k[0] != "_"}
                 for f, x in zip(findings, compare)]
     out = {
-        "status": status,
-        "partial": unclear,
+        "status": j.status,
+        "partial": j.partial,
         "capture": {"start": start, "end": end},
         "capture_limits": limits,
-        "limits": [{**m.as_json(), "partial": m.key in _PARTIAL_LIMITS | vague} for m in limits],
-        "coverage": {"sessions": len(sessions), "judged": judged, "not_judged": unjudged,
+        "limits": [{**m.as_json(), "partial": m.key in j.partial_keys} for m in limits],
+        "coverage": {"sessions": len(capture.sessions), "judged": j.judged, "not_judged": j.unjudged,
                      "connections": sum(r.connections or 1 for r in flows.values())},
         "findings": findings,
         "traffic": traffic,
-        "next_steps": [] if status == "problem" or capture.source_type == "har" else [command("recapture_blank")],
+        "next_steps": [] if j.status == "problem" or capture.source_type == "har" else [command("recapture_blank")],
     }
     if found:
         out["search"] = found
@@ -979,7 +1012,7 @@ def _is_partly_read(s, pkts: list) -> bool:
     return s.packet_count > len(pkts) and not (isinstance(long, LongDns) and not long.unseen)
 
 
-def _group(observations: list[Obs], full: bool) -> list[dict]:
+def _group(observations: list[Obs]) -> list[dict]:
     """결론이 될 묶음들. 순서를 정하고 찾는 데 쓸 값만 담는다. 문장과 증거는 낼 것만 _finding 이 만든다."""
     groups: dict[tuple, list[Obs]] = defaultdict(list)
     many = {_many_of(o) for o in observations if o.info.get("many")}
@@ -1001,8 +1034,8 @@ def _group(observations: list[Obs], full: bool) -> list[dict]:
         note = bool(rep.info.get("note"))
         out.append({
             "kind": rep.kind, "category": "info" if note else "failure", "confidence": rep.confidence, "_of": (rep, obs, rests, affected),
-            "_sessions": {o.session_id for o in obs}.union(*(x.sessions for x in rests)) if full else (),
-            "_names": {o.info["name"] for o in obs if o.info.get("name")}.union(*(x.names for x in rests)) if full else (),
+            "_sessions": {o.session_id for o in obs}.union(*(x.sessions for x in rests)),
+            "_names": {o.info["name"] for o in obs if o.info.get("name")}.union(*(x.names for x in rests)),
             # 확실한 것 먼저, 그 안에서는 못 쓰는 문제 > 느린 문제, 그다음 영향 세션 수
             "_order": (note, rep.confidence == "inconclusive", wording.SEVERITY[rep.kind], -affected, CONF_RANK[rep.confidence], rep.ts)})
     return out
