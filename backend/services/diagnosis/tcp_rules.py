@@ -136,6 +136,7 @@ class _Conn:
         self.data: list = []            # (순번, 패킷, 방향) 새 데이터만
         self.rtx: dict = {"c": {}, "s": {}}      # 방향 -> 순번(seq) -> [(idx, p)]
         self.loss: list[int] = []
+        self.not_lost: list[int] = []            # 서버가 늦게 답해 다시 보낸 요청
         self.top = {"c": None, "s": None}        # 지금까지 본 데이터의 끝
         self.acked = {"c": None, "s": None}      # 상대가 확인해 준 위치
         self.first_ack = {"c": None, "s": None}
@@ -594,6 +595,8 @@ def _judge(c: _Conn, res: FlowResult, target: Target, session,
 
     # ── 7. 서버 응답 ───────────────────────────────────────────────────────
     _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer, rtt, target)
+    if c.not_lost and any(o.kind == "slow_response" for o in res.observations):
+        res.retransmits = [i for i in res.retransmits if i not in c.not_lost]       # 늦은 답을 손실로 또 세지 않는다
 
 
 def _ts_of(c: _Conn, idx: int) -> float:
@@ -783,12 +786,14 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 evidence=([(pending[0], say("ev.request"))] if pending else []) + [(i, say("ev.http", code=code))], code=code)
         if pending:
             wait = p.ts - pending[1].ts
-            if wait >= SLOW_RESPONSE_S and is_request(pending[1]) and pending[1].seq not in c.rtx["c"] \
-                    and p.seq not in c.rtx["s"]:
-                got = c.acked_at(pending[1], i)
+            asked, copies = _asked_again(c, pending[1], i, p.ts)
+            if p.ts - asked.ts >= SLOW_RESPONSE_S and is_request(pending[1]) and p.seq not in c.rtx["s"]:
+                got = c.acked_at(asked, i)
                 known = rtt if c.sure_rtt or rtt is None or rtt < wait * 0.8 else None
-                served = server_time(wait, got, known)
+                served = server_time(p.ts - asked.ts, got, known)
                 if served is not None:
+                    if served >= SLOW_RESPONSE_S and (len(copies) == 1 or asked is pending[1]):
+                        c.not_lost += copies
                     waits.add(served, wait, pending[1].ts, known, request, payload(p), payload_len(p), (pending[0], i))
                 elif unknown is None or wait > unknown[0]:
                     unknown = (wait, pending[0], i)
@@ -867,6 +872,15 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
             add("reset_mid_transfer", "teardown", "likely" if by_server and cut else "inconclusive", side,
                 why=[proof or _ABORTED, note],
                 evidence=[(i, say("ev.last_data"))] + _rst_evidence(c, say("ev.reset")), by="s" if by_server else "c")
+
+
+def _asked_again(c: _Conn, request, before: int, until: float):
+    """(답을 기다린 시간을 셀 요청, 다시 보낸 것의 순번들). 서버가 다시 보내기 전에 받았다고 했으면 첫 요청부터 센다."""
+    copies = [(i, p) for i, p in c.rtx["c"].get(request.seq, ()) if i < before and p.ts <= until]
+    if not copies:
+        return request, []
+    got = c.acked_at(request, copies[0][0])
+    return request if got is not None else copies[-1][1], [i for i, _ in copies]
 
 
 def _pos(c: _Conn, idx: int) -> int:

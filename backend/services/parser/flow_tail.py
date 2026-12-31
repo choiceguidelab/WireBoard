@@ -123,7 +123,7 @@ class _Side:
         self.closed = None          # window 0 을 알린 시각
         self.opened = False         # window 가 0 이 아닌 적이 있음
         self.closed_max = (0.0, 0.0)            # (가장 길게 닫힌 시간, 시작 시각)
-        self.asked = None           # 이쪽의 답을 기다리는 상대 데이터 [시각, 끝, 받았다고 한 시각]
+        self.asked = None           # 이쪽의 답을 기다리는 상대 데이터 [처음 보낸 시각, 끝, 받았다고 한 시각, 답을 세기 시작할 시각, 다시 보낸 수]
         self.request = b""          # 그 요청의 앞부분
         self.waits = Waits()        # 이쪽이 오래 걸린 답들
         self.last_id = None
@@ -322,7 +322,13 @@ class FlowTail:
             if peer.closed is not None or not self._sent_again(me, seq, end, ts, p.ip_id):
                 return False
             self.resent += 1
-            peer.timing = peer.asked = None     # 다시 보낸 것으로는 왕복이나 응답 시간을 재지 않는다
+            peer.timing = None                  # 다시 보낸 것으로는 왕복을 재지 않는다
+            if peer.asked and peer.asked[1] == end:
+                peer.asked[4] += 1
+                if peer.asked[2] is None:       # 앞의 것을 받았다는 말이 없었으면 마지막에 보낸 것부터 센다
+                    peer.asked[3] = ts
+            else:
+                peer.asked = None
             if me.acked is None or not _gt(me.acked, seq):
                 me.recovering = True
                 if me.stuck and me.stuck[0] == seq:
@@ -352,20 +358,22 @@ class FlowTail:
         if peer.timing is None:
             peer.timing = (end, ts)
         if me.asked is not None:                # 상대의 요청에 대한 첫 답
-            asked, _, got = me.asked
+            first, _, got, asked, copies = me.asked
             if ts - asked >= STALL_S:
                 served = server_time(ts - asked, got - asked if got is not None and got < ts else None, me.rtt)
                 if served is not None:
-                    me.waits.add(served, ts - asked, asked, me.rtt, me.request, bytes.fromhex(p.payload_hex), n)
+                    if served >= STALL_S and (copies == 1 or asked == first and copies):
+                        self.resent = max(0, self.resent - copies)      # 답이 늦어 다시 보낸 요청이지 손실이 아니다
+                    me.waits.add(served, ts - first, first, me.rtt, me.request, bytes.fromhex(p.payload_hex), n)
             me.asked = None
         else:
             me.waits.more(n)
         peer.waits.next_request()
         # 작은 데이터만으로는 요청으로 보지 않지만, 큰 요청의 작은 끝 조각은 요청의 일부다
         if peer.asked is not None:
-            peer.asked = [ts, end, None]
+            peer.asked = [ts, end, None, ts, 0]
         elif n >= _REQUEST_MIN or p.payload_hex[:8] in _METHODS:
-            peer.request, peer.asked = bytes.fromhex(p.payload_hex), [ts, end, None]
+            peer.request, peer.asked = bytes.fromhex(p.payload_hex), [ts, end, None, ts, 0]
         if not me.http and p.payload_hex[:8] in _METHODS:
             me.http = True
         if p.payload_hex.startswith("485454502f312e"):      # "HTTP/1."

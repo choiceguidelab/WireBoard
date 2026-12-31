@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """첫 화면에 연결하기 전에 고친 판정과 문장."""
 import pytest
-from test_diagnosis import C, D, S, SYN, Cap, dns, only, run, web  # noqa: F401
-from test_diagnosis_reuse import OneId, good
+from test_diagnosis import ACK, C, D, OK200, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
+from test_diagnosis_reuse import GET, OneId, good
 from test_diagnosis_screen import ask, failed  # noqa: F401
 from test_diagnosis_tries import TestStillFine, query
 
@@ -156,3 +156,51 @@ class TestPort53:
         cap = self.cap(50, ("vpn", 1, False)); cap.udp(0, C, 41000, D, 53, dns(9, "dead.example.com")); cap.udp(2, C, 41000, D, 53, dns(9, "dead.example.com"))
         out = run(cap)
         assert out["status"] == "problem" and only(out)["kind"] == "dns_no_response"
+
+
+class TestSlowReplyWithResend:
+    """답이 늦어 요청을 다시 보낸 것은 손실이 아니라 느린 답이다."""
+
+    def cap(self, n, slow, again=(.3,), reply=5.0, ack="after", long=0, rounds=1):
+        """앞의 slow 개는 again 때 요청을 다시 보내고 reply 초 뒤에 답을 받는다. long: 앞서 정상으로 주고받은 횟수."""
+        cap = Cap()
+        for i in range(n):
+            t = i * 8.0; c = Conn(cap, t, 20000 + i, 80); u = t + .02
+            for _ in range(long if i < slow else 0):
+                c.c(u, GET); c.s(u + .02, OK200); u += .005
+            u += .1
+            if i >= slow:
+                c.c(u, GET); c.s(u + .03, OK200); c.close(u + .1); continue
+            seq = c.cs; c.c(u, GET, ack=ack == "first")
+            for a in again:
+                cap.tcp(u + a, C, c.sp, S, 80, 24, seq, c.ss, GET)
+                if ack != "none":
+                    c.s(u + a + .01, flags=ACK, ack=False)
+            c.s(u + reply, OK200); c.close(u + reply + .1)
+        return cap
+
+    @pytest.mark.parametrize("long", [0, 60])
+    @pytest.mark.parametrize("ack", ["first", "after"])
+    @pytest.mark.parametrize("n,slow", [(6, 6), (20, 6), (200, 6), (200, 200)])
+    def test_told_as_slow(self, run, n, slow, ack, long):  # noqa: F811
+        if long and n == slow:
+            n = slow = 6
+        f = only(run(self.cap(n, slow, ack=ack, long=long)))
+        assert (f["kind"], f["side"], f["confidence"], f["affected_sessions"], f["ok_count"]) == ("slow_response", "server", "likely", slow, n - slow)
+        assert "5.0초" in str(f["why"]) or "4.7초" in str(f["why"])
+
+    @pytest.mark.parametrize("again,reply", [((.3,), .33), ((.3, .9), .93), ((1.0,), 1.03), ((1.0, 3.0), 3.03)])
+    @pytest.mark.parametrize("long", [0, 60])
+    def test_lost_request_is_not_a_slow_server(self, run, again, reply, long):  # noqa: F811
+        """다시 보내자마자 답이 오면 요청이 사라진 것이다."""
+        out = run(self.cap(8, 8, again, reply, ack="none", long=long))
+        assert "slow_response" not in {f["kind"] for f in failed(out)}
+
+    def test_real_loss_is_still_counted(self, run):  # noqa: F811
+        cap = self.cap(20, 6)
+        for i in range(12):
+            c = Conn(cap, 300 + i * 5, 30000 + i, 80); c.c(300.02 + i * 5, GET); seq = c.ss; c.s(300.05 + i * 5, OK200)
+            for a in (.3, .6):
+                cap.tcp(300.05 + a + i * 5, S, 80, C, 30000 + i, 24, seq, c.cs, OK200, ttl=60)
+            c.close(301 + i * 5)
+        assert {f["kind"] for f in failed(run(cap))} == {"slow_response", "packet_loss"}
