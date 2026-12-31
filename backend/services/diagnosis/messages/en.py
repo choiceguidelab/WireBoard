@@ -335,6 +335,7 @@ EN = {
     "why.loss": '{n} of {total} data packets ({rate:%}) were sent again.',
     "why.loss_tail": '{n} of them were counted in the part that is not stored, so those packets cannot be opened.',
     "why.same_shape": 'The same pattern appears {n} times.',
+    "why.on_time": '{n} {n|connection|connections} to the same server and port {n|was|were} set up on time.',
     "why.sometimes_ok": '{n} {n|connection|connections} to the same server and port succeeded, so it does not always fail.',
     "why.security": 'Detection rule {rule}: {detail}',
     # 캡처 한계

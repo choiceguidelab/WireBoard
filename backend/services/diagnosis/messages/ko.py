@@ -335,6 +335,7 @@ KO = {
     "why.loss": '데이터 패킷 {total}개 중 {n}개({rate:%})가 다시 보낸 것입니다.',
     "why.loss_tail": '그중 {n}개는 저장되지 않은 뒷부분에서 센 것이라 패킷을 열어 볼 수 없습니다.',
     "why.same_shape": '같은 모양이 {n}번 보입니다.',
+    "why.on_time": '같은 서버와 포트로 제때 연결된 접속은 {n}개입니다.',
     "why.sometimes_ok": '같은 서버와 포트로 성공한 연결도 {n}개 있어 항상 실패하는 것은 아닙니다.',
     "why.security": '탐지 규칙 {rule}: {detail}',
     # 캡처 한계

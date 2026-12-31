@@ -2,9 +2,9 @@
 """첫 화면에 연결하기 전에 고친 판정과 문장."""
 import pytest
 from test_diagnosis import ACK, C, D, OK200, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
-from test_diagnosis_reuse import GET, OneId, good
+from test_diagnosis_reuse import BAD, GET, OneId, good
 from test_diagnosis_screen import ask, failed  # noqa: F401
-from test_diagnosis_tries import TestStillFine, query
+from test_diagnosis_tries import TestStillFine, query, reply
 
 fine = TestStillFine().fine
 
@@ -204,3 +204,33 @@ class TestSlowReplyWithResend:
                 cap.tcp(300.05 + a + i * 5, S, 80, C, 30000 + i, 24, seq, c.cs, OK200, ttl=60)
             c.close(301 + i * 5)
         assert {f["kind"] for f in failed(run(cap))} == {"slow_response", "packet_loss"}
+
+
+class TestSameNumbers:
+    """문장의 수와 항목의 수가 같다. 모든 결론은 _check_contract 가 함께 본다."""
+
+    @pytest.mark.parametrize("ports", ["new", "same"])
+    @pytest.mark.parametrize("n,every", [(40, 4), (12, 3), (9, 3)])
+    def test_connected_on_time(self, run, n, every, ports):  # noqa: F811
+        cap = Cap()
+        for i in range(n):
+            reply(cap, i * 3, 20000 + (i if ports == "new" else 0), 300, i % every == 1)
+        f = only(run(cap)); ok = n - n // every
+        assert f["ok_count"] == ok and f"제때 연결된 접속은 {ok}개" in f["why"][-1] and not any("성공한 연결" in w for w in f["why"])
+
+    @pytest.mark.parametrize("bad", list(BAD))
+    def test_every_kind_of_failure(self, run, bad):  # noqa: F811
+        """한 서버와 포트에 정상, 그 실패, 늦은 답이 섞여 있다."""
+        cap = Cap()
+        for i in range(20):
+            isn = 1000 + i * 70000, 5000 + i * 90000
+            (BAD[bad] if i % 7 == 3 else BAD["slow_reply"] if i % 7 == 5 else good)(cap, i * 60, isn, 20000 + i, 80)
+        for f in failed(run(cap)):
+            assert f["ok_count"] == 14 or bad == "slow_reply"
+
+    def test_two_ports(self, run):  # noqa: F811
+        cap = Cap()
+        for i in range(24):
+            reply(cap, i * 3, 20000 + i, 300, i % 3 == 1, dp=80 if i % 2 else 443)
+        for f in failed(run(cap)):
+            assert (f["affected_sessions"], f["ok_count"]) == (4, 8) and "연결 4개가" in f["why"][0]

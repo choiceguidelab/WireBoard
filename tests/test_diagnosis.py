@@ -169,6 +169,13 @@ def _check_contract(out, client, uid, h):
         assert set(f["endpoints"]) == {"src", "sport", "dst", "dport", "proto"}
         if f["category"] == "failure":
             assert f["evidence"] and f["affected_sessions"] >= 1
+        # 문장의 수와 항목의 수가 같다
+        for m in f["why_msg"]:
+            n = m["params"].get("n")
+            assert m["key"] not in ("why.sometimes_ok", "why.on_time") or n == f["ok_count"], (f["title"], f["why"], f["ok_count"])
+            assert m["key"] != "why.same_shape" or n == f["affected_sessions"]
+            assert m["key"] != "why.syn_lost" or f["kind"] != "slow_connect" or m["params"]["connections"] <= f["affected_sessions"]
+        assert f["category"] == "security" or f["ok_count"] is None or f["ok_count"] >= 0
         for e in f["evidence"]:
             flow = client.get(f"/api/flow/{uid}", params={"session_id": e["session_id"]}, headers=h).json()
             assert 0 <= e["packet_index"] < len(flow["packets"])

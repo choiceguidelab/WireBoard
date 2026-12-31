@@ -98,11 +98,9 @@ def diagnose(capture, query: str | None = None) -> dict:
         observations = _silent_tries(flows, observations, capture_end)
         _join_waits(observations)
 
-    ok_targets: dict[tuple, int] = defaultdict(int)
     ok_clients: set[str] = set()
     for r in flows.values():
         if r.connected and r.target:
-            ok_targets[(r.target.server, r.target.dport)] += r.connected_n or 1
             ok_counts[(r.target.server, r.target.dport)] += r.fine_n if r.connections else not r.observations
             ok_clients.add(r.target.client)
     ok_counts.subtract(hurt)
@@ -114,7 +112,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         kept = [o for o in observations if not (o.info.get("edge") and o.kind in ("tcp_no_response", "dns_no_response"))]
         edge = len(observations) - len(kept)
         observations = kept
-    findings = _group(observations, ok_targets, ok_counts, resolved, _Clock(sessions, packet_map))
+    findings = _group(observations, ok_counts, resolved, _Clock(sessions, packet_map))
     findings.sort(key=lambda f: f.pop("_order"))
     security = [] if capture.source_type == "har" else _security(sessions, packet_map, findings)
 
@@ -610,14 +608,16 @@ def _loss(flows, observations) -> tuple[list[Obs], Counter]:
         connected = sum(r.connected_n for _, r in items)
         tries = [(sid, r) for sid, r in items if r.syn_n]
         syn = sum(r.syn_n for _, r in tries)
-        late = sum(r.late_n for _, r in tries)
-        worst = max((r.connect_delay for _, r in tries), default=0.0)
         items = [(sid, r) for sid, r in items if r.data_packets and sid not in explained]
         tail = sum(r.tail_resent for _, r in items)
         in_data = sum(r.syn_n for _, r in items)
         resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
-        syn_text = say("why.syn_lost", n=syn, connections=late, seconds=worst)
+
+        def syn_text(ports: set) -> Msg:
+            rs = [r for _, r in tries if r.target.dport in ports]
+            return say("why.syn_lost", n=sum(r.syn_n for r in rs), connections=sum(r.late_n for r in rs), seconds=max(r.connect_delay for r in rs))
+
         if not is_lossy(resent - in_data, total - in_data):
             # 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
             if is_lossy(syn, connected + syn) or is_lossy(resent, total):
@@ -626,7 +626,7 @@ def _loss(flows, observations) -> tuple[list[Obs], Counter]:
                     if n:
                         hurt[(r.target.server, r.target.dport)] += r.late_fine
                         out.append(Obs(
-                            "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text],
+                            "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text({r.target.dport})],
                             [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
                             {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_n, "more": n - 1}, 0.0))
             continue
@@ -637,7 +637,7 @@ def _loss(flows, observations) -> tuple[list[Obs], Counter]:
                 out.append(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
                     [say("why.loss", total=total, n=resent, rate=resent / total)]
-                    + ([syn_text] if syn else [])
+                    + ([syn_text({r.target.dport for _, r in tries})] if syn else [])
                     + ([say("why.loss_tail", n=tail)] if tail else []),
                     stored or [(r.last_index, say("ev.last_stored_loss"))],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total, "more": max(r.resent_n, 1) - 1}, 0.0))
@@ -700,7 +700,7 @@ def _is_partly_read(s, pkts: list) -> bool:
     return s.packet_count > len(pkts) and not (isinstance(long, LongDns) and not long.unseen)
 
 
-def _group(observations: list[Obs], ok_targets: dict, ok_counts: dict, resolved: set, clock: _Clock) -> list[dict]:
+def _group(observations: list[Obs], ok_counts: dict, resolved: set, clock: _Clock) -> list[dict]:
     groups: dict[tuple, list[Obs]] = defaultdict(list)
     for o in observations:
         groups[(*_group_key(o), bool(o.info.get("note")))].append(o)
@@ -712,7 +712,7 @@ def _group(observations: list[Obs], ok_targets: dict, ok_counts: dict, resolved:
         rep = obs[0]
         if rep.kind == "dns_no_response" and rep.target.server in icmp_dns:
             continue
-        out.append(_finding(rep, obs, ok_targets, ok_counts, resolved, clock))
+        out.append(_finding(rep, obs, ok_counts, resolved, clock))
     return out
 
 
@@ -720,7 +720,7 @@ def _addresses(values) -> list[str]:
     return sorted({v for v in map(plain_ip, values) if v}, key=lambda v: (":" in v, ipaddress.ip_address(v)))
 
 
-def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, ok_counts: dict, resolved: set, clock: _Clock) -> dict:
+def _finding(rep: Obs, obs: list[Obs], ok_counts: dict, resolved: set, clock: _Clock) -> dict:
     t = rep.target
     note = bool(rep.info.get("note"))
     # 포트를 다시 쓴 세션은 연결마다, DNS 는 조회마다 센다
@@ -732,9 +732,10 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, ok_counts: dict, resolv
     why = list(rep.why)
     if affected > 1 and rep.kind != "packet_loss":
         why.append(say("why.same_shape", n=affected))
-    ok = ok_targets.get((t.server, t.dport), 0)
-    if rep.stage == "tcp" and ok and rep.kind not in ("many_ports", "client_wide", "many_hosts"):
-        why.append(say("why.sometimes_ok", n=ok))
+    folded = rep.kind in ("many_ports", "client_wide", "many_hosts")
+    ok = None if folded else ok_counts.get((t.server, t.dport), 0)
+    if rep.stage == "tcp" and ok:
+        why.append(say("why.on_time" if rep.kind == "slow_connect" else "why.sometimes_ok", n=ok))
     if rep.kind == "dns_no_response" and rep.info.get("ok_elsewhere"):
         late = rep.info.get("seconds")
         why.append(say("why.dns_elsewhere_late", seconds=late) if late else say("why.dns_elsewhere"))
@@ -760,7 +761,6 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, ok_counts: dict, resolv
     if rep.stage:
         stages[rep.stage] = "failed"
     first, last = clock.seen(obs)
-    folded = rep.kind in ("many_ports", "client_wide", "many_hosts")
     same_port = len({o.target.sport for o in obs}) == 1
     return {
         "kind": rep.kind,
@@ -778,7 +778,7 @@ def _finding(rep: Obs, obs: list[Obs], ok_targets: dict, ok_counts: dict, resolv
         "cannot_tell": text["cannot_tell"],
         "next_steps": text["next_steps"],
         "affected_sessions": affected,
-        "ok_count": None if folded else ok_counts.get((t.server, t.dport), 0),
+        "ok_count": ok,
         "clients": _addresses(o.target.client for o in obs),
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
