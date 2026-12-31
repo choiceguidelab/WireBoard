@@ -16,6 +16,7 @@ from services.payload_extractor.dns_extractor import DNSExtractor
 _MAX_PACKETS = 200          # 연결 하나에서 그대로 두는 패킷 수. 그 뒤는 FlowTail 이 요약한다
 KEEP_SAME = 5               # 모양이 같은 문제는 한 세션에서 이만큼만 남기고 나머지는 센다
 _KEEP_QUERIES = 300
+_KEEP_SILENT = 200          # 답을 받지 못한 접속을 하나씩 적는 수
 BASE_BYTES = 4_000          # 세션마다 드는 기본 값
 _TAIL_BYTES = 18_500        # 재어 본 값 (읽는 중 약 18KB)
 _FORGET_S = 30.0            # DNS 질의의 답을 기다리는 가장 긴 시간
@@ -73,7 +74,8 @@ class LongFlow:
         self.same: Counter = Counter()          # 모양 -> 그 모양의 연결 수
         self.last_ts: dict = {}                 # 모양 -> 마지막으로 본 시각
         self.rest = None                        # 세기만 하고 버린 연결들의 수 (FlowResult)
-        self.starts, self.silent = array("d"), array("d")        # 끝난 접속들의 FlowResult.starts, silent (셋씩 이어서)
+        self.starts, self.silent = array("d"), array("d")        # 끝난 접속들의 FlowResult.starts, silent (넷씩 이어서)
+        self.in_row = False                     # 바로 앞의 접속이 답을 받지 못함
         self.given_up: deque = deque(maxlen=16)         # 답 없이 끝난 접속이 기다리던 확인 번호
         self.late_reply = 0
         self.unseen = False                     # 한도에 걸려 뒷부분을 보지 못함
@@ -217,10 +219,14 @@ class LongFlow:
         """끝난 연결을 판정하고, 답을 받지 못한 접속이 이어지는지 적어 둔다."""
         from services.diagnosis.tcp_rules import analyze_part  # noqa: PLC0415  (순환 참조를 피한다)
         r = analyze_part(self.session, packets, tail, end, {}, first=first, final=False)
-        if self.budget.take(8 * len(r.starts) + 24 * len(r.silent)):
+        if r.silent and not r.starts and self.in_row and len(self.silent) >= 4 * _KEEP_SILENT:
+            self.silent[-3] = r.silent[-1][1]           # 연결된 적 없이 길게 이어지면 마지막 것에 합친다
+            self.silent[-1] += len(r.silent)
+        elif self.budget.take(8 * len(r.starts) + 32 * len(r.silent)):
             self.starts.extend(r.starts)
             for one in r.silent:
                 self.silent.extend(one)
+        self.in_row = bool(r.silent) and not r.starts
         self.late_reply += r.late_reply_n
         if r.silent and packets[-1].ts == r.silent[-1][1]:
             self.given_up.append((packets[-1].seq + 1) & 0xFFFFFFFF)

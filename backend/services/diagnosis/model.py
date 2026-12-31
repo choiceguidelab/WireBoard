@@ -88,7 +88,7 @@ class FlowResult:
     resent_fine: int = 0
     late_reply_n: int = 0           # 클라이언트가 새로 접속한 뒤에야 온 수락
     starts: list = field(default_factory=list)      # 연결된 접속의 시작 시각
-    silent: list = field(default_factory=list)      # 답을 받지 못한 접속마다 (첫 요청, 마지막 요청, 순번만 바꿔 곧바로 또 보냈는가)
+    silent: list = field(default_factory=list)      # 답을 받지 못한 접속마다 (첫 요청, 마지막 요청, 순번만 바꿔 곧바로 또 보냈는가, 접속 수)
 
     def count(self) -> "FlowResult":
         """연결 하나의 결과를 수로도 적는다."""

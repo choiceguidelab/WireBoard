@@ -594,14 +594,15 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
     out = [o for o in observations if o.kind != "tcp_no_response" or o.info.get("edge")]
     for key, asked in tries.items():
         asked.sort()
-        n = sum(not quick for _, _, quick, _ in asked)
+        n = int(sum(count for _, _, quick, count, _ in asked if not quick))
         of = max(total[key], n)         # 양쪽이 번갈아 접속한 세션은 한쪽 이름으로만 세어 있다
         often = is_lossy(n, of) or n >= 2 and n / of > 0.05
         found: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
         for run, seconds, back in _silent_runs(asked, sorted(starts[key]), capture_end):
-            for first, last, quick, sid in run:
+            tried = int(sum(x[3] for x in run))
+            for first, last, quick, count, sid in run:
                 if not (back and quick):        # 연결된 접속 바로 앞의 것은 같은 요청이 두 번 잡힌 것이다
-                    found[sid][back and not often].append((first, last, len(run), seconds))
+                    found[sid][back and not often].append((first, last, tried, seconds, int(count)))
         for sid, groups in found.items():
             late = flows[sid].late_reply_n
             for note, group in enumerate(groups):
@@ -641,13 +642,14 @@ def _silent_obs(kept: list[Obs], group: list[tuple], note: bool) -> list[Obs]:
     for o in obs:
         o.info.pop("more", None)
         o.info["note"] = note
-        _, _, n, seconds = by_first[o.ts]
+        _, _, n, seconds, _ = by_first[o.ts]
         if "gave_up" in o.info:
             o.confidence = "likely"
             if n >= 2 and seconds >= WAIT_S:
                 o.why[0] = say("why.syn_silent_run", n=n, seconds=seconds)
-    if len(group) > len(obs):
-        obs[-1].info.update(more=len(group) - len(obs), more_until=group[-1][1])
+    total = sum(x[4] for x in group)
+    if total > len(obs):
+        obs[-1].info.update(more=total - len(obs), more_until=group[-1][1])
     return obs
 
 

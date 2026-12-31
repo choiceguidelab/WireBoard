@@ -390,7 +390,7 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
         res.judged = True
     ended = part.end is not None and not part.cut       # 마지막 묶음도 끝난 접속이면 이미 적혀 있다
     res.starts = [*long.starts] + ([] if ended else one.starts)
-    res.silent = [*zip(*[iter(long.silent)] * 3)] + ([] if ended else one.silent)
+    res.silent = [*zip(*[iter(long.silent)] * 4)] + ([] if ended else one.silent)
     res.late_reply_n = long.late_reply
     return res
 
@@ -451,7 +451,7 @@ def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, s
         if one.connected:
             one.starts = [items[0][1].ts]
         elif silent:
-            one.silent = [(conn.syn[0][1].ts, conn.syn[-1][1].ts, bool(silent.info.get("quick")))]
+            one.silent = [(conn.syn[0][1].ts, conn.syn[-1][1].ts, bool(silent.info.get("quick")), 1)]
         if silent and not last:
             follows = (conn.syn[-1][1].seq + 1) & _M32
             one.late_reply_n = int(any(p.ack == follows and p.ts >= end and has(p, "SYN") and has(p, "ACK") for _, p in pkts))
