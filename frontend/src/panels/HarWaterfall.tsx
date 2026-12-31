@@ -26,14 +26,6 @@ function fmtMs(ms: number) {
   if (ms >= 1000) return (ms / 1000).toFixed(2) + ' s'
   return ms.toFixed(0) + ' ms'
 }
-function pathOf(url: string) {
-  try {
-    const u = new URL(url)
-    return (u.pathname || '/') + (u.search || '')
-  } catch {
-    return url
-  }
-}
 function statusClass(code: number) {
   if (code >= 500) return 'har-st-5xx'
   if (code >= 400) return 'har-st-4xx'
@@ -134,7 +126,7 @@ export function HarWaterfall({ uploadId, onFlowSelect }: Props) {
               <span className={`har-status ${statusClass(e.status)}`}>{e.status || '—'}</span>
               <span className="har-url">
                 <span className="har-host">{e.host || '—'}</span>
-                <span className="har-path">{pathOf(e.url)}</span>
+                <span className="har-path">{e.path}</span>
               </span>
               <span className="har-size">{e.resp_size > 0 ? fmtBytes(e.resp_size) : '—'}</span>
               <span className="har-time">{fmtMs(e.total_ms)}</span>

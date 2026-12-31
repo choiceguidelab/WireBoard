@@ -56,6 +56,13 @@ class TestAnnotationsPost:
         assert ann["start_ts"] == 1_748_000_005.0
         assert ann["end_ts"] == 1_748_000_065.0
 
+    @pytest.mark.parametrize("start,end,want", [(1e18, 1e18, 422), (5.0, 1e18, 422), (5.0, 32_503_680_000.0, 422), (5.0, 4_102_444_800.0, 201), (0.0, 0.0, 201)])
+    def test_time_must_be_a_date(self, pcap_bytes, start, end, want):
+        client = _make_app()
+        uid, capture_token = _upload(client, pcap_bytes)
+        r = client.post("/api/annotations", json={**_annotation_payload(uid), "start_ts": start, "end_ts": end}, headers={"X-Upload-Token": capture_token})
+        assert r.status_code == want
+
     def test_invalid_uuid_returns_400(self):
         client = _make_app()
         r = client.post("/api/annotations", json={

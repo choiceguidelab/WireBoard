@@ -10,6 +10,7 @@ from utils.capture_auth import check_capture_token
 router = APIRouter()
 
 _MAX_ANNOTATIONS_PER_UPLOAD = 200
+_MAX_TS = 32_503_680_000.0      # 3000-01-01. 이보다 뒤는 날짜로 바꿀 수 없는 컴퓨터가 있다
 
 
 class AnnotationCreate(BaseModel):
@@ -24,6 +25,8 @@ class AnnotationCreate(BaseModel):
             raise ValueError("start_ts must be finite and non-negative")
         if not math.isfinite(self.end_ts) or self.end_ts < self.start_ts:
             raise ValueError("end_ts must be finite and >= start_ts")
+        if self.end_ts >= _MAX_TS:
+            raise ValueError("timestamps must be before the year 3000")
         return self
 
 

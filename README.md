@@ -49,6 +49,7 @@
 
 ### 기타 기능
 
+- **진단 화면 (미리 보기)**: 캡처 전체에서 실패하거나 느린 통신, 이 캡처의 한계, 다음에 할 일을 한 화면에 표시. 한국어·영어. 파일을 연 뒤 `Diagnosis beta` 를 누르거나 주소 뒤에 `?screen=diagnosis` 를 붙여 연다.
 - **GeoIP 지도**: 공격자 IP → 국가 코로플레스 (Plotly choropleth). GeoLite2-Country.mmdb 배치 시 정확도 향상, 없으면 내장 CIDR 폴백 사용.
 - **YARA 탐지**: yara-python 설치 시 패킷 페이로드 스캔. 미설치 시 graceful degrade.
 - **FlowViewer**: 세션별 packet-by-packet (seq/ack/flags/hex) + HTTP 세션 재생 탭
@@ -108,6 +109,7 @@ POST /api/upload  →  POST /api/analyze  →  GET /api/panels/{id}
 | `GET` | `/api/annotations/{upload_id}` | 어노테이션 목록 조회 |
 | `POST` | `/api/annotations` | 어노테이션 저장 |
 | `GET` | `/api/summary/{upload_id}` | 자연어 요약 + 위험 등급 + 방어 권고 |
+| `GET` | `/api/diagnosis/{upload_id}` | 실패한 단계·쪽·증거를 담은 결론 목록 ([설명](docs/diagnosis-api.md)) |
 | `GET` | `/api/geoip/{upload_id}` | 공격자/외부 IP GeoIP 조회 결과 |
 | `GET` | `/api/yara/{upload_id}` | YARA 서명 매칭 결과 |
 | `GET` | `/api/export/{upload_id}` | JSON 내보내기 |
