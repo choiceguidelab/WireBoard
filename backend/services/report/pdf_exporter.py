@@ -1,45 +1,45 @@
 """PdfExporter — 분석 결과 PDF 리포트 생성 (외부 라이브러리 없음)."""
 import tempfile
-import textwrap
 import time
-import unicodedata
 from pathlib import Path
 
+from services.diagnosis.wording import clean
+from services.report.diagnosis_text import diagnosis_lines, security_lines
+from services.report.lines import CODE_SIZE, FOLDED, UNSHOWN, Code, Head, fold, shown
 from utils.constants import APP_VERSION
-
-_UNICODE_ASCII_MAP = {
-    "→": "->", "←": "<-", "↑": "^", "↓": "v", "⇒": "=>", "⇐": "<=",
-    "…": "...", "–": "-", "—": "--", "•": "*", "·": ".", "×": "x",
-}
 
 
 def _pdf_escape(text: str) -> str:
-    for k, v in _UNICODE_ASCII_MAP.items():
-        text = text.replace(k, v)
-    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
-    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+    return shown(text)[0].replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
+_MARGIN, _PAGE_WIDTH, _SIZE = 50, 612, 10
+_ROOM = (_PAGE_WIDTH - 2 * _MARGIN) * 1000 / _SIZE     # 한 줄의 폭 (글자 크기의 1/1000)
+_FONTS = (("F1", "Helvetica"), ("F2", "Helvetica-Bold"), ("F3", "Courier"))
 _LINES_PER_PAGE = 50  # y: 750 → 50, 14pt 간격
 _MAX_PAGES = 20       # 안전 상한 (세션 수천 개 덤프 방지)
 
 
 def _build_pdf(lines: list[str]) -> tuple[bytes, bool]:
-    """최소한의 유효한 PDF (PDF 1.4, Type1 Helvetica) — 멀티페이지 지원.
+    """최소한의 유효한 PDF (PDF 1.4, 기본 글꼴 세 가지) — 멀티페이지 지원. 긴 줄은 다음 줄로 넘긴다.
 
-    Returns (pdf_bytes, truncated) — truncated=True 이면 _MAX_PAGES 초과로 잘렸음.
-    (기존 단일 페이지 51줄 절단 → 페이지네이션으로 교체: 위험 요약 블록이
-    THREAT ASSESSMENT / TOP 10 SESSIONS 를 밀어내지 않는다.)
+    Returns (pdf_bytes, truncated) — truncated=True 이면 _MAX_PAGES 초과로 잘렸음. 잘렸다는 말을 마지막 줄에 적는다.
     """
+    shown_lines = [(type(line) if isinstance(line, (Head, Code)) else str)(shown(line)[0]) for line in lines]
+    lines = [part for line in shown_lines for part in fold(line, _ROOM)]
+    if len(lines) > _LINES_PER_PAGE * _MAX_PAGES:
+        rest = len(lines) - _LINES_PER_PAGE * _MAX_PAGES + 1
+        lines = lines[:_LINES_PER_PAGE * _MAX_PAGES - 1] + [Head(f"The report was cut at {_MAX_PAGES} pages. {rest:,} more lines are not shown.")]
+        truncated = True
+    else:
+        truncated = False
     # 줄들을 페이지 단위로 분할
     pages_lines = [lines[i:i + _LINES_PER_PAGE]
                    for i in range(0, max(len(lines), 1), _LINES_PER_PAGE)]
-    truncated = len(pages_lines) > _MAX_PAGES
-    pages_lines = pages_lines[:_MAX_PAGES]
 
-    # 오브젝트 번호: 1=Catalog, 2=Pages, 3=Font, 이후 페이지당 (Page, Contents) 쌍
+    # 오브젝트 번호: 1=Catalog, 2=Pages, 3~5=Font, 이후 페이지당 (Page, Contents) 쌍
     n_pages = len(pages_lines)
-    page_ids = [4 + 2 * i for i in range(n_pages)]
+    page_ids = [3 + len(_FONTS) + 2 * i for i in range(n_pages)]
 
     objects: list[bytes] = []
     objects.append(b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
@@ -47,9 +47,9 @@ def _build_pdf(lines: list[str]) -> tuple[bytes, bool]:
     objects.append(
         f"2 0 obj\n<< /Type /Pages /Kids [{kids}] /Count {n_pages} >>\nendobj\n".encode()
     )
-    objects.append(
-        b"3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n"
-    )
+    for n, (_, base) in enumerate(_FONTS, 3):
+        objects.append(f"{n} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /{base} /Encoding /WinAnsiEncoding >>\nendobj\n".encode())
+    fonts = " ".join(f"/{name} {n} 0 R" for n, (name, _) in enumerate(_FONTS, 3))
 
     for i, page in enumerate(pages_lines):
         pid = page_ids[i]
@@ -57,14 +57,15 @@ def _build_pdf(lines: list[str]) -> tuple[bytes, bool]:
         text_ops = []
         y = 750
         for line in page:
-            safe = _pdf_escape(line[:100])
-            text_ops.append(f"BT /F1 10 Tf 50 {y} Td ({safe}) Tj ET")
+            font = "F2" if isinstance(line, Head) else "F3" if isinstance(line, Code) else "F1"
+            size = f"{_SIZE * CODE_SIZE:g}" if font == "F3" else _SIZE
+            text_ops.append(f"BT /{font} {size} Tf {_MARGIN} {y} Td ({_pdf_escape(line)}) Tj ET")
             y -= 14
-        stream_bytes = "\n".join(text_ops).encode("latin-1", errors="replace")
+        stream_bytes = "\n".join(text_ops).encode("cp1252")
         objects.append(
             (f"{pid} 0 obj\n"
              f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792]\n"
-             f"   /Contents {cid} 0 R /Resources << /Font << /F1 3 0 R >> >> >>\n"
+             f"   /Contents {cid} 0 R /Resources << /Font << {fonts} >> >> >>\n"
              f"endobj\n").encode()
         )
         objects.append(
@@ -102,9 +103,18 @@ def _build_pdf(lines: list[str]) -> tuple[bytes, bool]:
     return header + body + xref + trailer, truncated
 
 
-def _build_narrative(target_ip: str, sessions: list, attacks: list, annotations: list) -> list[str]:
-    """룰 기반 자동 내러티브 문장 생성 (LLM 없음)."""
-    lines = []
+def _get(s, name, default=0):
+    return s.get(name, default) if isinstance(s, dict) else getattr(s, name, default)
+
+
+def _ends(s, har: bool) -> tuple[str, str]:
+    """HAR 의 주소는 파서가 자리를 채운 것이므로 이름을 쓴다."""
+    return ("Browser", clean((_get(s, "meta", None) or {}).get("hostname") or "?")) if har else (_get(s, "src_ip", "?"), _get(s, "dst_ip", "?"))
+
+
+def _build_narrative(target_ip: str, sessions: list, annotations: list, har: bool) -> list[str]:
+    """캡처의 기간과 크기, 사용자가 남긴 메모."""
+    lines = [Head("=== CAPTURE ===")]
 
     # 분석 기간
     start_ts_list = [s.get("start_ts", 0) if isinstance(s, dict) else getattr(s, "start_ts", 0) for s in sessions]
@@ -116,41 +126,26 @@ def _build_narrative(target_ip: str, sessions: list, attacks: list, annotations:
         start_str = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t_start))
         lines += [
             f"Analysis Period: {start_str}  (duration: {duration_s}s)",
-            f"Target IP: {target_ip}",
+            *([] if har else [f"Target IP: {target_ip}"]),
             f"Total Sessions: {len(sessions)}",
         ]
     else:
-        lines += [f"Target IP: {target_ip}", f"Total Sessions: {len(sessions)}"]
+        lines += [*([] if har else [f"Target IP: {target_ip}"]), f"Total Sessions: {len(sessions)}"]
 
     # 트래픽 요약 — 상위 통신 쌍
     pair_bytes: dict[tuple, int] = {}
     for s in sessions:
-        src = s.get("src_ip") if isinstance(s, dict) else getattr(s, "src_ip", "?")
-        dst = s.get("dst_ip") if isinstance(s, dict) else getattr(s, "dst_ip", "?")
-        byt = (s.get("bytes_sent", 0) + s.get("bytes_recv", 0)) if isinstance(s, dict) else (getattr(s, "bytes_sent", 0) + getattr(s, "bytes_recv", 0))
+        src, dst = _ends(s, har)
+        byt = _get(s, "bytes_sent") + _get(s, "bytes_recv")
         pair_bytes[(src, dst)] = pair_bytes.get((src, dst), 0) + byt
     if pair_bytes:
         top_pair = max(pair_bytes, key=lambda k: pair_bytes[k])
         top_bytes = pair_bytes[top_pair]
         lines.append(f"Top Flow: {top_pair[0]} -> {top_pair[1]}  ({top_bytes:,} bytes)")
 
-    # 공격 탐지 내러티브
-    lines += ["", "=== THREAT ASSESSMENT ==="]
-    if not attacks:
-        lines.append("No attack patterns detected.")
-    else:
-        for atk in attacks:
-            atype = atk.get("attack_type", atk.get("type", "Unknown"))
-            sev = atk.get("severity", "?").upper()
-            mitre = atk.get("mitre_id", "")
-            desc = atk.get("description", "")
-            lines.append(f"[{sev}] {atype} ({mitre})")
-            if desc:
-                lines.append(f"  Detail: {desc[:120]}")
-
     # 마커/코멘트 (있으면)
     if annotations:
-        lines += ["", "=== TIMELINE EVENTS ==="]
+        lines += ["", Head("=== TIMELINE EVENTS ===")]
         for ann in annotations:
             t0 = ann.get("start_ts", 0)
             t1 = ann.get("end_ts", 0)
@@ -163,10 +158,12 @@ def _build_narrative(target_ip: str, sessions: list, attacks: list, annotations:
 
 
 def _ai_block(title: str, para: dict) -> list[str]:
-    """AI 초안 문단 → PDF 줄 (라벨 + 근거 ID + 95자 줄바꿈)."""
+    """AI 초안 문단 → PDF 줄 (라벨 + 근거 ID)."""
     ids = ", ".join(para.get("finding_ids") or [])
-    head = f"{title} (AI-generated draft - review required; based on {ids}):"
-    return [head] + ["  " + w for w in textwrap.wrap(para.get("text", ""), width=95)]
+    return [f"{title} (AI-generated draft - review required; based on {ids}):", "  " + para.get("text", "")]
+
+
+_AI_TITLES = {"executive_summary": "Summary", "incident_narrative": "Incident narrative"}
 
 
 class PdfExporter:
@@ -176,66 +173,30 @@ class PdfExporter:
         attacks = analysis_result.get("attacks", [])
         annotations = analysis_result.get("annotations", [])
 
-        risk = analysis_result.get("risk") or {}
+        diagnosis = analysis_result.get("diagnosis")
+        har = analysis_result.get("source_type") == "har"
 
-        # Executive Summary — 자동 내러티브
         lines = [
-            f"WireBoard {APP_VERSION} - Analysis Report",
+            Head(f"WireBoard {APP_VERSION} - Analysis Report"),
             f"Generated: {time.strftime('%Y-%m-%d %H:%M:%S UTC', time.gmtime())}",
             "=" * 60,
             "",
-            "=== EXECUTIVE SUMMARY ===",
         ]
+        # 맨 앞은 화면과 같은 진단이다. 위험 등급, 연결 점수, NETWORK 판정은 다른 규칙으로 낸 옛 결론이라 싣지 않는다
+        lines += diagnosis_lines(diagnosis, har)
 
-        # Risk grade block (English) — driven by the summary builder when available
-        if risk:
-            grade = risk.get("risk_level", "UNKNOWN")
-            score = risk.get("risk_score", 0)
-            lines.append(f"Risk Grade: {grade}  (score {score}/100)")
-            headline = risk.get("headline", "")
-            if headline:
-                lines.append(f"Verdict: {headline}")
-            factors = risk.get("risk_factors", [])
-            if factors:
-                lines.append("Why this grade:")
-                for f in factors[:6]:
-                    lines.append(f"  - {f.get('factor', '')} (+{f.get('points', 0)}): {f.get('detail', '')}")
-            diagnosis = risk.get("diagnosis", [])
-            if diagnosis:
-                lines.append("Connectivity diagnosis:")
-                for d in diagnosis[:8]:
-                    lines.append(f"  - {d}")
-            recs = risk.get("recommendations", [])
-            if recs:
-                lines.append("Recommended actions:")
-                for rec in recs[:6]:
-                    lines.append(f"  - {rec}")
-            lines.append("")
+        lines += [""] + security_lines(diagnosis, attacks, target_ip, har)
+        # 로컬 LLM 초안 (선택 기능) — 검사 통과한 문단만, 라벨과 근거 ID 를 붙여 보안 탐지 안에 넣는다.
+        # 초안은 옛 요약에서 나오므로, 탐지가 없거나 연결 상태(H)를 근거로 쓴 문단은 진단과 어긋날 수 있어 뺀다.
+        for p in ((analysis_result.get("ai_draft") or {}).get("paragraphs") or []) if attacks and not har else []:
+            if p.get("source") == "llm" and p.get("slot") in _AI_TITLES and not any(str(i).startswith("H") for i in p.get("finding_ids") or []):
+                lines += [""] + _ai_block(_AI_TITLES[p["slot"]], p)
 
-        # 로컬 LLM 초안 (선택 기능) — 검사 통과한 문단만, 라벨과 근거 ID 를 붙여 삽입.
-        # 검사 실패 슬롯은 넣지 않는다 = 위아래 템플릿 서술이 그대로 그 자리를 맡는다.
-        ai = {p["slot"]: p for p in ((analysis_result.get("ai_draft") or {}).get("paragraphs") or [])
-              if p.get("source") == "llm"}
-        if "executive_summary" in ai:
-            lines += _ai_block("Summary", ai["executive_summary"]) + [""]
+        lines += [""] + _build_narrative(target_ip, sessions, annotations, har)
 
-        narrative_lines = _build_narrative(target_ip, sessions, attacks, annotations)
-        if "incident_narrative" in ai:
-            at = narrative_lines.index("=== THREAT ASSESSMENT ===") + 1
-            narrative_lines[at:at] = _ai_block("Incident narrative", ai["incident_narrative"]) + [""]
-        lines += narrative_lines
-
-        # === 진단 상세 (네트워크 vs 앱 / 성능 / 프로토콜 / 캡처 품질) ===
         diag = analysis_result.get("diagnostics") or {}
         if diag:
-            lines += ["", "=== DIAGNOSTICS ==="]
-            v = diag.get("verdict") or {}
-            if v.get("headline"):
-                lines.append(f"Verdict: [{str(v.get('side', '')).upper()}] {v['headline']}")
-            ho = diag.get("health_overall")
-            if ho is not None:
-                lines.append(f"Connection health score: {ho}/100  "
-                             f"(critical {diag.get('critical', 0)}, warning {diag.get('warning', 0)})")
+            lines += ["", Head("=== MEASUREMENTS ==="), "Raw counts for reference. They are not a verdict."]
             ex = diag.get("expert") or {}
             if ex.get("totals"):
                 lines.append(
@@ -259,7 +220,7 @@ class PdfExporter:
                 lines.append(f"  ! capture quality: {w}")
 
         # 기술 상세 — 세션 TOP 10
-        lines += ["", "=== TOP 10 SESSIONS (by bytes) ==="]
+        lines += ["", Head("=== TOP 10 SESSIONS (by bytes) ===")]
         sorted_sessions = sorted(
             sessions,
             key=lambda s: (s.get("bytes_sent", 0) + s.get("bytes_recv", 0)) if isinstance(s, dict)
@@ -267,13 +228,14 @@ class PdfExporter:
             reverse=True,
         )[:10]
         for s in sorted_sessions:
-            src = s.get("src_ip") if isinstance(s, dict) else getattr(s, "src_ip", "?")
-            dst = s.get("dst_ip") if isinstance(s, dict) else getattr(s, "dst_ip", "?")
-            dport = s.get("dst_port") if isinstance(s, dict) else getattr(s, "dst_port", 0)
-            proto = s.get("protocol") if isinstance(s, dict) else getattr(s, "protocol", "?")
-            byt = (s.get("bytes_sent", 0) + s.get("bytes_recv", 0)) if isinstance(s, dict) else (getattr(s, "bytes_sent", 0) + getattr(s, "bytes_recv", 0))
-            lines.append(f"  {src} -> {dst}:{dport} [{proto}]  {byt:,} bytes")
+            (src, dst), byt = _ends(s, har), _get(s, "bytes_sent") + _get(s, "bytes_recv")
+            port = "" if har else f":{_get(s, 'dst_port')} [{_get(s, 'protocol', '?')}]"
+            lines.append(f"  {src} -> {dst}{port}  {byt:,} bytes")
 
+        if any(shown(line)[1] for line in lines):
+            lines.insert(2, UNSHOWN)
+        if any(isinstance(line, Code) and len(fold(line, _ROOM)) > 1 for line in lines):
+            lines.insert(2, FOLDED)
         pdf_bytes, truncated = _build_pdf(lines)
 
         if output_path is None:

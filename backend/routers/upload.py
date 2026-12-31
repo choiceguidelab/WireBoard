@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from services.parser.pcap_parser import PcapParser
 from services.parser.har_parser import HarParser
 from services.parser.fortigate_parser import FortigateParser
+from services.parser.raw_pcap_converter import count_packet_lines
 from services.parser.tcpdump_parser import TcpdumpParser
 from services.normalizer import SessionNormalizer
 from store.session_store import ParsedCapture
@@ -91,6 +92,7 @@ async def upload_file(request: Request, file: UploadFile) -> JSONResponse:
         sessions = None
         pkt_map: dict = {}
         icmp_events: list = []
+        capture_stats: dict = {}
         source_type = None
         raw = b""  # 텍스트 경로에서만 전체 바이트 로드
 
@@ -112,6 +114,7 @@ async def upload_file(request: Request, file: UploadFile) -> JSONResponse:
                                               max_bytes=MAX_UPLOAD_BYTES, size=size)
                 sessions, pkt_map = await loop.run_in_executor(None, _stream)
                 icmp_events = list(p.icmp_events)
+                capture_stats = dict(p.capture_stats)
                 source_type = "pcap"
                 logger.info("pcap 스트리밍 파싱 완료: sessions=%d size=%d", len(sessions), size)
             except (ValueError, KeyError, TypeError) as exc:
@@ -126,10 +129,11 @@ async def upload_file(request: Request, file: UploadFile) -> JSONResponse:
                 raw = _to_utf8(f.read())
             parsed = await loop.run_in_executor(None, _parse_text, raw, parse_warnings)
             if parsed is not None:
-                sessions, pkt_map, icmp_events, source_type = parsed
+                sessions, pkt_map, icmp_events, source_type, capture_stats = parsed
 
         return await _finalize_upload(
             request, ext, sessions, pkt_map, icmp_events, source_type, parse_warnings, raw,
+            capture_stats,
         )
     finally:
         try:
@@ -149,7 +153,7 @@ def _to_utf8(raw: bytes) -> bytes:
 
 
 def _parse_text(raw: bytes, parse_warnings: list):
-    """HAR/FortiGate/tcpdump 순서로 감지·파싱. → (sessions, pkt_map, icmp_events, source_type) | None"""
+    """HAR/FortiGate/tcpdump 순서로 감지·파싱. → (sessions, pkt_map, icmp_events, source_type, capture_stats) | None"""
     for parser in _TEXT_PARSERS:
         if parser.detect(raw):
             try:
@@ -163,7 +167,13 @@ def _parse_text(raw: bytes, parse_warnings: list):
                 icmp_events = list(getattr(parser, "icmp_events", []))
                 logger.info("텍스트 파싱 완료: parser=%s sessions=%d warnings=%d",
                             type(parser).__name__, len(sessions), len(parse_warnings))
-                return sessions, pkt_map, icmp_events, _source_type(parser)
+                stats = dict(getattr(parser, "capture_stats", {}))
+                if not isinstance(parser, HarParser):
+                    missed = count_packet_lines(raw) - len(sessions)
+                    if missed > 0:
+                        stats["damaged"] = missed
+                        parse_warnings.append(f"{missed} packet lines could not be read")
+                return sessions, pkt_map, icmp_events, _source_type(parser), stats
             except (ValueError, KeyError, TypeError, json.JSONDecodeError, ValidationError) as exc:
                 logger.warning("파서 예외: parser=%s error=%s", type(parser).__name__, exc)
                 parse_warnings.append(f"{type(exc).__name__}: {exc}")
@@ -177,11 +187,18 @@ def _convert_and_reparse(raw: bytes, parse_warnings: list):
         return None, None
     pcap_parser = PcapParser()
     parsed = pcap_parser.parse(conv.internal_pcap, parse_warnings=parse_warnings, max_bytes=MAX_TEXT_UPLOAD_BYTES)
-    return conv, (parsed, list(getattr(pcap_parser, "icmp_events", [])))
+    stats = dict(pcap_parser.capture_stats)
+    if conv.lost:
+        stats["damaged"] = stats.get("damaged", 0) + conv.lost
+        parse_warnings.append(f"{conv.lost} packets in the log had missing header or hex lines and were skipped")
+    if conv.cut:
+        stats["cut"] = len(raw)
+        parse_warnings.append("the log ends in the middle of a packet")
+    return conv, (parsed, list(getattr(pcap_parser, "icmp_events", [])), stats)
 
 
 async def _finalize_upload(request, ext, sessions, pkt_map, icmp_events, source_type,
-                           parse_warnings, raw):
+                           parse_warnings, raw, capture_stats=None):
     # FortiGate/tcpdump verbose 로그에 16진수 덤프가 있으면 pcap으로 변환 후 재파싱.
     # 변환 성공 시 실제 바이트 수·포트·플래그가 채워진 고품질 세션으로 교체한다.
     pcap_bytes: bytes | None = None
@@ -190,11 +207,12 @@ async def _finalize_upload(request, ext, sessions, pkt_map, icmp_events, source_
             conv, reparsed = await asyncio.get_running_loop().run_in_executor(
                 None, _convert_and_reparse, raw, parse_warnings)
             if conv is not None:
-                (re_sessions, re_pkt_map), re_icmp = reparsed
+                (re_sessions, re_pkt_map), re_icmp, re_stats = reparsed
                 if re_sessions:
                     sessions = re_sessions
                     pkt_map = re_pkt_map
                     icmp_events = re_icmp
+                    capture_stats = re_stats
                     # 다운로드는 가짜 MAC 없는 export_pcap (내부 재파싱용과 분리)
                     pcap_bytes = conv.export_pcap
                     logger.info("raw→pcap 변환 완료: packets=%d sessions=%d linktype=%d",
@@ -235,6 +253,7 @@ async def _finalize_upload(request, ext, sessions, pkt_map, icmp_events, source_
         packet_map=pkt_map,
         icmp_events=icmp_events,
         capture_token=capture_token,
+        capture_stats=capture_stats or {},
         pcap_bytes=pcap_bytes,
     )
     request.app.state.session_store.put(upload_id, capture)

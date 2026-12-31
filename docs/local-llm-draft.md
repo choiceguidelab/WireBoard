@@ -19,6 +19,7 @@ WireBoard 자체에는 아무것도 추가 설치되지 않습니다 — 이미 
   존재하지 않는 근거 ID, 단정 표현("definitely compromised" 등), 비영어 출력. **하나라도 걸리면 그 문단은 버리고 템플릿 문장을 씁니다.**
 - 통과한 문단은 PDF에 `AI-generated draft - review required; based on F1, S1` 라벨과 함께 들어갑니다.
   수치 표·IOC 목록은 계속 코드가 만듭니다.
+- 초안은 보안 탐지 칸에만 들어갑니다. 탐지된 공격이 없거나 연결 상태(H 로 시작하는 근거)를 쓴 문단은, PDF 맨 앞의 진단과 어긋날 수 있어 넣지 않습니다.
 - 검사 결과(통과/대체 문단 수와 대체 사유)는 서버 로그 `services.narrative.llm_draft`에 남습니다.
 - API: `GET /api/summary/{upload_id}/ai-draft` (X-Upload-Token 필요) — 꺼져 있으면 `{"available": false}`.
 

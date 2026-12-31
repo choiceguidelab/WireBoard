@@ -91,6 +91,7 @@ async def get_har(
             "url": m.get("url", ""),
             "host": m.get("hostname", ""),
             "status": status,
+            "server_ip": m.get("server_ip", ""),
             "mime": m.get("mime", ""),
             "start_offset_ms": start_offset_ms,
             "total_ms": round(total_ms, 1),
