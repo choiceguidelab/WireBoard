@@ -32,7 +32,7 @@ from services.diagnosis.traffic import collect, measure
 from services.parser.har_parser import plain_ip
 from services.parser.long_flow import ASK_PORTS, ASK_TIMES, ASK_WAIT_S, Asks, LongDns
 from services.parser.reply_time import HELD_SHAPE, Paths, Waits, http_path
-from utils.urls import split_url
+from utils.urls import url_path
 
 logger = logging.getLogger(__name__)
 
@@ -92,9 +92,9 @@ def judge(capture) -> Judged:
 
     if capture.source_type == "har":
         baselines = _har_baselines(sessions)
-        har_waits = _har_waits(sessions, baselines)
+        har_waits = _har_waits(sessions, baselines, packet_map)
         for s in sessions:
-            flows[s.session_id] = r = _analyze_har(s, baselines, har_waits)
+            flows[s.session_id] = r = _analyze_har(s, baselines, har_waits, packet_map)
             hand_over(r)
     else:
         ttls = _server_ttls(with_packets, packet_map)
@@ -190,7 +190,7 @@ def answer(capture, j: Judged, query: str | None = None) -> dict:
     findings, limits, flows, dns = j.findings, list(j.limits), j.flows, j.dns
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=j.unread, unclear=j.unclear, unnamed=bool(dns.broken))
+        found = search(query, capture, findings, flows, unread=j.unread, unclear=j.unclear, unnamed=bool(dns.broken), strange=dns.other)
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다
@@ -643,13 +643,13 @@ def _har_baselines(sessions) -> dict[str, list[tuple[float, str]]]:
     return {h: sorted(v)[:2] for h, v in out.items()}      # 자기 자신을 빼고도 하나가 남게 둘을 둔다
 
 
-def _har_waits(sessions, baselines: dict) -> dict[tuple, Waits]:
+def _har_waits(sessions, baselines: dict, packet_map: dict) -> dict[tuple, Waits]:
     """(호스트, 주소)별로 늦은 답을 시간순으로 모아, 되풀이해 기다리는 통신인지 본다."""
     out: dict[tuple, Waits] = defaultdict(Waits)
     for s in sorted(sessions, key=lambda x: x.start_ts):
         wait, base = _har_ms(s, "wait"), _har_base(s, baselines)
         if wait is not None and (s.meta or {}).get("status_code"):
-            request, reply = _har_text(s)
+            request, reply = _har_text(s, packet_map)
             out[(s.meta.get("hostname"), http_path(request))].add(
                 (wait - (base or 0)) / 1000, wait / 1000, s.start_ts, None, request, reply, _har_size(s))
     return out
@@ -665,16 +665,17 @@ def _har_size(s) -> int:
     return max(meta.get("resp_size") or 0, meta.get("content_size") or 0)
 
 
-def _har_text(s) -> tuple[bytes, bytes]:
+def _har_text(s, packet_map: dict) -> tuple[bytes, bytes]:
     """패킷과 같은 규칙으로 보도록 요청과 답의 첫 줄 모양을 만든다."""
     meta = s.meta or {}
-    url = split_url(str(meta.get("url") or ""))
-    path = (url.path or "/") + (f"?{url.query}" if url.query else "")
-    return (f"{meta.get('method') or 'GET'} {path} HTTP/1.1".encode("utf-8", "replace")[:512],
+    pkts = packet_map.get(s.session_id)
+    # 기다릴 시간은 ? 뒤에 적힌다. meta 의 주소에는 그 값이 없으므로 요청의 첫 줄에서 읽는다
+    line = payload(pkts[0]).split(b"\r\n", 1)[0] if pkts else f"{meta.get('method') or 'GET'} {url_path(str(meta.get('url') or ''))} -".encode("utf-8", "replace")
+    return ((line.rpartition(b" ")[0] + b" HTTP/1.1")[:512] if len(line) < 1024 else line[:512],
             f"HTTP/1.1 {meta.get('status_code')} \r\ncontent-type: {meta.get('mime') or ''}".encode("utf-8", "replace")[:256])
 
 
-def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
+def _analyze_har(s, baselines: dict, waits: dict, packet_map: dict) -> FlowResult:
     """HAR 은 브라우저가 적은 기록이라 패킷이 없다. HTTP 상태와 단계별 시간만 본다."""
     meta = s.meta or {}
     # 클라이언트 주소는 기록에 없고, 이름으로 접속한 서버의 dst_ip 는 파서가 채운 자리 값이다. 기록에 적힌 주소가 있으면 그것을 쓴다
@@ -705,7 +706,7 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
             base = _har_base(s, baselines)
             seconds, ev = wait / 1000, [(0, say("ev.request")), (1, say("ev.reply"))]
             text = say("why.har_wait", host=host, seconds=seconds)
-            request, reply = _har_text(s)
+            request, reply = _har_text(s, packet_map)
             same = waits[(meta.get("hostname"), http_path(request))]
             _, held, _ = same.judge()
             shape = Waits.kind(seconds - (base or 0) / 1000, request, reply, _har_size(s))
@@ -904,6 +905,8 @@ def _loss(flows, gather: Gather) -> Counter:
         if r.target and r.connected_n:
             pairs[(r.target.client, r.target.server)].append((sid, r))
     hurt = Counter()
+    late: list[tuple] = []              # SYN 을 다시 보내고서 연결된 세션들
+    often = {(r.target.server, r.target.dport) for sid, r in flows.items() if sid in slow_connects}         # 연결이 늦다고 말할 (서버, 포트)
     for items in pairs.values():
         connected = sum(r.connected_n for _, r in items)
         tries = [(sid, r) for sid, r in items if r.syn_n]
@@ -914,25 +917,13 @@ def _loss(flows, gather: Gather) -> Counter:
         resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
 
-        by_port: dict[int | None, list] = defaultdict(lambda: [0, 0, 0.0])      # 포트(모두는 None) -> [사라진 SYN, 늦은 연결, 가장 긴 시간]
-        for _, r in tries:
-            for port in (r.target.dport, None):
-                x = by_port[port]
-                x[0], x[1], x[2] = x[0] + r.syn_n, x[1] + r.late_n, max(x[2], r.connect_delay)
-        syn_text = {port: say("why.syn_lost", n=n, connections=late, seconds=longest) for port, (n, late, longest) in by_port.items()}
-
         if not is_lossy(resent - in_data, total - in_data):
             # 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
+            late += tries
             if is_lossy(syn, connected + syn) or is_lossy(resent, total):
-                for sid, r in tries:
-                    n = r.late_fine if sid in slow_connects else r.late_n
-                    if n:
-                        hurt[(r.target.server, r.target.dport)] += r.late_fine
-                        gather.add(Obs(
-                            "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text[r.target.dport]],
-                            [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
-                            {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_n, "more": n - 1}, 0.0))
+                often |= {(r.target.server, r.target.dport) for _, r in tries if r.late_n}
             continue
+        syn_text = [say("why.syn_lost", n=syn, connections=sum(r.late_n for _, r in tries), seconds=max(r.connect_delay for _, r in tries))] if syn else []
         for sid, r in items:
             if r.retransmits or r.tail_resent:
                 hurt[(r.target.server, r.target.dport)] += r.resent_fine
@@ -940,10 +931,25 @@ def _loss(flows, gather: Gather) -> Counter:
                 gather.add(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
                     [say("why.loss", total=total, n=resent, rate=resent / total)]
-                    + ([syn_text[None]] if syn else [])
+                    + syn_text
                     + ([say("why.loss_tail", n=tail)] if tail else []),
                     stored or [(r.last_index, say("ev.last_stored_loss"))],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total, "more": max(r.resent_n, 1) - 1}, 0.0))
+    # 한 서버와 포트의 연결이 늦다고 말할 때는, 드물게 겪은 PC 도 함께 센다. PC 마다 따로 세면 겪은 PC 가 빠진다
+    by_port: dict[tuple, list] = defaultdict(lambda: [0, 0, 0.0])           # [사라진 SYN, 늦은 연결, 가장 긴 시간]
+    late = [(sid, r, (r.target.server, r.target.dport)) for sid, r in late if (r.target.server, r.target.dport) in often]
+    for _, r, where in late:
+        x = by_port[where]
+        x[0], x[1], x[2] = x[0] + r.syn_n, x[1] + r.late_n, max(x[2], r.connect_delay)
+    for sid, r, where in late:
+        n = r.late_fine if sid in slow_connects else r.late_n
+        if n:
+            hurt[where] += r.late_fine
+            lost, connections, longest = by_port[where]
+            gather.add(Obs(
+                "slow_connect", r.target, sid, "likely", "unknown", "tcp", [say("why.syn_lost", n=lost, connections=connections, seconds=longest)],
+                [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
+                {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_n, "more": n - 1}, 0.0))
     return hurt
 
 

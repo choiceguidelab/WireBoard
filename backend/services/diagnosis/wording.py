@@ -122,20 +122,21 @@ def describe(o: Obs, clients: int, names: list[str], codes: list[str] = (), tota
 
     if k.startswith("dns_"):
         nslookup = command("nslookup", server)
+        pcs = say("who.many_from", client=client, others=clients - 1) if clients > 1 else say("who.one_from")
         if k == "dns_no_response":
             late = info.get("seconds")
             if unsure:
-                head = title(".late", names=name, seconds=late) if late else title(".unsure", names=name)
+                head = title(".late", pcs=pcs, names=name, seconds=late) if late else title(".unsure", pcs=pcs, names=name)
             else:
                 head = title(".server" if info.get("server_dead") else ".some", server=server, names=name,
-                             **({"clients": say("who.many", client=client, others=clients - 1) if clients > 1 else say("who.one", client=client)} if info.get("server_dead") else {}))
+                             **({"clients": say("who.many", client=client, others=clients - 1) if clients > 1 else say("who.one", client=client)} if info.get("server_dead") else {"pcs": pcs}))
             return _result(head, ["cannot.where_dropped"], blocked_on_path + [nslookup])
         if k == "dns_slow":
-            head = title(".lost" if info.get("lost") else "", names=name, server=server, seconds=info["seconds"])
+            head = title(".lost" if info.get("lost") else "", pcs=pcs, names=name, server=server, seconds=info["seconds"])
             if info.get("lost"):
                 return _result(head, ["cannot.dns_lost"], [sniffer, dump, nslookup])
             return _result(head, ["cannot.dns_slow"], [nslookup])
-        head = title(names=name, server=server)
+        head = title(pcs=pcs, names=name, server=server)
         if k == "dns_nxdomain":
             return _result(head, ["cannot.nxdomain"], [nslookup, _todo("step.dns_name")])
         return _result(head, ["cannot.servfail" if k == "dns_servfail" else "cannot.dns_refused"],

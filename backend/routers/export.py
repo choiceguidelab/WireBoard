@@ -235,6 +235,9 @@ async def export_pdf(
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
 
 
+_DOMAIN_SOURCES = (("sni", "TLS SNI"), ("dns_query", "DNS query"), ("host", "HTTP Host"))
+
+
 def _sanitize_csv_cell(value: str) -> str:
     """스프레드시트 수식 인젝션 방지: 수식 시작 문자로 시작하는 값 앞에 탭 접두사 추가."""
     if value and value[0] in ("=", "+", "-", "@", "\t", "\r", "|", "%"):
@@ -268,16 +271,19 @@ async def export_ioc(
         else:
             src_ip = getattr(attack, "src_ip", "") or ""
             attack_type = getattr(attack, "attack_type", "Unknown")
+        if attack_type == "CommFailure":        # 접속 실패다. 공격한 쪽이 아니다
+            continue
         if src_ip and src_ip not in seen_ips:
             seen_ips[src_ip] = attack_type
 
-    # 도메인 수집: session.meta의 sni / dns_query / host 필드
-    seen_domains: dict[str, str] = {}  # domain -> attack_type (출처 표시용)
+    # 도메인 수집: session.meta 의 필드. 출처에는 그 이름을 본 곳을 적는다
+    seen_domains: dict[str, str] = {}  # domain -> 출처
     for session in capture.sessions:
         meta = session.meta or {}
-        domain = meta.get("sni") or meta.get("dns_query") or meta.get("host") or ""
-        if domain and domain not in seen_domains:
-            seen_domains[domain] = "Beacon"
+        for key, source in _DOMAIN_SOURCES:
+            if meta.get(key):
+                seen_domains.setdefault(str(meta[key]), source)
+                break
 
     # CSV 생성
     buf = io.StringIO()

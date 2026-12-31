@@ -13,7 +13,7 @@ from services.diagnosis.model import payload
 from services.diagnosis.wording import captured
 from services.parser.long_flow import LongDns
 from services.payload_extractor.dns_extractor import DNSExtractor
-from utils.urls import split_url
+from utils.urls import public_url, split_url, url_path
 
 _dns = DNSExtractor()
 _HOST_RE = re.compile(rb"\r\nhost: *([^\r\n:]+)(?::\d+)?\r\n", re.I)
@@ -57,11 +57,11 @@ def _is_broken_range(text: str) -> bool:
     return bool(slash) and address(base) is not None and not any(ch.isalpha() for ch in rest) and bool(rest)
 
 
-def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str], unnamed: bool = False) -> dict:
-    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션. unnamed: 이름을 읽지 못한 질의가 있다."""
+def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str], unnamed: bool = False, strange: set[str] = frozenset()) -> dict:
+    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션. unnamed: 이름을 읽지 못한 질의가 있다. strange: 53번 포트를 쓰지만 DNS 가 아니어서 판단하지 못한 세션."""
     net = parse_range(query)
     ip, name, port, path = parse_query(query) if net is None else (None, "", 0, "")
-    judged = {sid for sid, r in flows.items() if r.judged}
+    judged = {sid for sid, r in flows.items() if r.judged and sid not in strange}
     sessions = capture.sessions
     text = query.strip()
     if net is None and (not ip and not _is_name(name) or not text.isprintable() or _is_broken_range(text)):
@@ -77,8 +77,8 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         unnamed |= hidden
 
     if path and capture.source_type == "har":       # 기록에는 전체 주소가 있으므로 그 요청만 본다
-        hit = {s.session_id for s in sessions if s.session_id in hit
-               and split_url(str((s.meta or {}).get("url") or "")).path.rstrip("/") == path}
+        path = url_path(public_url(text if "://" in text else "//" + text)[0]).rstrip("/")
+        hit = {s.session_id for s in sessions if s.session_id in hit and url_path(str((s.meta or {}).get("url") or "")).rstrip("/") == path}
 
     def related(category: str) -> list[int]:
         return [i for i, f in enumerate(findings) if f["category"] == category and not f["_sessions"].isdisjoint(hit)
@@ -99,7 +99,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
         result, title = "finding", say("search.finding")
     elif rows:
         result, title = "inconclusive", say("search.undecided", text=shown)
-    elif hit & judged and (unread or hit & unclear or _partly_seen(hit, flows, capture)):
+    elif hit & judged and (unread or hit & unclear or _partly_seen(hit, judged, flows, capture)):
         result, title = "inconclusive", say("search.partly_read", text=shown)
     elif hit & judged:
         result, title = "no_problem", say("search.no_problem")
@@ -121,12 +121,12 @@ def _answer(result: str, title, rows=(), sessions: int = 0, judged: int = 0, ste
     return {"result": result, "title": title, "findings": list(rows), "notes": list(notes), "by_address": list(linked), "sessions": sessions, "judged": judged, "next_steps": list(steps), "_hit": hit}
 
 
-def _partly_seen(hit: set[str], flows: dict, capture) -> bool:
+def _partly_seen(hit: set[str], judged: set[str], flows: dict, capture) -> bool:
     """내용이 없는 통신이나 못 본 구간이 있거나, 판단하지 못한 통신이 더 많다."""
     if capture.source_type != "har" and any(not capture.packet_map.get(sid) for sid in hit):
         return True
-    rs = [flows[sid] for sid in hit if sid in flows]
-    return any(r.unclear or r.error for r in rs) or sum(not r.judged for r in rs) > sum(r.judged for r in rs)
+    mine = [sid for sid in hit if sid in flows]
+    return any(flows[sid].unclear or flows[sid].error for sid in mine) or sum(sid not in judged for sid in mine) * 2 > len(mine)
 
 
 def _addresses(s, source: str) -> list[str]:

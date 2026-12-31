@@ -3,6 +3,7 @@ from fastapi import APIRouter, Header, HTTPException, Request
 
 from utils.constants import UUID_RE
 from utils.capture_auth import check_capture_token
+from utils.urls import url_path
 
 router = APIRouter()
 
@@ -88,7 +89,8 @@ async def get_har(
         entries.append({
             "session_id": s.session_id,
             "method": m.get("method", "GET"),
-            "url": m.get("url", ""),
+            "url": m.get("url", ""),            # 파서가 로그인 값과 ? 뒤를 뺀 것
+            "path": url_path(m.get("url", "")),
             "host": m.get("hostname", ""),
             "status": status,
             "server_ip": m.get("server_ip", ""),

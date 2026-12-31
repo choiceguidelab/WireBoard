@@ -139,16 +139,16 @@ class TestUdpNowAndThen:
         assert f["last_seen"] - f["first_seen"] == pytest.approx(10.07, abs=.02)
 
 
-@pytest.mark.parametrize("others,expected", [(1, "inconclusive"), (12, "no_problem")])
-def test_search_for_what_could_not_be_read(ask, others, expected):  # noqa: F811
-    """53번 포트의 DNS 아닌 통신이 대부분이라 전체가 판단 불가면, 그 주소로 찾아도 판단 불가다."""
+@pytest.mark.parametrize("others", [1, 12])
+def test_search_for_what_could_not_be_read(ask, others):  # noqa: F811
+    """53번 포트의 DNS 아닌 통신은, 다른 통신이 많아 전체는 문제없어도 그 주소로 찾으면 판단 불가다."""
     cap = Cap()
     for i in range(5):
         cap.udp(i, C, 45000 + i, D, 53, vpn(i)); cap.udp(i + .02, D, 53, C, 45000 + i, vpn(i + 9))
     for i in range(others):
         web(cap, 10 + i, 50000 + i)
     a, b = ask(cap, D, S)
-    assert a["search"]["result"] == expected and b["search"]["result"] == "no_problem"
+    assert a["search"]["result"] == "inconclusive" and a["search"]["judged"] == 0 and b["search"]["result"] == "no_problem"
 
 
 class TestNames:

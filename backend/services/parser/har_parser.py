@@ -9,7 +9,7 @@ from datetime import datetime
 
 from models.packet import PacketRecord
 from models.session import SessionModel
-from utils.urls import split_url
+from utils.urls import HIDDEN, plain_text, public_url, split_url
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +24,7 @@ _TIMING_PHASES = ("blocked", "dns", "ssl", "connect", "send", "wait", "receive")
 
 _MAX_MS = 30 * 86_400_000.0         # 이보다 긴 시간은 잘못 적힌 것으로 본다
 _FIRST_PORT, _PORTS = 1024, 64_512
+_WRAPPERS = ("view-source:", "blob:", "filesystem:")
 
 
 def status_code(value) -> int:
@@ -126,14 +127,16 @@ class HarParser:
                     skipped += 1
                     continue
                 req = entry.get("request") or {}
-                url = req.get("url", "") or ""
-                if not url:
+                raw = plain_text(req.get("url"))
+                if not raw:
                     skipped += 1
                     continue
-                method = req.get("method", "GET")
-                parsed = split_url(url)
+                method = plain_text(req.get("method", "GET"))
+                _ = split_url(raw).port                 # 형식이 깨진 주소는 여기서 ValueError 로 건너뛴다
+                url, query = public_url(raw)            # 로그인 값과 ? 뒤의 값은 남기지 않는다
+                parsed = split_url(url.partition(":")[2] if url.startswith(_WRAPPERS) else url)
 
-                host = parsed.hostname or ""
+                host = (parsed.hostname or "").replace(HIDDEN, "")
                 scheme = parsed.scheme or "http"
                 port = parsed.port or (443 if scheme == "https" else 80)
 
@@ -159,7 +162,7 @@ class HarParser:
                 status = status_code(resp.get("status"))
                 session_id = str(uuid.uuid4())
 
-                packets = self._build_packets(req, resp, parsed, host, start_ts, end_ts, status)
+                packets = self._build_packets(req, resp, method, (parsed.path or "/") + (f"?{query}" if query else ""), host, start_ts, end_ts, status)
                 if packets:
                     self.packet_map[session_id] = packets
 
@@ -167,7 +170,7 @@ class HarParser:
                 if not isinstance(timings_raw, dict):
                     timings_raw = {}
                 timings = {p: _millis(timings_raw.get(p, -1), -1) for p in _TIMING_PHASES}
-                mime = (resp.get("content") or {}).get("mimeType", "") or ""
+                mime = plain_text((resp.get("content") or {}).get("mimeType"))
                 size = (resp.get("content") or {}).get("size")      # 압축을 푼 크기. bodySize 는 모르면 -1 이다
                 size = size if type(size) is int and size > 0 else 0
 
@@ -207,7 +210,7 @@ class HarParser:
             except Exception as exc:  # 개별 엔트리 실패는 건너뛰고 계속
                 skipped += 1
                 if parse_warnings is not None and len(parse_warnings) < 500:
-                    parse_warnings.append(f"HAR entry {i} skipped: {type(exc).__name__}: {exc}")
+                    parse_warnings.append(f"HAR entry {i} skipped: {type(exc).__name__}")
 
         if skipped and parse_warnings is not None:
             parse_warnings.append(f"HAR: {skipped}/{len(entries)} entries skipped (non-standard/incomplete)")
@@ -227,16 +230,13 @@ class HarParser:
         return ip
 
     @staticmethod
-    def _build_packets(req: dict, resp: dict, parsed, host: str, start_ts: float, end_ts: float, status: int) -> list[PacketRecord]:
+    def _build_packets(req: dict, resp: dict, method: str, path: str, host: str, start_ts: float, end_ts: float, status: int) -> list[PacketRecord]:
         """HAR 엔트리를 요청/응답 2개의 합성 패킷으로 변환 → Flow 뷰어에서 표시 가능."""
         packets: list[PacketRecord] = []
 
         # ── 요청 패킷 (fwd) ──
-        path = parsed.path or "/"
-        if parsed.query:
-            path += "?" + parsed.query
         http_ver = req.get("httpVersion") or "HTTP/1.1"
-        lines = [f"{req.get('method', 'GET')} {path} {http_ver}"]
+        lines = [f"{method} {path} {http_ver}"]
         if host:
             lines.append(f"Host: {host}")
         for h in req.get("headers") or []:
