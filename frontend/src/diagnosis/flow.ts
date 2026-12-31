@@ -2,6 +2,7 @@
 import type { FlowData, FlowPacket } from '../api.ts'
 import type { Finding, Lang } from './types.ts'
 import { say } from './say.ts'
+import { took } from './took.ts'
 import { translator, type T } from './ui.ts'
 
 export interface FlowStep {
@@ -25,13 +26,6 @@ export function fit(text: string, width: number, mono = false): string {
     if (used > width) return `${text.slice(0, Math.max(i - 1, 1))}…`
   }
   return text
-}
-
-export function took(ms: number, lang: Lang): string {
-  if (ms < 1) return '<1 ms'
-  if (ms < 1000) return `${Math.round(ms)} ms`
-  const s = ms / 1000, n = s >= 100 ? String(Math.round(s)) : s.toFixed(1).replace(/\.0$/, '')
-  return lang === 'ko' ? `${n}초` : `${n} s`
 }
 
 const has = (p: FlowPacket, flag: string) => p.flags.includes(flag)
@@ -91,7 +85,7 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   const rows: (FlowStep & { ts: number })[] = shown.map(i => {
     const p = packets[i], e = mine.get(i), text = packetName(p, session.dst_port, lang, seen), note = e ? say(lang, e.note_msg, e.note) : ''
     return {
-      ts: p.ts, time: '', fwd: bySource(p), text, note, state: e ? main_state : 'unk', lost: !!e && LOST.has(f.kind) && p.proto !== 'ICMP',
+      ts: p.ts, time: '', fwd: bySource(p), text, note: note === text ? '' : note, state: e ? main_state : 'unk', lost: !!e && LOST.has(f.kind) && p.proto !== 'ICMP',
       index: String(i + 1), label: [text, note, t('evidence.index', { n: i + 1 })].filter(Boolean).join(' · '), open: () => onOpen(id, i),
     }
   })
@@ -116,6 +110,23 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   return {
     flow: { src: client, dst: port ? `${server.includes(':') ? `[${server}]` : server}:${port}` : server, steps: rows, start: syn ? undefined : t('flow.no_start'), end: silent ? t('flow.no_answer') : undefined },
     others,
+  }
+}
+
+/** 문제를 찾지 못했거나 판단하지 못한 연결 하나 */
+export function drawOne(data: FlowData, client: string, state: 'ok' | 'unk', lang: Lang, t: T, onOpen: Open): Flow {
+  const { packets, session } = data, id = session.session_id, seen = new Set<string>()
+  const list = keyPackets(packets)
+  const left = client || session.src_ip, fwdIsLeft = session.src_ip === left
+  const server = fwdIsLeft ? session.dst_ip : session.src_ip, port = fwdIsLeft ? session.dst_port : session.src_port
+  return {
+    src: left, dst: port ? `${server.includes(':') ? `[${server}]` : server}:${port}` : server,
+    start: session.protocol === 'TCP' && !packets.some(p => has(p, 'SYN')) ? t('flow.no_start') : undefined,
+    end: session.packet_count <= packets.length && packets.length > 0 && packets.every(p => p.direction === packets[0].direction) ? t('flow.no_answer') : undefined,
+    steps: list.map(i => {
+      const p = packets[i], text = packetName(p, fwdIsLeft ? session.dst_port : session.src_port, lang, seen)
+      return { time: relative(p, packets[list[0]], lang), fwd: (p.direction === 'fwd') === fwdIsLeft, text, state, index: String(i + 1), label: `${text} · ${t('evidence.index', { n: i + 1 })}`, open: () => onOpen(id, i) }
+    }),
   }
 }
 

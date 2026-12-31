@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { fit, type Flow, type FlowStep } from './flow'
+import type { Band } from './rules'
 
 /** 칸의 실제 크기. 그림은 이 크기로 다시 그리고, 확대해서 글자를 키우지 않는다 */
 export function Sized({ children, className = '' }: { children: (w: number, h: number) => ReactNode; className?: string }) {
@@ -21,13 +22,13 @@ const COLOR = { ok: 'var(--ok)', bad: 'var(--bad)', slow: 'var(--warn)', unk: 'v
 const onKey = (run: () => void) => (e: KeyboardEvent) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); run() } }
 
 /** 두 주소 사이를 오간 패킷. 도착했는지 모르는 화살표는 중간에서 끊는다 */
-export function FlowPicture({ flow, label, example = false }: { flow: Flow; label: string; example?: boolean }) {
+export function FlowPicture({ flow, label, example = false, tall = 96 }: { flow: Flow; label: string; example?: boolean; tall?: number }) {
   return (
     <Sized className="dx-flow">{(W, H) => {
       const x1 = example ? 22 : 66, x2 = W - (example ? 22 : 40), mid = (x1 + x2) / 2
       const gaps = flow.steps.filter(s => s.gap).length
       const fixed = 32 + (flow.start ? 32 : 0) + gaps * 34 + (flow.end ? 24 : 4)
-      const row = Math.max(26, Math.min(96, (H - fixed) / Math.max(flow.steps.length, 1)))
+      const row = Math.max(26, Math.min(tall, (H - fixed) / Math.max(flow.steps.length, 1)))
       const height = Math.max(fixed + row * flow.steps.length, Math.min(H, 60))
       let y = 30
       const shapes: ReactNode[] = []
@@ -76,6 +77,37 @@ function Arrow({ s, y, row, W, x1, x2 }: { s: FlowStep; y: number; row: number; 
   )
   if (!s.open) return <g>{body}</g>
   return <g className="dx-step-row" tabIndex={0} role="button" aria-label={s.label} onClick={s.open} onKeyDown={onKey(s.open)}><title>{s.label}</title>{body}</g>
+}
+
+/** 문제와 정상 통신이 언제 있었는지. 가로축은 캡처 전체다 */
+export function TimeBand({ bands, start, end, cut, picked, label, unread, clock, onPick }: {
+  bands: Band[]; start: number; end: number; cut: boolean; picked: number | null; label: string; unread: string; clock: (ts: number) => string; onPick: (i: number) => void
+}) {
+  const row = 21, height = bands.length * row + 20
+  return (
+    <div style={{ height }} className="dx-band-box"><Sized>{W => {
+      const left = 126, edge = W - 8, right = cut ? edge - 110 : edge, total = Math.max(end - start, .001)
+      const X = (ts: number) => left + (right - left) * Math.min(1, Math.max(0, (ts - start) / total))
+      return (
+        <svg width={W} height={height} role="group" aria-label={label}>
+          {bands.map((b, i) => {
+            const y = i * row, on = b.id !== null && b.id === picked, id = b.id
+            const body = <>
+              <rect className="dx-hit" x="0" y={y} width={W} height={row - 1} rx="4" />
+              <text className={on ? 'dx-k' : ''} x="4" y={y + 14}>{fit(b.label, left - 12)}</text>
+              <line x1={left} x2={right} y1={y + 10} y2={y + 10} stroke="var(--dline)" />
+              {b.spans.map(([from, to], k) => <rect key={k} x={Math.min(X(from), right - 3)} y={y + 5} width={Math.max(3, X(to) - X(from))} height="10" rx="1.5" fill={COLOR[b.state]} />)}
+            </>
+            return id === null ? <g key={i}>{body}</g>
+              : <g key={i} className={`dx-step-row${on ? ' dx-sel' : ''}`} tabIndex={0} role="button" aria-label={b.label} onClick={() => onPick(id)} onKeyDown={onKey(() => onPick(id))}>{body}</g>
+          })}
+          {cut && <g><rect x={right} y="0" width={edge - right} height={bands.length * row} fill="var(--unk-bg)" /><path d={`M${right} 0V${bands.length * row}`} stroke="var(--warn)" strokeWidth="2" />
+            <text className="dx-k" x={(right + edge) / 2} y={bands.length * row / 2 + 4} textAnchor="middle">{unread}</text></g>}
+          {[0, .25, .5, .75, 1].map(q => <text key={q} x={left + (right - left) * q} y={height - 4} textAnchor={q === 0 ? 'start' : q === 1 ? 'end' : 'middle'}>{clock(start + total * q)}</text>)}
+        </svg>
+      )
+    }}</Sized></div>
+  )
 }
 
 /** HAR 의 요청마다 시작과 걸린 시간 */

@@ -1,9 +1,10 @@
 // 진단 API 의 응답을 표준 입력으로 받아 화면의 규칙 함수를 돌린다. tests/test_first_screen.py 가 부른다.
 import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
-import { drawFinding, example, fit, keyPackets, packetName, took } from '../src/diagnosis/flow.ts'
+import { drawFinding, example, fit, keyPackets, packetName, drawOne } from '../src/diagnosis/flow.ts'
+import { took } from '../src/diagnosis/took.ts'
 import { catalog, render } from '../src/diagnosis/say.ts'
-import { UI } from '../src/diagnosis/ui.ts'
+import { translator, UI } from '../src/diagnosis/ui.ts'
 import type { Diagnosis, Finding, Lang, Msg } from '../src/diagnosis/types.ts'
 
 const input = JSON.parse(readFileSync(0, 'utf8')) as { name: string; har: boolean; d: Diagnosis }[]
@@ -61,6 +62,20 @@ for (const { name, har, d } of input) {
       for (const n of f.names) check(!plain.includes(n), at, '전달문에 이름', n)
     }
   }
+}
+
+// 정상 줄과 시간 띠
+for (const { name, d } of input) for (const lang of ['ko', 'en'] as Lang[]) {
+  const t = translator(lang)
+  for (const part of [d.traffic.normal, d.traffic.unjudged]) for (const g of part.groups) {
+    const texts = [...Object.values(R.groupEnds(g, t)), ...R.STAGES.map(s => R.groupCell(g, s, lang, d.partial).label)]
+    check(texts.every(x => !!x && !JUNK.test(x)) && (lang === 'ko' || !/[가-힣]/.test(texts.join(' '))), name, lang, texts)
+    if (d.partial) check(R.STAGES.every(s => R.groupCell(g, s, lang, true).state !== 'ok'), name, '일부만 읽었는데 초록색')
+  }
+  const bands = R.bandsOf(d, null, lang)
+  check(bands.every(b => !!b.label && b.spans.length > 0) && bands.length <= 8, name, '시간 띠', bands.length)
+  check(bands.every(b => b.id === null || d.findings[b.id].category === 'failure'), name, '참고나 보안 신호를 시간 띠에 그림')
+  check(!d.partial || bands.every(b => b.state !== 'ok'), name, '일부만 읽었는데 시간 띠에 초록색')
 }
 
 // 모르는 종류와 키가 와도 멈추지 않는다

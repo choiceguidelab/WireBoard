@@ -1,6 +1,7 @@
 // 진단 API 의 값을 화면의 자리와 글자로 바꾸는 규칙. 새로 판정하지 않는다. 뜻은 docs/design/first-screen/SPEC.md
-import type { Diagnosis, Evidence, Finding, Lang, Limit, StageName } from './types.ts'
+import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Span, Stage, StageName } from './types.ts'
 import { say } from './say.ts'
+import { took } from './took.ts'
 import { translator, type T, type UiKey } from './ui.ts'
 
 /** 다음에 할 일 가운데 처음부터 펼쳐 둘 개수. 모두 펼치려면 Infinity */
@@ -118,10 +119,54 @@ export function stageCell(f: Finding, stage: StageName, lang: Lang): Cell {
       : typeof seconds === 'number' ? (lang === 'ko' ? `${seconds.toFixed(1)}초` : `${seconds.toFixed(1)} s`) : kindLabel(f.kind, lang))
   }
   if (failed) return cell(SLOW.has(f.kind) ? 'slow' : f.confidence === 'inconclusive' ? 'unk' : 'bad', kindLabel(f.kind, lang))
-  const result = f.stages.find(s => s.name === stage)?.result
-  if (result === 'ok') return cell('ok', t('cell.ok'), t('cell.ok'))
+  const found = f.stages.find(s => s.name === stage), result = found?.result
+  if (result === 'ok') return cell('ok', okText(found, lang), `${t('state.ok')}: ${okText(found, lang)}`)
+  if (found?.unused) return skip('cell.unused')
   if (result === 'not_seen' && f.failed_stage && STAGES.indexOf(stage) > STAGES.indexOf(f.failed_stage)) return skip('cell.not_started')
   return cell('unk', t('cell.not_seen'), t('cell.not_seen'))
+}
+
+const okText = (s: Stage | undefined, lang: Lang) => typeof s?.ms === 'number' ? took(s.ms, lang) : translator(lang)('cell.ok')
+
+/** 정상 줄의 칸. 일부만 읽었으면 초록색을 쓰지 않는다 */
+export function groupCell(g: Group, stage: StageName, lang: Lang, calm: boolean): Cell & { mark: string } {
+  const t = translator(lang), s = g.stages.find(x => x.name === stage)
+  if (s?.unused) return { state: 'skip', mark: MARK.skip, text: '', label: t('cell.unused') }
+  if (s?.result !== 'ok') return { state: 'unk', mark: MARK.unk, text: t('cell.not_seen'), label: t('cell.not_seen') }
+  return { state: calm ? 'unk' : 'ok', mark: MARK.ok, text: okText(s, lang), label: `${t('state.ok')}: ${okText(s, lang)}` }
+}
+
+export function groupEnds(g: Group, t: T): { who: string; where: string } {
+  return {
+    who: g.kind === 'har' ? t('who.browser') : g.client || t('fact.pcs', { n: g.clients_total }),
+    where: g.kind === 'har' ? g.name || endpoint(g.server, g.port) || t('who.no_address') : endpoint(g.server, g.port) || t('who.unknown'),
+  }
+}
+
+/** 상대가 이보다 많거나, 문제 줄과 합쳐 TABLE_ROWS 를 넘으면 정상 통신은 한 줄로 묶는다. 패킷 그림의 자리를 남긴다 */
+export const GROUP_ROWS = 4
+export const TABLE_ROWS = 5
+
+// ── 시간 띠 ──────────────────────────────────────────────────────────────────
+
+export interface Band { id: number | null; label: string; state: 'ok' | 'bad' | 'slow' | 'unk'; spans: Span[] }
+const BAND_ROWS = 6
+
+/** 문제마다 한 줄, 정상 통신 한 줄. 없는 이름은 한 줄로 합친다. 참고는 골랐을 때만 그린다 */
+export function bandsOf(d: Diagnosis, picked: number | null, lang: Lang): Band[] {
+  const t = translator(lang), out: Band[] = []
+  d.findings.forEach((f, i) => {
+    if (!f.spans.length || f.category === 'security' || (f.category === 'info' && i !== picked)) return
+    const same = f.kind === 'dns_nxdomain' ? out.find(b => b.id !== null && d.findings[b.id].kind === f.kind) : undefined
+    if (same) { same.spans = [...same.spans, ...f.spans]; if (i === picked) same.id = i; return }
+    if (out.length >= BAND_ROWS && i !== picked) return
+    const state = f.category === 'info' || f.confidence === 'inconclusive' ? 'unk' : isSlow(f.kind) ? 'slow' : 'bad'
+    out.push({ id: i, label: f.category === 'info' ? t('answer.note.short') : kindLabel(f.kind, lang), state, spans: f.spans })
+  })
+  const { normal, unjudged } = d.traffic
+  if (normal.spans.length) out.push({ id: null, label: t(d.partial ? 'band.read' : 'band.normal'), state: d.partial ? 'unk' : 'ok', spans: normal.spans })
+  if (unjudged.spans.length) out.push({ id: null, label: t('band.unjudged'), state: 'unk', spans: unjudged.spans })
+  return out
 }
 
 // ── 결론과 한계의 자리 ────────────────────────────────────────────────────────
@@ -279,10 +324,11 @@ export function handoff(f: Finding, { d, lang, har, file, byAddress }: NoteConte
 }
 
 /** 고른 줄이 없을 때의 전달문 */
-export function handoffPlain(title: string, why: string, { d, lang, file }: Pick<NoteContext, 'd' | 'lang' | 'file'>): string {
+export function handoffPlain(title: string, why: string, { d, lang, file }: Pick<NoteContext, 'd' | 'lang' | 'file'>, checked: string[] = []): string {
   const t = translator(lang), ko = lang === 'ko', time = span(d.capture.start, d.capture.end, true)
   return [
     `[${ko ? '결론' : 'Finding'}] ${title}`, why ? `[${ko ? '근거' : 'Basis'}] ${why}` : '',
+    ...checked.map(x => `[${ko ? '확인한 것' : 'Checked'}] ${x}`),
     `[${ko ? '시각' : 'Time'}] ${time ? `${time} ${zone(d.capture.start!)}` : t('time.none')}`,
     `[${ko ? '증거' : 'Evidence'}] ${ko ? '파일' : 'File'} "${fileName(file)}"`,
     ...tail(d, lang),

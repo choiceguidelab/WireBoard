@@ -21,7 +21,7 @@ export interface Finding {
   confidence: 'confirmed' | 'likely' | 'inconclusive'
   why: string[]; why_msg: Msg[]
   endpoints: { src: string; sport: number; dst: string; dport: number; proto: string }
-  stages: { name: StageName; result: string }[]
+  stages: Stage[]
   evidence: Evidence[]
   cannot_tell: string[]; cannot_tell_msg: Msg[]
   next_steps: Step[]
@@ -30,6 +30,21 @@ export interface Finding {
   names: string[]; names_total: number
   clients: string[]; servers: string[]
   first_seen: number | null; last_seen: number | null
+  spans: Span[]
+  compare: Compare | null
+}
+export type Span = [start: number, end: number]
+export interface Stage { name: StageName; result: string; ms: number | null; unused: boolean }
+export interface Compare { relation: 'same_server' | 'same_client' | 'nearby'; session_id: string; client: string; server: string; port: number; proto: string }
+/** 문제를 찾지 못했거나 판단하지 못한 통신을 상대마다 묶은 것 */
+export interface Group {
+  kind: 'tcp' | 'dns' | 'udp' | 'ping' | 'har'; clients_total: number; client: string; server: string; port: number; proto: string
+  name: string; name_source: string; names_total: number; connections: number
+  first_seen: number | null; last_seen: number | null; session_id: string; stages: Stage[]
+}
+export interface Part {
+  connections: number; clients_total: number; servers_total: number; groups_total: number
+  kinds: Partial<Record<Group['kind'], number>>; groups: Group[]; spans: Span[]
 }
 export interface Limit extends Msg { partial: boolean }
 export interface Search {
@@ -47,6 +62,7 @@ export interface Diagnosis {
   limits: Limit[]
   coverage: { sessions: number; judged: number; not_judged: number; connections: number }
   findings: Finding[]
+  traffic: { normal: Part; unjudged: Part; pcs: string[]; pcs_total: number }
   next_steps: Step[]
   search?: Search
 }

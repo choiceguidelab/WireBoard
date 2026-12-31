@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { getDiagnosis, getFlow, getHar, HttpError, type FlowData, type HarEntry } from '../api'
-import type { Diagnosis, Evidence, Finding, Lang, Limit, Step } from './types'
+import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Step } from './types'
 import { say } from './say'
 import { translator, type T, type UiKey } from './ui'
-import { drawFinding, example, took } from './flow'
-import { FlowPicture, Requests } from './Picture'
+import { drawFinding, drawOne, example, type Flow } from './flow'
+import { FlowPicture, Requests, TimeBand } from './Picture'
+import { took } from './took'
 import {
-  clock, firstRow, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
+  bandsOf, clock, firstRow, GROUP_ROWS, TABLE_ROWS, groupCell, groupEnds, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
   placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, whoWhere, zone,
 } from './rules'
 import './diagnosis.css'
@@ -47,13 +48,15 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const [sel, setSel] = useState<number | null>(null)
   const [all, setAll] = useState(false)
   const [openNotes, setOpenNotes] = useState(false)
+  const [group, setGroup] = useState<Group | null>(null)
+  const [openGroups, setOpenGroups] = useState(false)
   const [openSecurity, setOpenSecurity] = useState(false)
   const [entries, setEntries] = useState<HarEntry[]>([])
   const search = useRef<AbortController | null>(null)
 
   useEffect(() => {
     const stop = new AbortController()
-    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([])
+    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([]); setGroup(null); setOpenGroups(false)
     getDiagnosis(uploadId, undefined, stop.signal)
       .then(d => { setBase(d); setSel(firstRow(d)) })
       .catch(e => { if (!stop.signal.aborted) setError(e instanceof HttpError ? e.status : 0) })
@@ -65,7 +68,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
 
   const ask = useCallback((text: string) => {
     search.current?.abort()
-    setSearchFailed(false); setOpenNotes(false); setAll(false)
+    setSearchFailed(false); setOpenNotes(false); setAll(false); setGroup(null); setOpenGroups(false)
     const q = text.trim()
     if (!q) { setBusy(false); setFound(null); setSel(base ? firstRow(base) : null); return }
     const stop = search.current = new AbortController()
@@ -133,13 +136,26 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
       : mode === 'none' ? t('ask.none') : t(d.partial ? 'ask.unsure.partial' : 'ask.unsure')
   }
 
-  const pick = (i: number) => setSel(i)
+  const pick = (i: number) => { setSel(i); setGroup(null) }
+  const { normal, unjudged } = d.traffic
+  // 문제가 없으면 첫 통신의 흐름을 보여 준다. 오른쪽 답은 그대로다
+  const problem = picked && !group
+  const trouble = rows.main.length + rows.name.length + rows.address.length
+  const room = !trouble || (normal.groups_total <= GROUP_ROWS && trouble + normal.groups_total <= TABLE_ROWS)
+  const groups = openGroups ? normal.groups : room ? normal.groups.slice(0, GROUP_ROWS) : []
+  const unsure = modeOf(d) === 'unsure' && !problems ? unjudged.groups.slice(0, GROUP_ROWS) : []
+  const shownGroup = group ?? (picked ? null : groups[0] ?? unsure[0] ?? null)
+  const calm = d.partial
+  const groupRow = (g: Group, judged: boolean) => <GroupRow key={`${judged}${g.session_id}`} g={g} selected={g === shownGroup} onPick={() => { setGroup(g); setSel(null) }}
+    lang={lang} t={t} calm={calm || !judged} count={t(!judged ? 'unjudged.count' : calm ? 'normal.count.partial' : 'normal.count', { n: g.connections })} />
+  const hidden = normal.groups_total - groups.length, listed = groups.reduce((n, g) => n + g.connections, 0)
   const row = (i: number) => <Row key={i} f={d.findings[i]} selected={i === sel} onPick={() => pick(i)} lang={lang} t={t} har={har} hostOf={hostOf} />
   const limit = all ? Infinity : MAX_ROWS
-  const judgedKey: UiKey | null = d.search ? null
+  const judgedKey: UiKey | null = d.search || normal.groups.length || unsure.length ? null
     : d.findings.some(f => f.category === 'failure') ? (d.partial ? 'row.judged.partial' : 'row.judged') : (d.partial ? 'row.judged.only.partial' : 'row.judged.only')
+  const bands = bandsOf(d, sel, lang)
   const tryPcs = result === 'inconclusive' || result === 'not_in_capture'
-    ? [...new Set(d.findings.filter(f => f.category !== 'security').flatMap(f => f.clients))].slice(0, 8) : []
+    ? d.traffic.pcs.slice(0, 8) : []
 
   return (
     <div className="dx" lang={lang}>{header}
@@ -147,8 +163,9 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
       <main className="dx-main">
         <form className="dx-ask" role="search" onSubmit={e => { e.preventDefault(); ask(input) }}>
           <label htmlFor="dx-q">{t(har ? 'ask.label.har' : 'ask.label')}</label>
-          <input id="dx-q" value={input} placeholder={t('ask.hint')} autoComplete="off" spellCheck={false} maxLength={300}
+          <input id="dx-q" value={input} placeholder={t('ask.hint')} autoComplete="off" spellCheck={false} maxLength={300} list="dx-pcs"
             onChange={e => { setInput(e.target.value); if (!e.target.value && found) ask('') }} />
+          <datalist id="dx-pcs">{d.traffic.pcs.map(ip => <option key={ip} value={ip} />)}</datalist>
           <button className="dx-b" type="submit">{t('ask.go')}</button>
           {found && <button className="dx-b" type="button" onClick={() => { setInput(''); ask('') }}>{t('ask.clear')}</button>}
           <span className="dx-t2" role="status">{besides}</span>
@@ -171,6 +188,11 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
                   {rows.main.slice(0, limit).map(row)}
                   {rows.main.length > limit && <Line><button className="dx-more" onClick={() => setAll(true)}>{t('row.more', { n: rows.main.length - MAX_ROWS })}</button></Line>}
                   {judgedKey && <Line><span className="dx-pad dx-t2">{t(judgedKey, { n: d.coverage.judged })}</span></Line>}
+                  {groups.map(g => groupRow(g, true))}
+                  {hidden > 0 && !openGroups && <Line><button className="dx-more" onClick={() => setOpenGroups(true)}>▸ {groups.length ? t('normal.rest', { n: hidden, m: t(calm ? 'normal.count.partial' : 'normal.count', { n: normal.connections - listed }) })
+                    : t(calm ? 'normal.fold.partial' : 'normal.fold', { n: normal.servers_total, m: t(calm ? 'normal.count.partial' : 'normal.count', { n: normal.connections }) })}</button></Line>}
+                  {hidden > 0 && openGroups && <Line><span className="dx-pad dx-t2">{t('normal.unlisted', { n: hidden })}</span></Line>}
+                  {unsure.map(g => groupRow(g, false))}
                   {rows.notes.length > 0 && <Line><button className="dx-more" aria-expanded={openNotes} onClick={() => setOpenNotes(v => !v)}>
                     {openNotes ? '▾' : '▸'} {t('row.notes', { n: rows.notes.length })}</button></Line>}
                   {openNotes && rows.notes.map(row)}
@@ -180,10 +202,15 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
                 </tbody>
               </table>
             </section>
-            <PictureCard key={sel ?? 'none'} uploadId={uploadId} d={d} f={picked} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} />
+            {!har && d.capture.start !== null && d.capture.end !== null && bands.length > 0 && (
+              <section className="dx-card dx-when"><h2>{t('band.title')}</h2>
+                <TimeBand bands={bands} start={d.capture.start} end={d.capture.end} cut={d.limits.some(x => x.key === 'limit.cut')} picked={problem ? sel : null}
+                  label={t('band.title')} unread={t('band.unread')} clock={clock} onPick={pick} /></section>
+            )}
+            <PictureCard key={shownGroup?.session_id ?? sel ?? 'none'} uploadId={uploadId} d={d} f={problem ? picked : undefined} g={shownGroup} unsure={!!shownGroup && unjudged.groups.includes(shownGroup)} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} />
           </div>
-          <Answer key={`${sel}-${found?.text ?? ''}`} d={d} f={picked} asked={found?.text ?? ''} byAddress={!!d.search && sel !== null && d.search.by_address.includes(sel)}
-            t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} />
+          <Answer key={`${sel}-${group?.session_id ?? ''}-${found?.text ?? ''}`} d={d} f={picked} g={rows.main.length || rows.grouped ? group : null} unsure={!!group && unjudged.groups.includes(group)} asked={found?.text ?? ''} byAddress={!!d.search && sel !== null && d.search.by_address.includes(sel)}
+            t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} onAsk={ip => { setInput(ip); ask(ip) }} />
         </div>
       </main>
     </div>
@@ -216,26 +243,43 @@ function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; select
   )
 }
 
+function GroupRow({ g, selected, onPick, lang, t, calm, count }: { g: Group; selected: boolean; onPick: () => void; lang: Lang; t: T; calm: boolean; count: string }) {
+  const { who, where } = groupEnds(g, t)
+  const small = [g.kind === 'dns' ? t('normal.dns') : g.kind === 'ping' ? 'ICMP' : g.kind === 'har' ? '' : g.name, count].filter(Boolean).join(' · ')
+  return (
+    <tr className={selected ? 'dx-on' : ''} onClick={onPick}>
+      <td><button className="dx-who" aria-pressed={selected} onClick={e => { e.stopPropagation(); onPick() }}>
+        <span className="dx-mono">{who} → {where}</span><small>{small}</small></button></td>
+      {STAGES.map(s => {
+        const c = groupCell(g, s, lang, calm)
+        return <td key={s}><span className={`dx-tag dx-${c.state}`} title={c.label} aria-label={c.label}>{c.mark}{c.text && ` ${c.text}`}</span></td>
+      })}
+    </tr>
+  )
+}
+
 // ── 패킷 그림 ─────────────────────────────────────────────────────────────────────
 
 const EVERY = 5000       // 화면에 한꺼번에 그릴 HAR 요청의 상한
 
-function PictureCard({ uploadId, d, f, t, lang, har, entries, onFlow }: {
-  uploadId: string; d: Diagnosis; f?: Finding; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']
+function PictureCard({ uploadId, d, f, g, unsure, t, lang, har, entries, onFlow }: {
+  uploadId: string; d: Diagnosis; f?: Finding; g: Group | null; unsure: boolean; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']
 }) {
   const [flows, setFlows] = useState<Record<string, FlowData>>({})
   useEffect(() => {
-    if (!f || har) return
+    if (har) return
     let gone = false
-    for (const id of new Set(f.evidence.map(e => e.session_id))) {
+    const ids = f ? [...f.evidence.map(e => e.session_id), f.compare?.session_id] : [g?.session_id]
+    for (const id of new Set(ids)) {
+      if (!id) continue
       getFlow(uploadId, id).then(x => { if (!gone) setFlows(v => ({ ...v, [id]: x })) }).catch(() => { /* 그리지 못하면 목록으로 남는다 */ })
     }
     return () => { gone = true }
-  }, [uploadId, f, har])
+  }, [uploadId, f, g, har])
 
   if (har) {
     if (!entries.length) return null
-    const picked = new Set(f?.evidence.map(e => e.session_id))
+    const picked = new Set(f ? f.evidence.map(e => e.session_id) : g ? [g.session_id] : [])
     const states = new Map(d.findings.filter(x => x.category === 'failure').reverse().flatMap(x => x.evidence.map(e => [e.session_id, stateOf(x)] as const)))
     const list = entries.slice(0, EVERY).map(e => ({
       id: e.session_id, name: pathOf(e.url), start: e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
@@ -246,7 +290,20 @@ function PictureCard({ uploadId, d, f, t, lang, har, entries, onFlow }: {
         <Requests list={list} label={t('flow.requests')} seconds={ms => took(ms, lang)} onOpen={id => onFlow(id, null)} /></section>
     )
   }
+  if (!f && g) {
+    const data = flows[g.session_id]
+    const flow = data?.packets.length ? drawOne(data, data.session.src_ip === g.server && data.session.dst_ip !== g.server ? data.session.dst_ip : data.session.src_ip, unsure || d.partial ? 'unk' : 'ok', lang, t, onFlow) : null
+    const title = t(unsure ? 'flow.title.seen' : d.partial ? 'flow.normal.partial' : 'flow.normal')
+    const one = <div><h2>{title} <small>{t('evidence.hint')}</small></h2>{flow && <FlowPicture flow={flow} label={title} tall={150} />}</div>
+    return (
+      <section className="dx-card dx-pic"><div className={unsure ? 'dx-pair' : 'dx-pair dx-one'}>{one}
+        {unsure && <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(undefined, t)} label={t('flow.example')} example /></div>}</div></section>
+    )
+  }
   if (!f?.evidence.length) return null
+  const other = f.compare && flows[f.compare.session_id]
+  let beside: Flow | null = null
+  if (f.compare && other?.packets.length) beside = drawOne(other, f.compare.client, d.partial ? 'unk' : 'ok', lang, t, onFlow)
   const drawn = drawFinding(f, flows, lang, t, onFlow)
   const state = stateOf(f)
   return (
@@ -254,7 +311,8 @@ function PictureCard({ uploadId, d, f, t, lang, har, entries, onFlow }: {
       <div className="dx-pair">
         <div><h2>{t(state === 'bad' ? 'flow.title' : state === 'slow' ? 'flow.title.slow' : 'flow.title.seen')} <small>{t('evidence.hint')}</small></h2>
           {drawn && <FlowPicture flow={drawn.flow} label={t('flow.title.seen')} />}</div>
-        <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(f, t)} label={t('flow.example')} example /></div>
+        {beside && f.compare ? <div><h2>{t('flow.compare')} <small>{t(`compare.${f.compare.relation}`)}</small></h2><FlowPicture flow={beside} label={t('flow.compare')} /></div>
+          : <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(f, t)} label={t('flow.example')} example /></div>}
       </div>
       {drawn && drawn.others.length > 0 && (
         <div className="dx-others"><span className="dx-t2">{t('flow.others')}</span>
@@ -279,14 +337,17 @@ const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#
 // ── 답 ──────────────────────────────────────────────────────────────────────
 
 interface AnswerProps {
-  d: Diagnosis; f?: Finding; asked: string; byAddress: boolean
+  d: Diagnosis; f?: Finding; g: Group | null; unsure: boolean; asked: string; byAddress: boolean
   t: T; lang: Lang; har: boolean; file: string; hostOf: HostOf
-  copy: (text: string) => void; onPick: (i: number) => void
+  copy: (text: string) => void; onPick: (i: number) => void; onAsk: (text: string) => void
 }
 
+const PCS_SHOWN = 12
+/** 펼칠 것이 있는 할 일 */
+const canOpen = (s: Step) => s.command_status !== 'none' || s.notices.length > 0
 const localStep = (text: string): Step => ({ text, text_msg: undefined as never, command: '', stop_command: '', command_status: 'none', where: '', notices: [], notices_msg: [] })
 
-function Answer({ d, f, asked, byAddress, t, lang, har, file, hostOf, copy, onPick }: AnswerProps) {
+function Answer({ d, f, g, unsure, asked, byAddress, t, lang, har, file, hostOf, copy, onPick, onAsk }: AnswerProps) {
   const places = placeLimits(d), s = d.search, result = modeOfSearch(d), info = f?.category === 'info'
   const lines = (list: Limit[]) => list.map(x => limitText(x, d, lang))
   let title = '', body: string[] = [], steps: Step[], cannot: string[] = []
@@ -302,6 +363,11 @@ function Answer({ d, f, asked, byAddress, t, lang, har, file, hostOf, copy, onPi
     if (inGroup) above.push(t('answer.in_group', { text: asked }))
     const dnsLimit = d.limits.find(x => x.key === 'limit.dns_addresses')
     if (dnsLimit && f.category === 'failure' && stageCell(f, 'dns', lang).state === 'unk') cannot.push(limitText(dnsLimit, d, lang))
+  } else if (g) {
+    const { who, where } = groupEnds(g, t)
+    title = t(unsure ? 'unjudged.title' : d.partial ? 'normal.partial' : 'answer.search.none')
+    body = [`${who} → ${where}`]
+    steps = []
   } else if (s) {
     title = result === 'no_problem' ? t('answer.search.none') : result === 'not_in_capture' ? t('answer.search.absent', { text: asked })
       : s.result === 'no_problem' ? say(lang, { key: 'search.partly_read', params: { text: { text: asked } } }, t('answer.unsure')) : say(lang, s.title_msg, s.title)
@@ -322,8 +388,10 @@ function Answer({ d, f, asked, byAddress, t, lang, har, file, hostOf, copy, onPi
 
   const notes = !f && s ? s.notes : []
   const missing = lines(places.body)
-  const note = result === 'unsupported' ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file })
-  const time = f && span(f.first_seen, f.last_seen)
+  const checked = !f && !g && !s && modeOf(d) === 'none' ? (['tcp', 'dns', 'udp', 'ping', 'har'] as const).filter(k => d.traffic.normal.kinds[k]).map(k => t(`checked.${k}`, { n: d.traffic.normal.kinds[k]! })) : []
+  const pcList = !f && !g && !s ? d.traffic.pcs.slice(0, PCS_SHOWN) : []
+  const note = result === 'unsupported' || (g && !f) ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file }, checked)
+  const about = f ?? g, time = about && span(about.first_seen, about.last_seen)
 
   return (
     <section className="dx-card dx-answer" aria-live="polite">
@@ -349,12 +417,25 @@ function Answer({ d, f, asked, byAddress, t, lang, har, file, hostOf, copy, onPi
           {har && !f.endpoints.dst && <div><dt>{t('col.who')}</dt><dd>{whoWhere(f, t, har, hostOf).where}</dd></div>}
         </dl>
       )}
+      {!f && g && (
+        <dl className="dx-facts">
+          <div><dt>{t('fact.scope')}</dt><dd>{[t(unsure ? 'unjudged.count' : d.partial ? 'normal.count.partial' : 'normal.count', { n: g.connections }), g.clients_total ? t('fact.pcs', { n: g.clients_total }) : ''].filter(Boolean).join(' · ')}</dd></div>
+          <div><dt>{t('fact.time')}{g.first_seen !== null && ` (${zone(g.first_seen)})`}</dt><dd className="dx-mono">{time ?? t('time.none')}</dd></div>
+          {g.names_total > 0 && <div><dt>{t('fact.name')}</dt><dd className="dx-mono">{g.name}{g.names_total > 1 && ` +${g.names_total - 1}`}</dd></div>}
+        </dl>
+      )}
+      {checked.length > 0 && <div className="dx-checked"><h2>{t('checked.title')}</h2><ul>{checked.map(x => <li key={x}>{x}</li>)}</ul></div>}
       {cannot.length > 0 && <p><b>{t('cannot.title')}:</b> <span className="dx-t2">{cannot.join(' ')}</span></p>}
       {places.folded.length > 0 && (
         <details className="dx-limits"><summary>{t('answer.limits', { n: places.folded.length })}</summary>
           <ul>{lines(places.folded).map(x => <li key={x}>{x}</li>)}</ul></details>
       )}
-      {steps.length > 0 && <Steps steps={steps} title={t(info ? 'steps.title.note' : 'steps.title')} open={info ? 0 : OPEN_STEPS} t={t} lang={lang} copy={copy} />}
+      {steps.length > 0 && <Steps steps={steps} title={t(info ? 'steps.title.note' : 'steps.title')} open={info ? 0 : f ? OPEN_STEPS : Math.max(OPEN_STEPS, steps.findIndex(canOpen) + 1)} t={t} lang={lang} copy={copy} />}
+      {pcList.length > 0 && (
+        <div className="dx-checked"><h2>{t('pcs.title', { n: d.traffic.pcs_total })} <small>{t('pcs.hint')}</small></h2>
+          <div className="dx-chips">{pcList.map(ip => <button key={ip} className="dx-b dx-mono" onClick={() => onAsk(ip)}>{ip}</button>)}
+            {d.traffic.pcs_total > pcList.length && <span className="dx-t2">{t('pcs.more', { n: d.traffic.pcs_total - pcList.length })}</span>}</div></div>
+      )}
       {note && (
         <div className="dx-handoff">
           <div className="dx-top"><h2>{t('note.title')}</h2><button className="dx-b dx-p" onClick={() => copy(note)}>{t('note.copy')}</button></div>
@@ -384,7 +465,7 @@ function Steps({ steps, title, open, t, lang, copy }: { steps: Step[]; title: st
   const one = (s: Step, i: number) => {
     const head = <>{s.text_msg ? say(lang, s.text_msg, s.text) : s.text}{WHERE.has(s.where) && <span className="dx-where">{t(`where.${s.where}` as UiKey)}</span>}</>
     // 명령이 없는 할 일은 펼칠 것이 없다
-    if (s.command_status === 'none' && !s.notices.length) return <p key={i} className="dx-step">{head}</p>
+    if (!canOpen(s)) return <p key={i} className="dx-step">{head}</p>
     return <details key={i} className="dx-step" open={i < open}><summary>{head}</summary><StepBody s={s} t={t} lang={lang} copy={copy} /></details>
   }
   // 낮은 창에서는 나머지 할 일을 전달문 아래로 내린다 (diagnosis.css)
