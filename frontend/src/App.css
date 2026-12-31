@@ -1617,3 +1617,6 @@ button.stat-card:focus-visible { outline: 2px solid var(--blue); outline-offset:
 .cmp-session-table th { text-align:left; color:var(--txt-secondary); border-bottom:1px solid var(--card-border); text-transform:uppercase; letter-spacing:.04em; padding:6px 8px; font-size:10px; font-weight:500; position:sticky; top:0; background:var(--card) }
 .cmp-session-table td { border-bottom:1px solid #ffffff08; padding:5px 8px }
 .cmp-session-table tbody tr:hover td { background:var(--hover) }
+
+/* 진단 화면의 증거에서 연 패킷 */
+.ladder-row.focused{outline:2px solid #6aa5ff;outline-offset:-2px;background:rgba(106,165,255,.14)}

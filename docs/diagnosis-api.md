@@ -6,6 +6,8 @@
 
 `/api/analyze` 의 공격 탐지는 대상 IP 하나(지정하지 않으면 가장 자주 나온 IP)의 세션만 본다. 이 API 는 **모든 세션**을 본다.
 
+이 답을 보여 주는 화면은 `frontend/src/diagnosis/` 에 있다. 화면은 다시 판정하지 않고 이 답의 값만 쓴다. 문구의 원본은 `backend/services/diagnosis/messages` 이고, 고친 뒤에는 `python frontend/scripts/export_messages.py` 로 화면용 `catalog.json` 을 다시 만들고 화면을 다시 빌드한다.
+
 ## 응답
 
 ```json
