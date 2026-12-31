@@ -10,6 +10,7 @@ normal 정상   partial 중간부터·한쪽 방향만   multi 여러 문제   b
 dns_retry 정상인데 DNS 질의 하나만 다시 물음(참고 항목)
 name_search 이름으로 찾기   dns_errors DNS 오류 묶기   udp_stop SNMP 끊김
 limit_only 한계만 있음   syn_once 드문 접속 재시도(참고 항목)
+short_capture 짧게 끊긴 캡처   udp_rare 드문 UDP 무응답(참고 항목)
 cut_problem, cut_clean 저장하다 끊겨 뒷부분이 잘린 파일
 """
 import json
@@ -215,6 +216,20 @@ def build(out):
     k.tcp(6, "192.0.2.34", 41800, "203.0.113.80", 80, True, "S", 1000)
     k.ok(7, "192.0.2.34", 41801, "203.0.113.80", 80, GET, OK200)
     k.save(out / "syn_once.pcap")
+
+    k = Cap(); k.noise(n=3)  # 짧게 끊긴 재현 캡처: SYN 을 다시 보낸 직후 멈춤
+    k.dns(1.4, "192.0.2.10", 31900, "erp.example.com", "198.51.100.20")
+    for d in (0, 1):
+        k.tcp(1.5 + d, "192.0.2.10", 51900, "198.51.100.20", 443, True, "S", 1000)
+    k.save(out / "short_capture.pcap")
+
+    k = Cap(); k.noise(n=24)  # SNMP 요청 60개 중 하나만 답이 없음 (참고 항목)
+    for i in range(60):
+        ask = b"\x30\x26\x02\x01\x01\x04\x06public\xa0\x19\x02\x01" + bytes([i + 1]) + b"\x02\x01\x00\x02\x01\x00\x30\x0e\x30\x0c\x06\x08\x2b\x06\x01\x02\x01\x01\x03\x00\x05\x00"
+        k.put(1 + i * .25, True, IP(src="192.0.2.50", dst="198.51.100.90") / UDP(sport=45000, dport=161) / Raw(ask))
+        if i != 20:
+            k.put(1.01 + i * .25, False, IP(src="198.51.100.90", dst="192.0.2.50") / UDP(sport=161, dport=45000) / Raw(ask.replace(b"\xa0", b"\xa2", 1)))
+    k.save(out / "udp_rare.pcap")
 
     k = Cap()  # 연결 도중부터, 나가는 방향만 잡힌 캡처
     for i in range(12):
