@@ -1,4 +1,4 @@
-"""확인용 1~9차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~10차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -19,6 +19,7 @@ from urllib.parse import quote
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import holdout1  # noqa: E402
+import holdout10  # noqa: E402
 import holdout2  # noqa: E402
 import holdout3  # noqa: E402
 import holdout4  # noqa: E402
@@ -30,7 +31,7 @@ import holdout9  # noqa: E402
 import score  # noqa: E402
 
 SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6,
-        "7차": holdout7, "8차": holdout8, "9차": holdout9}
+        "7차": holdout7, "8차": holdout8, "9차": holdout9, "10차": holdout10}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
 
 
@@ -55,6 +56,25 @@ def write(mod, out: Path, only=()) -> dict[str, Path]:
     return files
 
 
+def matches(f: dict, e: dict) -> bool:
+    return not score.mismatches(f, e) and e.get("kind", f.get("kind")) == f.get("kind")
+
+
+def mixed_notes(t: dict, d: dict) -> list[str]:
+    """여러 문제가 섞인 캡처에서 빠뜨린 것, 없는데 말한 것, 횟수."""
+    sure = [f for f in d["findings"] if f.get("category", "failure") == "failure" and f.get("confidence") != "inconclusive"]
+    out = []
+    for e in t["must"]:
+        got = [f for f in sure if matches(f, e)]
+        name = f"{e['dst']}:{e['dport']} {e.get('kind', '')}".strip()
+        if not got:
+            out.append(f"빠뜨림: {name}")
+        elif "n" in e and got[0].get("affected_sessions") not in e["n"]:
+            out.append(f"횟수 {name}: {got[0].get('affected_sessions')} (정답 {e['n']})")
+    known = t["must"] + t["extra_ok"]
+    return out + [f"없는 문제: {f.get('title')}" for f in sure if not any(matches(f, e) for e in known)]
+
+
 def grade(t: dict, d: dict) -> dict:
     """score.grade 에 HAR 서버 IP 와 '기다린 통신일 수 있음' 기준을 더한다."""
     d, t = copy.deepcopy(d), copy.deepcopy(t)
@@ -75,6 +95,11 @@ def grade(t: dict, d: dict) -> dict:
     if t.get("must_not") and t["must_not"] in json.dumps(d, ensure_ascii=False):
         return dict(grade=score.WRONG, reason="잘못된 IP 값이 응답에 그대로 나옴")
     g = score.grade(t, d)
+    for e in t.get("must", []):   # 여러 문제가 섞인 캡처: 첫 결론이 그중 하나면 된다
+        one = score.grade({**t, "expect": e}, d)
+        if one["grade"] == score.RIGHT and (d["status"] != "problem" or matches(f, e)):
+            g = one
+            break
     if "alt" in t and g["grade"] == score.WRONG:   # 문제가 둘이고 어느 것이 먼저여도 되는 캡처
         other = score.grade({**t, "expect": t["alt"]}, d)
         g = other if other["grade"] == score.RIGHT else g
@@ -122,12 +147,14 @@ def side_notes(t: dict, d: dict) -> list[str]:
         out.append("문장: 꼭 할 말이 없음")
     if "seen_after" in t and (f.get("first_seen") or 0) < holdout1.b.BASE + t["seen_after"] - 0.01:
         out.append(f"시각: {f.get('first_seen')} (정답 시작 {t['seen_after']}초 이후)")
-    want = t.get("affected")
+    want = t.get("affected", t.get("count"))
     if want is not None and f.get("affected_sessions") not in (want if isinstance(want, list) else [want]):
         out.append(f"횟수: {f.get('affected_sessions')} (정답 {t['affected']})")
     if "good" in t and f.get("ok_count") is not None \
             and f["ok_count"] not in ((t["good"] or [0]) if isinstance(t["good"], list) else [t["good"]]):
         out.append(f"성공 횟수: {f.get('ok_count')} (정답 {t['good']})")
+    if "must" in t:
+        out += mixed_notes(t, d)
     if "kinds" in t:
         n = Counter(x.get("kind") for x in d["findings"])
         got = {k: n[k] for k in t["kinds"]}

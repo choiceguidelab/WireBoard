@@ -181,3 +181,20 @@ def test_holdout9_two_problems_and_name_search():
     assert score_holdout.grade_find(want, d, dict(findings=[1, 0]))[0] == score.RIGHT
     assert score_holdout.grade_find(want, d, dict(findings=[0], notes=[1]))[0] == score.WRONG
     assert score_holdout.grade_find(["a", "result", ["no_problem"]], d, dict(result="finding"))[0] == score.WRONG
+
+
+def test_holdout10_mixed_captures():
+    t = score_holdout.holdout10.TRUTH["f10_mix_office"]
+
+    def f(e):
+        return dict(kind=e.get("kind", "x"), category="failure", failed_stage=e["stage"][0], side=e["side"][0], confidence="likely",
+                    title="t", endpoints=dict(dst=e["dst"], dport=e["dport"]), affected_sessions=e["n"][0])
+
+    fs = [f(e) for e in t["must"]]
+    d = dict(status="problem", findings=fs[::-1])
+    assert score_holdout.grade(t, d)["grade"] == score.RIGHT and score_holdout.side_notes(t, d) == []
+    assert "빠뜨림" in score_holdout.side_notes(t, dict(d, findings=fs[:2]))[0]
+    other = {**fs[0], "endpoints": dict(dst="192.0.2.1", dport=9)}
+    assert "없는 문제" in score_holdout.side_notes(t, dict(d, findings=[*fs, other]))[0]
+    assert score_holdout.grade(t, dict(d, findings=[other, *fs]))["grade"] == score.WRONG
+    assert score_holdout.grade(t, dict(status="no_problem_found", findings=[]))["grade"] == score.WRONG
