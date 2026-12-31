@@ -159,3 +159,6 @@ def test_counts_are_noted_but_not_scored():
     said = lambda **kw: score_holdout.side_notes(t, dict(status="problem", findings=[{**f, **kw}]))
     assert said() == []
     assert said(affected_sessions=4) and said(ok_count=41) and said(first_seen=score_holdout.holdout1.b.BASE)
+    none = score_holdout.holdout8.TRUTH["f8_again5"]  # 성공한 연결이 없음
+    assert score_holdout.side_notes(none, dict(status="problem", findings=[dict(affected_sessions=30, ok_count=0)])) == []
+    assert score_holdout.side_notes(none, dict(status="problem", findings=[dict(affected_sessions=30, ok_count=1)]))

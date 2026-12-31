@@ -111,7 +111,7 @@ def side_notes(t: dict, d: dict) -> list[str]:
     if "affected" in t and f.get("affected_sessions") != t["affected"]:
         out.append(f"횟수: {f.get('affected_sessions')} (정답 {t['affected']})")
     if "good" in t and f.get("ok_count") is not None \
-            and f["ok_count"] not in (t["good"] if isinstance(t["good"], list) else [t["good"]]):
+            and f["ok_count"] not in ((t["good"] or [0]) if isinstance(t["good"], list) else [t["good"]]):
         out.append(f"성공 횟수: {f.get('ok_count')} (정답 {t['good']})")
     return out
 
