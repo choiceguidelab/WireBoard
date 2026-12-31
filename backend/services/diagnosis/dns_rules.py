@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from services.diagnosis.messages import say
 from services.diagnosis.model import DUP_WINDOW_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S, Obs, Target, is_lossy
 from services.diagnosis.wording import captured
-from services.parser.long_flow import LongDns, read_dns
+from services.parser.long_flow import LongDns, is_unread, read_dns
 
 _ADDRESS_TYPES = ("A", "AAAA")
 _RESEND_S = 0.3                  # 이보다 뒤에 같은 것을 또 물으면 답이 없어 다시 물은 것이다
@@ -42,6 +42,7 @@ class DnsResult:
     judged: set = field(default_factory=set)             # 답을 확인했거나 무응답을 확인한 세션
     unjudged: set = field(default_factory=set)
     answered: dict = field(default_factory=lambda: defaultdict(int))        # 서버 -> 답한 질의 수
+    unread: int = 0                                      # 형식이 잘못돼 읽지 못한 질의
 
 
 def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResult:
@@ -55,8 +56,9 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResu
         if 53 not in (s.src_port, s.dst_port) or s.protocol not in ("UDP", "TCP"):
             continue
         pkts = packet_map.get(s.session_id, [])
-        found, long = _read_session(s, pkts, capture_end)
+        found, long, unread = _read_session(s, pkts, capture_end)
         queries += found
+        out.unread += unread + (long.unread if long is not None else 0)
         if long is not None and long.total:
             more[s.session_id] = long
             t = _target(s, s.dst_port == 53)
@@ -180,13 +182,14 @@ def _target(s, fwd: bool) -> Target:
     return Target(*c, *v, s.protocol)
 
 
-def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], LongDns | None]:
-    """세션 하나의 질의들. 저장되지 않은 뒷부분의 것은 순번이 -1 이다."""
+def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], LongDns | None, int]:
+    """세션 하나의 질의들과, 읽지 못한 질의의 수. 저장되지 않은 뒷부분의 것은 순번이 -1 이다."""
     long = next((p.flow_tail for p in reversed(pkts) if isinstance(p.flow_tail, LongDns)), None)
     # 앞부분만 본 세션이면 그 뒤에 온 답은 볼 수 없다
     until = pkts[-1].ts if pkts and s.packet_count > len(pkts) and (long is None or long.unseen) else capture_end
     out: list[_Query] = []
     by_id: dict[tuple, _Query] = {}
+    unread = 0
 
     def new(key, fwd) -> _Query:
         q = by_id[key] = _Query(s.session_id, _target(s, fwd), key[1], key[2], until=until, last_index=len(pkts) - 1, stored_ts=pkts[-1].ts)
@@ -196,6 +199,7 @@ def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], Long
     for idx, p in enumerate(pkts):
         got = read_dns(p, s.protocol == "TCP")
         if got is None:
+            unread += s.protocol == "UDP" and is_unread(p)
             continue
         key, is_reply, rcode, ips = got
         q = by_id.get(key)
@@ -210,14 +214,14 @@ def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], Long
             elif p.ts - q.reply[1] > DUP_WINDOW_S:
                 q.replies += 1
     if long is None:
-        return out, None
+        return out, None, unread
     for key, e in [*long.late.items(), *((e.key, e) for e in long.kept)]:
         q = by_id.get(key) if key in long.late and long.late[key] is e else None
         q = q or new(key, e.fwd)
         q.sent += [(-1, ts) for ts in e.sent]
         if e.reply:
             q.reply, q.replies = (-1, *e.reply), e.replies
-    return [q for q in out if q.sent], long
+    return [q for q in out if q.sent], long, unread
 
 
 def _episodes(qs: list[_Query]) -> list[list[_Query]]:

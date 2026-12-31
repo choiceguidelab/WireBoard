@@ -8,14 +8,16 @@
 """
 from __future__ import annotations
 
+from copy import copy
+
 from services.diagnosis.messages import say
 from services.diagnosis.model import (
-    ABORT_S, BIG_SEGMENT, HALT_S, HIGH_RTT_S, IDLE_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
+    ABORT_S, BIG_SEGMENT, DUP_WINDOW_S, HALT_S, HIGH_RTT_S, IDLE_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.diagnosis.wording import who
 from services.parser.flow_tail import STALL_S, FlowTail, PortReuse, near
-from services.parser.long_flow import KEEP_SAME, LongFlow, Part
+from services.parser.long_flow import KEEP_SAME, LongFlow, Part, SilentRuns
 from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
@@ -125,6 +127,7 @@ class _Conn:
     def __init__(self, items, client_dir: str, capture_end: float):
         items, self.after_rst, ignored = _cut_at_server_rst(items, client_dir)
         self.items, self.capture_end = items, capture_end
+        self.gave_up = False            # 뒤에 같은 포트로 또 접속했다. 그러면 capture_end 는 그 시각이다
         self.track = counter = FlowTail()
         self.client_dir = client_dir
         self.syn: list = []
@@ -365,6 +368,7 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
         res = analyze_part(session, packets, tail, packets[-1].ts if unseen else capture_end, server_ttls)
         res.unseen = unseen
         res.unclear |= res.unseen
+        _settle(res, SilentRuns(), res.story, res.late_reply_n, capture_end)
         return res
     res = FlowResult(unseen=long.unseen, unclear=long.unseen, last_index=len(packets) - 1)
     parts = [Part(packets[:long.head], None, long.head_ts, 0)] if long.head else []
@@ -372,7 +376,7 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
     for n, part in enumerate(parts + long.parts):
         end = capture_end if part.end is None else part.end
         tail = FlowTail(part.packets).finish() if part.cut and part.tail is None else part.tail
-        one = analyze_part(session, part.packets, tail, end, server_ttls, first=n == 0)
+        one = analyze_part(session, part.packets, tail, end, server_ttls, first=n == 0, final=part.end is None or part.cut)
         _relocate(one, part, packets)
         for o in one.observations:
             o.info["conn"] = (n, o.info["conn"])
@@ -382,14 +386,34 @@ def analyze_tcp(session, packets: list, capture_end: float, server_ttls: dict[st
                 o = next(o for o in one.observations if o.kind == kind)
                 o.info["more"], o.info["more_until"] = left, long.last_ts[part.shape]
         res.absorb(one)
-    res.connections += long.dropped
-    res.judged_n += long.dropped
-    res.connected_n += long.connected
-    res.fine_n += long.ok
-    res.data_packets += long.data
-    res.tail_resent += long.resent
-    res.judged |= long.dropped > 0
+        story = one.story
+    if long.rest is not None:
+        long.rest.judged_n = long.rest.connections      # 남긴 것과 같은 모양이거나 정상인 연결이다
+        res.add_counts(long.rest)
+        res.judged = True
+    _settle(res, long.runs, story, long.late_reply, capture_end)
     return res
+
+
+def _settle(res: FlowResult, runs: SilentRuns, story: list, late: int, capture_end: float) -> None:
+    """답이 오기 전에 새로 접속한 것들을 이어서 본다. 이어진 시간이 충분하면 답이 없는 것이다."""
+    runs = copy(runs)               # 같은 캡처를 여러 번 진단해도 결과가 같아야 한다
+    for silent, ts in story:
+        runs.add(silent, ts)
+    runs.until(capture_end)
+    seconds, n = runs.best
+    firm = seconds >= WAIT_S
+    res.observations = [o for o in res.observations if firm or not o.info.get("quick")]
+    for o in res.observations:
+        if "gave_up" not in o.info:
+            continue
+        o.info["firm"] = firm
+        if firm:
+            res.judged = True
+            o.confidence = "likely"
+            o.why = [say("why.syn_silent_run", n=n, seconds=seconds)] + o.why[1:]
+        if late:
+            o.why.append(say("why.syn_late_reply", n=late))
 
 
 def _relocate(one: FlowResult, part: Part, stored: list) -> None:
@@ -417,8 +441,8 @@ def _relocate(one: FlowResult, part: Part, stored: list) -> None:
 
 
 def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, server_ttls: dict[str, set[int]],
-                 first: bool = True) -> FlowResult:
-    """이어진 패킷 묶음 하나. tail 은 묶음에 담지 못한 뒷부분의 요약이다."""
+                 first: bool = True, final: bool = True) -> FlowResult:
+    """이어진 패킷 묶음 하나. tail 은 묶음에 담지 못한 뒷부분의 요약이다. final=False: 뒤에 같은 포트로 또 접속했다."""
     res = FlowResult(truncated=tail is not None, last_index=len(packets) - 1)
     pkts, res.duplicates = drop_duplicates(packets)
     if not pkts:
@@ -435,6 +459,7 @@ def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, s
         # 연결마다 따로 판정한 뒤 합친다. 한쪽의 결과가 다른 쪽을 덮지 않는다
         one = FlowResult(target=target, last_index=res.last_index)
         conn = _Conn(items, client_dir, end)
+        conn.gave_up = not (last and final)
         if cut and tail.reuse.open and not (conn.synack or conn.data or conn.client_ack):
             one.unclear = True          # 연결 맺기의 결과가 저장되지 않은 곳에 있다
         else:
@@ -443,6 +468,11 @@ def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, s
                 one.data_packets += tail.data
                 one.tail_resent = tail.resent
                 judge_track(tail, one, session, client_dir, end, conn.ttl_s, stored=False)
+        silent = any(o.kind == "tcp_no_response" for o in one.observations)
+        one.story = [(silent, items[0][1].ts)]
+        if silent and not last:
+            follows = (conn.syn[-1][1].seq + 1) & _M32
+            one.late_reply_n = int(any(p.ack == follows and p.ts >= end and has(p, "SYN") and has(p, "ACK") for _, p in pkts))
         for o in one.observations:
             o.info.setdefault("until", items[-1][1].ts)
             o.info["conn"] = n
@@ -610,6 +640,12 @@ def _judge_no_synack(c: _Conn, res: FlowResult, add, server_ttls) -> None:
         res.judged = True
         add("tcp_no_response", "tcp", "likely",
             why=[say("why.syn_waited", seconds=waited)], evidence=ev)
+    elif c.gave_up:
+        # 바로 뒤에 순번만 바꾼 SYN 이 또 보이는 것은 중간 장비가 고쳐 보낸 것일 수 있다. 오래 이어질 때만 말한다 (_settle)
+        quick = waited < DUP_WINDOW_S
+        res.judged = not quick
+        add("tcp_no_response", "tcp", "inconclusive" if quick else "likely",
+            why=[say("why.syn_gave_up", seconds=waited)], evidence=ev, quick=quick, gave_up=True)
     else:
         add("tcp_no_response", "tcp", "inconclusive",
             why=[say("why.syn_edge")], evidence=ev, edge=True)

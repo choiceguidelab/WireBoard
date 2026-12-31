@@ -81,28 +81,43 @@ class FlowResult:
     judged_n: int = 0
     connected_n: int = 0
     fine_n: int = 0                 # 판단했고 아무 문제도 찾지 못한 연결
+    syn_n: int = 0                  # 답을 받지 못해 다시 보낸 SYN
+    late_n: int = 0                 # 그 때문에 늦게 맺어진 연결
+    late_fine: int = 0              # 그중 따로 문제로 적지 않은 것
+    resent_n: int = 0               # 다시 보낸 패킷이 있던 연결
+    resent_fine: int = 0
+    late_reply_n: int = 0           # 클라이언트가 새로 접속한 뒤에야 온 수락
+    story: list = field(default_factory=list)       # 접속마다 (답이 없었는가, 시작 시각)
 
     def count(self) -> "FlowResult":
         """연결 하나의 결과를 수로도 적는다."""
         self.connections, self.judged_n, self.connected_n = 1, int(self.judged), int(self.connected)
-        self.fine_n = int(self.judged and not self.observations)
+        self.fine_n = fine = int(self.judged and not self.observations)
+        self.syn_n, self.late_n = len(self.syn_lost), int(bool(self.syn_lost))
+        self.resent_n = int(bool(self.retransmits or self.tail_resent))
+        self.late_fine, self.resent_fine = self.late_n * fine, self.resent_n * fine
         return self
+
+    def add_counts(self, one: "FlowResult") -> None:
+        for name in _COUNTS:
+            setattr(self, name, getattr(self, name) + getattr(one, name))
+        self.connect_delay = max(self.connect_delay, one.connect_delay)
 
     def absorb(self, one: "FlowResult") -> None:
         """같은 주소와 포트를 다시 쓴 연결의 판정을 더한다. 판단하지 못한 연결이 더 많으면 판단한 세션이 아니다."""
-        for name in ("connections", "judged_n", "connected_n", "fine_n"):
-            setattr(self, name, getattr(self, name) + getattr(one, name))
+        self.add_counts(one)
+        self.story += one.story
         self.judged = self.judged_n * 2 >= self.connections and self.judged_n > 0
         for name in ("connected", "one_way", "mid_capture", "capture_loss", "unclear", "truncated", "unseen"):
             setattr(self, name, getattr(self, name) or getattr(one, name))
         self.target = one.target
-        self.duplicates += one.duplicates
         self.observations += one.observations
-        self.data_packets += one.data_packets
         self.retransmits += one.retransmits
         self.syn_lost += one.syn_lost
-        self.connect_delay = max(self.connect_delay, one.connect_delay)
-        self.tail_resent += one.tail_resent
+
+
+_COUNTS = ("connections", "judged_n", "connected_n", "fine_n", "syn_n", "late_n", "late_fine", "resent_n", "resent_fine",
+           "late_reply_n", "duplicates", "data_packets", "tail_resent")
 
 
 def payload_len(p) -> int:

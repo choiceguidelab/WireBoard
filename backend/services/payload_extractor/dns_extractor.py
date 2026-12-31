@@ -6,6 +6,8 @@ from typing import List, Optional
 
 _QTYPE_MAP = {1: "A", 2: "NS", 5: "CNAME", 6: "SOA", 12: "PTR",
               15: "MX", 16: "TXT", 28: "AAAA", 33: "SRV", 255: "ANY"}
+_MAX_LABEL, _MAX_NAME = 63, 255         # RFC 1035 2.3.4
+_MAX_POINTERS = 16
 
 
 @dataclass
@@ -33,19 +35,22 @@ class DNSExtractor:
         result = DNSResult(is_nxdomain=(is_response and rcode == 3))
 
         offset = 12
+        name_at = None
         for _ in range(qdcount):
-            name, offset = _read_name(data, offset)
+            start, offset = offset, _skip_name(data, offset)
             if offset + 4 > len(data):
                 break
+            name_at = start
             qtype, qclass = struct.unpack_from("!HH", data, offset)
             offset += 4
-            result.query_name = name
             result.query_type = _QTYPE_MAP.get(qtype, str(qtype))
+        if name_at is not None:         # 여러 개면 마지막 것만 쓴다
+            result.query_name = _read_name(data, name_at)
 
         for _ in range(ancount):
             if offset >= len(data):
                 break
-            _name, offset = _read_name(data, offset)
+            offset = _skip_name(data, offset)
             if offset + 10 > len(data):
                 break
             rtype, rclass, ttl, rdlen = struct.unpack_from("!HHIH", data, offset)
@@ -62,30 +67,38 @@ class DNSExtractor:
         return result
 
 
-def _read_name(data: bytes, offset: int) -> tuple[str, int]:
-    labels = []
-    visited = set()
+def _skip_name(data: bytes, offset: int) -> int:
+    """이름 하나를 지난 자리. 포인터는 이름의 끝이라 따라가지 않는다."""
     while offset < len(data):
-        if offset in visited:
-            break
-        visited.add(offset)
         length = data[offset]
         if length == 0:
-            offset += 1
-            break
+            return offset + 1
+        if length & 0xC0 == 0xC0:
+            return offset + 2
+        offset += 1 + length
+    return len(data)
+
+
+def _read_name(data: bytes, offset: int) -> str:
+    """이름 하나. 형식에 맞지 않으면 ValueError (RFC 1035 4.1.4: 포인터는 앞에 나온 이름만 가리킨다)."""
+    labels, size, hops, start = [], 0, 0, offset
+    while offset < len(data):
+        length = data[offset]
+        if length == 0:
+            return ".".join(labels)
         if length & 0xC0 == 0xC0:
             if offset + 1 >= len(data):
                 break
-            ptr = ((length & 0x3F) << 8) | data[offset + 1]
-            offset += 2
-            sublabels, _ = _read_name(data, ptr)
-            labels.append(sublabels)
+            offset = ((length & 0x3F) << 8) | data[offset + 1]
+            hops += 1
+            if offset >= start or hops > _MAX_POINTERS:
+                raise ValueError("DNS name pointer")
+            start = offset
+            continue
+        end = offset + 1 + length
+        size += 1 + length
+        if end > len(data) or size > _MAX_NAME or length > _MAX_LABEL:
             break
-        else:
-            offset += 1
-            end = offset + length
-            if end > len(data):
-                break
-            labels.append(data[offset:end].decode("ascii", errors="replace"))
-            offset = end
-    return ".".join(labels), offset
+        labels.append(data[offset + 1:end].decode("ascii", errors="replace"))
+        offset = end
+    raise ValueError("DNS name")
