@@ -87,7 +87,8 @@ class FlowResult:
     resent_n: int = 0               # 다시 보낸 패킷이 있던 연결
     resent_fine: int = 0
     late_reply_n: int = 0           # 클라이언트가 새로 접속한 뒤에야 온 수락
-    story: list = field(default_factory=list)       # 접속마다 (답이 없었는가, 시작 시각)
+    starts: list = field(default_factory=list)      # 연결된 접속의 시작 시각
+    silent: list = field(default_factory=list)      # 답을 받지 못한 접속마다 (첫 요청, 마지막 요청, 순번만 바꿔 곧바로 또 보냈는가)
 
     def count(self) -> "FlowResult":
         """연결 하나의 결과를 수로도 적는다."""
@@ -106,7 +107,8 @@ class FlowResult:
     def absorb(self, one: "FlowResult") -> None:
         """같은 주소와 포트를 다시 쓴 연결의 판정을 더한다. 판단하지 못한 연결이 더 많으면 판단한 세션이 아니다."""
         self.add_counts(one)
-        self.story += one.story
+        self.starts += one.starts
+        self.silent += one.silent
         self.judged = self.judged_n * 2 >= self.connections and self.judged_n > 0
         for name in ("connected", "one_way", "mid_capture", "capture_loss", "unclear", "truncated", "unseen"):
             setattr(self, name, getattr(self, name) or getattr(one, name))

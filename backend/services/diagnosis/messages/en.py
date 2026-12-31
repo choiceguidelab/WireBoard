@@ -253,7 +253,7 @@ EN = {
     "why.syn_resent_sure": 'The client sent it again, so it certainly received no reply.',
     "why.syn_waited": 'For {seconds:.0} s after the connection request (SYN) there was neither acceptance nor refusal.',
     "why.syn_gave_up": 'There was no reply for {seconds:.2} s after the connection request (SYN), so the client started a new connection from the same port.',
-    "why.syn_silent_run": 'Over {n} connection attempts in a row from the same port, spanning {seconds:.0} s, there was neither acceptance nor refusal.',
+    "why.syn_silent_run": 'Over {n} connection attempts in a row, spanning {seconds:.0} s, there was neither acceptance nor refusal.',
     "why.syn_silent_rate": 'Of {total} connection attempts to this server and port, {n} got no reply.',
     "why.syn_late_reply": '{n} {n|acceptance|acceptances} arrived only after the client had given up and started again. The path or the server may be slow, or the client may not wait long enough.',
     "why.syn_edge": 'The capture ended right after the connection request, so a late reply cannot be told from no reply.',

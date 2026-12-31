@@ -49,27 +49,6 @@ def _size(p) -> int:
     return 520 + len(p.payload_hex)
 
 
-class SilentRuns:
-    """답을 받지 못한 접속이 얼마나 이어졌는지. 한 포트의 접속을 순서대로 넣는다."""
-
-    __slots__ = ("n", "start", "best")
-
-    def __init__(self):
-        self.n, self.start, self.best = 0, 0.0, (0.0, 0)        # best: 가장 길게 이어진 (시간, 횟수)
-
-    def add(self, silent: bool, ts: float) -> None:
-        if silent and not self.n:
-            self.start = ts
-        self.n += silent
-        self.until(ts)
-        if not silent:
-            self.n = 0
-
-    def until(self, ts: float) -> None:
-        if self.n >= 2:
-            self.best = max(self.best, (ts - self.start, self.n))
-
-
 class Part:
     """남겨 둔 연결 하나."""
 
@@ -92,7 +71,7 @@ class LongFlow:
         self.same: Counter = Counter()          # 모양 -> 그 모양의 연결 수
         self.last_ts: dict = {}                 # 모양 -> 마지막으로 본 시각
         self.rest = None                        # 세기만 하고 버린 연결들의 수 (FlowResult)
-        self.runs = SilentRuns()
+        self.starts, self.silent = array("d"), array("d")        # 끝난 접속들의 FlowResult.starts, silent (셋씩 이어서)
         self.given_up: deque = deque(maxlen=16)         # 답 없이 끝난 접속이 기다리던 확인 번호
         self.late_reply = 0
         self.unseen = False                     # 한도에 걸려 뒷부분을 보지 못함
@@ -236,10 +215,12 @@ class LongFlow:
         """끝난 연결을 판정하고, 답을 받지 못한 접속이 이어지는지 적어 둔다."""
         from services.diagnosis.tcp_rules import analyze_part  # noqa: PLC0415  (순환 참조를 피한다)
         r = analyze_part(self.session, packets, tail, end, {}, first=first, final=False)
-        for silent, ts in r.story:
-            self.runs.add(silent, ts)
+        if self.budget.take(8 * len(r.starts) + 24 * len(r.silent)):
+            self.starts.extend(r.starts)
+            for one in r.silent:
+                self.silent.extend(one)
         self.late_reply += r.late_reply_n
-        if r.story and r.story[-1][0]:
+        if r.silent and packets[-1].ts == r.silent[-1][1]:
             self.given_up.append((packets[-1].seq + 1) & 0xFFFFFFFF)
         return r
 

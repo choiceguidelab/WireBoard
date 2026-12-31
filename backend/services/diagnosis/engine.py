@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+from bisect import bisect_left
 from collections import Counter, defaultdict
+from dataclasses import replace
 
 from services.analytics.network_health import _is_one_way_by_design
 from services.attack_detector.beacon_detector import BeaconDetector
@@ -93,7 +95,7 @@ def diagnose(capture, query: str | None = None) -> dict:
         observations += ping_obs
         lossy, hurt = _loss(flows, observations)
         observations += lossy
-        _silent_tries(flows, observations)
+        observations = _silent_tries(flows, observations, capture_end)
         _join_waits(observations)
 
     ok_targets: dict[tuple, int] = defaultdict(int)
@@ -508,29 +510,83 @@ def _analyze_har(s, baselines: dict, waits: dict) -> FlowResult:
     return r
 
 
-def _silent_tries(flows, observations) -> None:
-    """클라이언트가 곧 포기하고 새로 접속한 것 중, 어쩌다 한 번이고 다른 접속은 되는 것은 참고로만 알린다."""
-    silent: dict[tuple, list[Obs]] = defaultdict(list)
+def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Obs]:
+    """답을 받지 못한 접속을 곧 다시 연결된 것과 그렇지 않은 것으로 나눈다. 포트를 다시 썼는지는 상관없다.
+
+    같은 PC 가 같은 서버와 포트에 3초 안에 다시 접속해 성공했고 그런 일이 드물면 참고다. 다시 연결되지 않았으면 한 번이라도 문제다.
+    """
+    mine: dict[str, list[Obs]] = defaultdict(list)
     for o in observations:
-        if o.kind == "tcp_no_response" and o.confidence != "inconclusive":
-            silent[(o.target.client, o.target.server, o.target.dport)].append(o)
-    if not any("gave_up" in o.info for obs in silent.values() for o in obs):
-        return
-    total, connected = Counter(), Counter()
-    for r in flows.values():
-        if r.target:
-            key = r.target.client, r.target.server, r.target.dport
-            total[key] += r.connections
-            connected[key] += r.connected_n
-    for key, obs in silent.items():
-        n = sum(1 + o.info.get("more", 0) for o in obs)
+        if o.kind == "tcp_no_response" and not o.info.get("edge"):
+            mine[o.session_id].append(o)
+    starts, total, tries = defaultdict(list), Counter(), defaultdict(list)
+    for sid, r in flows.items():
+        if r.target is None:
+            continue
+        key = r.target.client, r.target.server, r.target.dport
+        starts[key] += r.starts
+        total[key] += r.connections
+        if sid in mine:
+            t = mine[sid][0].target
+            tries[(t.client, t.server, t.dport)] += [(*x, sid) for x in r.silent]
+    out = [o for o in observations if o.kind != "tcp_no_response" or o.info.get("edge")]
+    for key, asked in tries.items():
+        asked.sort()
+        n = sum(not quick for _, _, quick, _ in asked)
         of = max(total[key], n)         # 양쪽이 번갈아 접속한 세션은 한쪽 이름으로만 세어 있다
         often = is_lossy(n, of) or n >= 2 and n / of > 0.05
-        note = bool(connected[key]) and not often and all(o.info.get("firm") is False for o in obs)
-        for o in obs:
-            if o.info.get("firm") is False:
-                o.info["note"] = note
-                o.why.append(say("why.syn_silent_rate", total=of, n=n))
+        found: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
+        for run, seconds, back in _silent_runs(asked, sorted(starts[key]), capture_end):
+            for first, last, quick, sid in run:
+                if not (back and quick):        # 연결된 접속 바로 앞의 것은 같은 요청이 두 번 잡힌 것이다
+                    found[sid][back and not often].append((first, last, len(run), seconds))
+        for sid, groups in found.items():
+            late = flows[sid].late_reply_n
+            for note, group in enumerate(groups):
+                obs = _silent_obs(mine[sid], group, bool(note))
+                for o in obs:
+                    if note or often:
+                        o.why.append(say("why.syn_silent_rate", total=of, n=n))
+                    if late and "gave_up" in o.info:
+                        o.why.append(say("why.syn_late_reply", n=late))
+                out += obs
+            flows[sid].judged |= bool(groups[0])
+    return out
+
+
+def _silent_runs(asked: list[tuple], starts: list[float], capture_end: float):
+    """사이에 연결된 접속이 없는 것끼리 묶는다. (묶음, 첫 요청부터 연결되기까지 걸린 시간, 곧 연결되었는가)"""
+    runs: dict[tuple, list] = defaultdict(list)
+    for x in asked:
+        k = bisect_left(starts, x[1])
+        # 다른 접속이 되는 동안에도 계속 다시 보내던 것은 따로 본다
+        runs[(k, x[0] if k and starts[k - 1] > x[0] else None)].append(x)
+    for (k, _), run in runs.items():
+        seconds = (starts[k] if k < len(starts) else capture_end) - run[0][0]
+        yield run, seconds, k < len(starts) and seconds <= WAIT_S
+
+
+def _silent_obs(kept: list[Obs], group: list[tuple], note: bool) -> list[Obs]:
+    """group 의 접속들을 말하는 관찰. 남겨 두지 않은 접속은 마지막 관찰에 수로 더한다."""
+    if not group:
+        return []
+    by_first = {x[0]: x for x in group}
+    obs = [o for o in kept if o.ts in by_first]
+    if not obs:                     # 같은 모양의 다른 접속만 남아 있다
+        first, last = group[0][:2]
+        like = kept[-1]
+        obs = [replace(like, ts=first, why=list(like.why), info={**like.info, "conn": (first, last), "span": (first, last), "until": last})]
+    for o in obs:
+        o.info.pop("more", None)
+        o.info["note"] = note
+        _, _, n, seconds = by_first[o.ts]
+        if "gave_up" in o.info:
+            o.confidence = "likely"
+            if n >= 2 and seconds >= WAIT_S:
+                o.why[0] = say("why.syn_silent_run", n=n, seconds=seconds)
+    if len(group) > len(obs):
+        obs[-1].info.update(more=len(group) - len(obs), more_until=group[-1][1])
+    return obs
 
 
 def _loss(flows, observations) -> tuple[list[Obs], Counter]:
