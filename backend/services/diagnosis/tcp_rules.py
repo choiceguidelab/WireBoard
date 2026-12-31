@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from services.diagnosis.messages import say
 from services.diagnosis.model import (
-    ABORT_S, BIG_SEGMENT, DUP_WINDOW_S, HALT_S, HIGH_RTT_S, IDLE_S, SLOW_CONNECT_S, SLOW_RESPONSE_S, WAIT_S,
+    ABORT_S, AT_END, BIG_SEGMENT, DUP_WINDOW_S, HALT_S, HIGH_RTT_S, IDLE_S, SILENT, SLOW_CONNECT_S, SLOW_RESPONSE_S, TWICE, WAIT_S,
     FlowResult, Obs, Target, drop_duplicates, has, payload, payload_len,
 )
 from services.diagnosis.wording import who
@@ -447,11 +447,11 @@ def analyze_part(session, packets: list, tail: FlowTail | None, end_ts: float, s
                 one.data_packets += tail.data
                 one.tail_resent = tail.resent
                 judge_track(tail, one, session, client_dir, end, conn.ttl_s, stored=False)
-        silent = next((o for o in one.observations if o.kind == "tcp_no_response" and not o.info.get("edge")), None)
+        silent = next((o for o in one.observations if o.kind == "tcp_no_response"), None)
         if one.connected:
             one.starts = [items[0][1].ts]
         elif silent:
-            one.silent = [(conn.syn[0][1].ts, conn.syn[-1][1].ts, bool(silent.info.get("quick")), 1)]
+            one.silent = [(conn.syn[0][1].ts, conn.syn[-1][1].ts, AT_END if silent.info.get("edge") else TWICE if silent.info.get("quick") else SILENT, 1)]
         if silent and not last:
             follows = (conn.syn[-1][1].seq + 1) & _M32
             one.late_reply_n = int(any(p.ack == follows and p.ts >= end and has(p, "SYN") and has(p, "ACK") for _, p in pkts))

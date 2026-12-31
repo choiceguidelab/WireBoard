@@ -357,3 +357,34 @@ def test_too_many_addresses_are_told(run, monkeypatch, limit, told):  # noqa: F8
     BAD["refused"](cap, 400, (1000, 5000), 40000, 80); web(cap, 410)
     out = run(cap)
     assert ("limit.dns_addresses" in [x["key"] for x in out["limits"]]) == told and not out["partial"]
+
+
+class TestJustBegun:
+    """정상이 이어지다가 캡처 끝까지 연달아 답이 없으면, 드문 무응답과 구분해 판단 불가로 알린다."""
+
+    @pytest.mark.parametrize("ports", ["new", "same"])
+    @pytest.mark.parametrize("before", [5, 100, 400])
+    @pytest.mark.parametrize("n,gap", [(3, 1.0), (3, .6), (4, .7), (6, .5)])
+    def test_told_as_undecided(self, run, before, n, gap, ports):  # noqa: F811
+        cap = Cap(); attempts(cap, [True] * before + [False] * n, gap, ports)
+        out = run(cap); f = only(out)
+        assert (out["status"], f["kind"], f["confidence"]) == ("inconclusive", "tcp_no_response", "inconclusive")
+        assert (f["affected_sessions"], f["ok_count"]) == (n, before) and f"이어서 {n}번" in f["why"][0]
+
+    @pytest.mark.parametrize("ports", ["new", "same"])
+    @pytest.mark.parametrize("n,gap", [(1, 1.0), (2, 1.0), (2, 2.5)])
+    def test_one_try_at_the_end_is_fine(self, run, n, gap, ports):  # noqa: F811
+        cap = Cap(); attempts(cap, [True] * 100 + [False] * n, gap, ports); fine(run(cap))
+
+    def test_opened_together(self, run):  # noqa: F811
+        """브라우저처럼 여러 개를 한꺼번에 연 순간 캡처가 끝난다."""
+        cap = Cap(); attempts(cap, [True] * 30, 1.0, "new")
+        for i in range(6):
+            cap.tcp(30 + i * .01, C, 40000 + i, S, 80, SYN, 1000)
+        web(cap, 31, 60000, server="203.0.113.9"); fine(run(cap))
+
+    @pytest.mark.parametrize("ports", ["new", "same"])
+    def test_long_enough_is_a_failure(self, run, ports):  # noqa: F811
+        cap = Cap(); attempts(cap, [True] * 100 + [False] * 5, 1.0, ports)
+        f = only(run(cap))
+        assert (f["kind"], f["confidence"], f["affected_sessions"], f["ok_count"]) == ("tcp_no_response", "likely", 4, 100)

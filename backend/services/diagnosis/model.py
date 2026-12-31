@@ -3,6 +3,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+# 답을 받지 못한 접속의 종류: 보통, 순번만 바꿔 곧바로 또 보낸 것(중간 장비의 앞뒤일 수 있다), 캡처의 끝에 걸린 것
+SILENT, TWICE, AT_END = 0, 1, 2
+
 STAGES = ("dns", "tcp", "tls", "response", "teardown")
 
 # 이만큼 기다렸는데 답이 없어야 "응답 없음"으로 본다. SYN 첫 재전송(약 1초)과 두 번째(약 3초)를 넘는 값.
@@ -88,7 +91,7 @@ class FlowResult:
     resent_fine: int = 0
     late_reply_n: int = 0           # 클라이언트가 새로 접속한 뒤에야 온 수락
     starts: list = field(default_factory=list)      # 연결된 접속의 시작 시각
-    silent: list = field(default_factory=list)      # 답을 받지 못한 접속마다 (첫 요청, 마지막 요청, 순번만 바꿔 곧바로 또 보냈는가, 접속 수)
+    silent: list = field(default_factory=list)      # 답을 받지 못한 접속마다 (첫 요청, 마지막 요청, 종류, 접속 수). 종류는 아래의 값
 
     def count(self) -> "FlowResult":
         """연결 하나의 결과를 수로도 적는다."""

@@ -22,7 +22,7 @@ from services.diagnosis.commands import command
 from services.diagnosis.dns_rules import DnsResult, analyze_dns
 from services.diagnosis.messages import Msg, say
 from services.diagnosis.model import (
-    MAX_EVIDENCE, STAGES, WAIT_S, FlowResult, Obs, Target, drop_duplicates, is_lossy, payload,
+    AT_END, MAX_EVIDENCE, SILENT, STAGES, TWICE, WAIT_S, FlowResult, Obs, Target, drop_duplicates, is_lossy, payload,
 )
 from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
@@ -579,7 +579,7 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
     """
     mine: dict[str, list[Obs]] = defaultdict(list)
     for o in observations:
-        if o.kind == "tcp_no_response" and not o.info.get("edge"):
+        if o.kind == "tcp_no_response":
             mine[o.session_id].append(o)
     starts, total, tries = defaultdict(list), Counter(), defaultdict(list)
     for sid, r in flows.items():
@@ -591,34 +591,42 @@ def _silent_tries(flows, observations: list[Obs], capture_end: float) -> list[Ob
         if sid in mine:
             t = mine[sid][0].target
             tries[(t.client, t.server, t.dport)] += [(*x, sid) for x in r.silent]
-    out = [o for o in observations if o.kind != "tcp_no_response" or o.info.get("edge")]
+    out = [o for o in observations if o.kind != "tcp_no_response"]
     for key, asked in tries.items():
         asked.sort()
-        n = int(sum(count for _, _, quick, count, _ in asked if not quick))
+        n = int(sum(count for _, _, how, count, _ in asked if how == SILENT))
         of = max(total[key], n)         # 양쪽이 번갈아 접속한 세션은 한쪽 이름으로만 세어 있다
         often = is_lossy(n, of) or n >= 2 and n / of > 0.05
-        found: dict[str, tuple[list, list]] = defaultdict(lambda: ([], []))
+        found: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
         for run, seconds, back in _silent_runs(asked, sorted(starts[key]), capture_end):
             tried = int(sum(x[3] for x in run))
-            for first, last, quick, count, sid in run:
-                if not (back and quick):        # 연결된 접속 바로 앞의 것은 같은 요청이 두 번 잡힌 것이다
-                    found[sid][back and not often].append((first, last, tried, seconds, int(count)))
+            begun = tried >= 3 and run[-1][0] - run[0][0] >= 1      # 막 시작된 장애일 수 있다
+            for first, last, how, count, sid in run:
+                if back is None and seconds < WAIT_S:
+                    what = "begun" if begun else "edge"
+                elif how == AT_END and (first == run[-1][0] or run[0][2] == AT_END):
+                    what = "edge"           # 이미 끊긴 뒤라면 마지막 하나만 끝에 걸린 것이다
+                elif back and how == TWICE:     # 연결된 접속 바로 앞의 것은 같은 요청이 두 번 잡힌 것이다
+                    continue
+                else:
+                    what = "note" if back and not often else "failed"
+                found[sid][what].append((first, last, tried, seconds, int(count)))
         for sid, groups in found.items():
             late = flows[sid].late_reply_n
-            for note, group in enumerate(groups):
-                obs = _silent_obs(mine[sid], group, bool(note))
+            for what, group in groups.items():
+                obs = _silent_obs(mine[sid], group, what)
                 for o in obs:
-                    if note or often:
+                    if what == "note" or what == "failed" and often:
                         o.why.append(say("why.syn_silent_rate", total=of, n=n))
-                    if late and "gave_up" in o.info:
+                    if late and "gave_up" in o.info and what in ("note", "failed"):
                         o.why.append(say("why.syn_late_reply", n=late))
                 out += obs
-            flows[sid].judged |= bool(groups[0])
+            flows[sid].judged |= "failed" in groups
     return out
 
 
 def _silent_runs(asked: list[tuple], starts: list[float], capture_end: float):
-    """사이에 연결된 접속이 없는 것끼리 묶는다. (묶음, 첫 요청부터 연결되기까지 걸린 시간, 곧 연결되었는가)"""
+    """사이에 연결된 접속이 없는 것끼리 묶는다. (묶음, 첫 요청부터 연결되기까지 걸린 시간, 곧 연결되었는가). 캡처 끝까지 연결되지 않았으면 마지막은 None"""
     runs: dict[tuple, list] = defaultdict(list)
     for x in asked:
         k = bisect_left(starts, x[1])
@@ -626,13 +634,11 @@ def _silent_runs(asked: list[tuple], starts: list[float], capture_end: float):
         runs[(k, x[0] if k and starts[k - 1] > x[0] else None)].append(x)
     for (k, _), run in runs.items():
         seconds = (starts[k] if k < len(starts) else capture_end) - run[0][0]
-        yield run, seconds, k < len(starts) and seconds <= WAIT_S
+        yield run, seconds, seconds <= WAIT_S if k < len(starts) else None
 
 
-def _silent_obs(kept: list[Obs], group: list[tuple], note: bool) -> list[Obs]:
+def _silent_obs(kept: list[Obs], group: list[tuple], what: str) -> list[Obs]:
     """group 의 접속들을 말하는 관찰. 남겨 두지 않은 접속은 마지막 관찰에 수로 더한다."""
-    if not group:
-        return []
     by_first = {x[0]: x for x in group}
     obs = [o for o in kept if o.ts in by_first]
     if not obs:                     # 같은 모양의 다른 접속만 남아 있다
@@ -641,11 +647,15 @@ def _silent_obs(kept: list[Obs], group: list[tuple], note: bool) -> list[Obs]:
         obs = [replace(like, ts=first, why=list(like.why), info={**like.info, "conn": (first, last), "span": (first, last), "until": last})]
     for o in obs:
         o.info.pop("more", None)
-        o.info["note"] = note
+        cut_off = o.info.get("edge")
+        o.info["note"], o.info["edge"] = what == "note", what == "edge"
         _, _, n, seconds, _ = by_first[o.ts]
-        if "gave_up" in o.info:
+        if what in ("edge", "begun"):
+            o.confidence = "inconclusive"
+            o.why = [say("why.syn_edge") if what == "edge" else say("why.syn_silent_end", n=n)]
+        elif "gave_up" in o.info or cut_off:
             o.confidence = "likely"
-            if n >= 2 and seconds >= WAIT_S:
+            if cut_off or n >= 2 and seconds >= WAIT_S:
                 o.why[0] = say("why.syn_silent_run", n=n, seconds=seconds)
     total = sum(x[4] for x in group)
     if total > len(obs):
