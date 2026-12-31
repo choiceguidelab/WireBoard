@@ -32,7 +32,7 @@ def _parse_capture(path: str, warnings: list):
     if p.detect(head):
         with open(path, "rb") as f:
             sessions, pkt_map = p.parse_stream(f, parse_warnings=warnings, size=os.path.getsize(path))
-        return sessions, pkt_map, list(p.icmp_events), "pcap"
+        return sessions, pkt_map, list(p.icmp_events), "pcap", dict(p.capture_stats)
     with open(path, "rb") as f:
         data = f.read()
     for parser in (HarParser(), FortigateParser(), TcpdumpParser()):
@@ -41,13 +41,13 @@ def _parse_capture(path: str, warnings: list):
             sessions, pm = res if isinstance(res, tuple) else (res, {})
             if not pm:
                 pm = getattr(parser, "packet_map", {}) or {}
-            return sessions, pm, list(getattr(parser, "icmp_events", [])), _source_type(parser)
+            return sessions, pm, list(getattr(parser, "icmp_events", [])), _source_type(parser), dict(getattr(parser, "capture_stats", {}))
     raise ValueError("Unsupported or unrecognized capture format")
 
 
 def analyze_file(path: str, target: str | None = None):
     warnings: list = []
-    sessions, pkt_map, icmp, stype = _parse_capture(path, warnings)
+    sessions, pkt_map, icmp, stype, stats = _parse_capture(path, warnings)
     sessions, pkt_map = SessionNormalizer().normalize(sessions, pkt_map)
     if not sessions:
         raise ValueError("No sessions parsed from capture")
@@ -67,7 +67,7 @@ def analyze_file(path: str, target: str | None = None):
             pass
 
     cap = ParsedCapture(sessions=sessions, source_type=stype, packet_map=pkt_map,
-                        icmp_events=icmp, attacks=attacks, target_ip=tgt or "")
+                        icmp_events=icmp, attacks=attacks, target_ip=tgt or "", capture_stats=stats)
     sr = summarize_capture(cap)
     return cap, sr, warnings
 
@@ -121,11 +121,8 @@ def run_cli(argv: list[str]) -> int:
         return 1
 
     # 진단 payload (verdict/expert/dns/app) 재사용
-    try:
-        from routers.export import _report_payload
-        _risk, diagnostics = _report_payload(cap)
-    except Exception:
-        diagnostics = None
+    from routers.export import report_measurements
+    diagnostics = report_measurements(cap)
 
     result = {
         "version": APP_VERSION,
@@ -162,14 +159,18 @@ def run_cli(argv: list[str]) -> int:
         try:
             from services.report.pdf_exporter import PdfExporter
             from pathlib import Path
+            from services.diagnosis.engine import diagnose
+            try:
+                diagnosis = diagnose(cap)
+            except Exception as exc:        # 보고서에 진단하지 못했다고 적는다
+                print(f"warning: diagnosis failed: {type(exc).__name__}", file=sys.stderr)
+                diagnosis = None
             annotations: list = []
             analysis_result = {
                 "target_ip": cap.target_ip or "unknown",
                 "sessions": cap.sessions, "attacks": cap.attacks,
                 "annotations": annotations,
-                "risk": {"risk_level": sr.risk_level, "risk_score": sr.risk_score,
-                         "headline": sr.headline, "risk_factors": sr.risk_factors,
-                         "diagnosis": sr.diagnosis, "recommendations": sr.recommendations},
+                "source_type": cap.source_type, "diagnosis": diagnosis,
                 "diagnostics": diagnostics,
                 "summary": {"total_sessions": len(cap.sessions),
                             "total_bytes": sum(s.bytes_sent + s.bytes_recv for s in cap.sessions)},

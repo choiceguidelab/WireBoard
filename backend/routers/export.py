@@ -13,6 +13,7 @@ from pydantic import BaseModel
 
 logger = logging.getLogger(__name__)
 
+from services.diagnosis.cache import diagnose_once
 from services.export.state_exporter import StateExporter
 from services.export_service import ExportService, ExportDependencyMissing
 from services.report.pdf_exporter import PdfExporter
@@ -20,15 +21,8 @@ from services.narrative.capture_summary import summarize_capture
 from services.narrative.llm_draft import LlmConfig, draft_for_capture
 
 
-def _report_payload(capture):
-    """PDF 리포트용 (risk_block, diagnostics) 계산 — 순수 CPU, executor에서 실행."""
-    sr = summarize_capture(capture)
-    risk_block = {
-        "risk_level": sr.risk_level, "risk_score": sr.risk_score,
-        "headline": sr.headline, "risk_factors": sr.risk_factors,
-        "diagnosis": sr.diagnosis, "recommendations": sr.recommendations,
-    }
-    diagnostics = None
+def report_measurements(capture):
+    """연결 상태와 프로토콜의 집계. 실패하면 None. 순수 CPU, executor에서 실행."""
     try:
         from services.analytics import network_health, tcp_expert, dns_matcher
         pm = getattr(capture, "packet_map", {}) or {}
@@ -39,7 +33,7 @@ def _report_payload(capture):
             ap = (s.meta or {}).get("app_proto")
             if ap:
                 apps[ap] = apps.get(ap, 0) + 1
-        diagnostics = {
+        return {
             "verdict": health.get("verdict"),
             "capture_quality": health.get("capture_quality"),
             "health_overall": health.get("overall_score"),
@@ -49,8 +43,9 @@ def _report_payload(capture):
             "app_protocols": apps,
         }
     except Exception:
-        diagnostics = None
-    return risk_block, diagnostics
+        return None
+
+
 from models.attack import AttackDetectionResult
 from models.session import SessionModel
 from utils.constants import UUID_RE
@@ -168,6 +163,14 @@ async def export_json(
     return JSONResponse(data)
 
 
+def _pdf_file(analysis_result: dict) -> tuple[bytes, bool]:
+    path, truncated = _pdf_exporter.generate(analysis_result)
+    try:
+        return path.read_bytes(), truncated
+    finally:
+        path.unlink(missing_ok=True)
+
+
 @router.post("/api/export/{upload_id}/pdf")
 async def export_pdf(
     upload_id: str,
@@ -187,14 +190,16 @@ async def export_pdf(
 
     annotations = list(request.app.state.annotations_store.get(upload_id, []))
 
-    # Risk grade + full diagnostics for the report. Pure-CPU — run off the event loop.
-    risk_block = None
-    diagnostics = None
+    # 화면이 쓰는 것과 같은, 캡처에 보관된 판정을 쓴다. 실패하면 보고서에 진단하지 못했다고 적는다
+    diagnosis = None
+    await request.body()
     try:
-        loop = asyncio.get_running_loop()
-        risk_block, diagnostics = await loop.run_in_executor(None, _report_payload, capture)
-    except Exception as exc:  # report must still generate without these blocks
-        logger.warning("PDF 진단 생성 실패 (리포트는 계속): %s", exc)
+        diagnosis = await diagnose_once(capture, None, request.is_disconnected)
+        if diagnosis is None:               # 기다리는 사이 요청한 쪽이 떠났다
+            return Response(status_code=499)
+    except Exception:
+        logger.exception("PDF 의 진단 실패 (리포트는 계속): upload_id=%s", upload_id)
+    diagnostics = await asyncio.get_running_loop().run_in_executor(None, report_measurements, capture)
 
     # 로컬 LLM 문단 초안 (선택 기능). 꺼져 있거나 모델이 없으면 None → PDF 는 기존과 동일.
     ai_draft = None
@@ -209,9 +214,10 @@ async def export_pdf(
     analysis_result = {
         "target_ip": capture.target_ip or "unknown",
         "sessions": capture.sessions,
-        "attacks": capture.attacks,
+        "attacks": list(capture.attacks),
         "annotations": annotations,
-        "risk": risk_block,
+        "source_type": capture.source_type,
+        "diagnosis": diagnosis,
         "diagnostics": diagnostics,
         "ai_draft": ai_draft,
         "summary": {
@@ -220,21 +226,20 @@ async def export_pdf(
         },
     }
 
-    pdf_path, pdf_truncated = _pdf_exporter.generate(analysis_result)
-    try:
-        pdf_bytes = pdf_path.read_bytes()
+    try:                        # 큰 보고서를 만드는 동안 다른 요청이 멈추지 않게 한다
+        pdf_bytes, pdf_truncated = await asyncio.get_running_loop().run_in_executor(None, _pdf_file, analysis_result)
     except OSError as exc:
         logger.error("PDF 읽기 실패: %s", exc)
-        pdf_path.unlink(missing_ok=True)
         raise HTTPException(status_code=500, detail="Failed to read PDF file")
-    finally:
-        pdf_path.unlink(missing_ok=True)
 
     safe_suffix = re.sub(r"[^a-f0-9]", "", upload_id.lower())[:8]
     headers = {"Content-Disposition": f'attachment; filename="report_{safe_suffix}.pdf"'}
     if pdf_truncated:
         headers["X-Truncated"] = "true"
     return Response(content=pdf_bytes, media_type="application/pdf", headers=headers)
+
+
+_DOMAIN_SOURCES = (("sni", "TLS SNI"), ("dns_query", "DNS query"), ("host", "HTTP Host"))
 
 
 def _sanitize_csv_cell(value: str) -> str:
@@ -270,16 +275,19 @@ async def export_ioc(
         else:
             src_ip = getattr(attack, "src_ip", "") or ""
             attack_type = getattr(attack, "attack_type", "Unknown")
+        if attack_type == "CommFailure":        # 접속 실패다. 공격한 쪽이 아니다
+            continue
         if src_ip and src_ip not in seen_ips:
             seen_ips[src_ip] = attack_type
 
-    # 도메인 수집: session.meta의 sni / dns_query / host 필드
-    seen_domains: dict[str, str] = {}  # domain -> attack_type (출처 표시용)
+    # 도메인 수집: session.meta 의 필드. 출처에는 그 이름을 본 곳을 적는다
+    seen_domains: dict[str, str] = {}  # domain -> 출처
     for session in capture.sessions:
         meta = session.meta or {}
-        domain = meta.get("sni") or meta.get("dns_query") or meta.get("host") or ""
-        if domain and domain not in seen_domains:
-            seen_domains[domain] = "Beacon"
+        for key, source in _DOMAIN_SOURCES:
+            if meta.get(key):
+                seen_domains.setdefault(str(meta[key]), source)
+                break
 
     # CSV 생성
     buf = io.StringIO()

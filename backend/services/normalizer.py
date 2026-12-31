@@ -22,7 +22,8 @@ class SessionNormalizer:
         """
         groups: dict[tuple, list[SessionModel]] = defaultdict(list)
         for s in sessions:
-            if s.src_port == 0 and s.dst_port == 0:
+            # HAR 의 요청은 저마다 다른 것이다. 채워 넣은 포트가 같아도 합치지 않는다
+            if s.src_port == 0 and s.dst_port == 0 or (s.meta or {}).get("entry") is not None:
                 key = (s.src_ip, s.dst_ip, s.src_port, s.dst_port, s.protocol, s.session_id)
             else:
                 key = (s.src_ip, s.dst_ip, s.src_port, s.dst_port, s.protocol, None)
