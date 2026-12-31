@@ -162,3 +162,22 @@ def test_counts_are_noted_but_not_scored():
     none = score_holdout.holdout8.TRUTH["f8_again5"]  # 성공한 연결이 없음
     assert score_holdout.side_notes(none, dict(status="problem", findings=[dict(affected_sessions=30, ok_count=0)])) == []
     assert score_holdout.side_notes(none, dict(status="problem", findings=[dict(affected_sessions=30, ok_count=1)]))
+
+
+def test_holdout9_two_problems_and_name_search():
+    t = score_holdout.holdout9.TRUTH["f9_sf80"]
+
+    def f(e, kind):
+        return dict(kind=kind, failed_stage=e["stage"][0], side=e["side"][0], confidence="likely",
+                    endpoints=dict(dst=e["dst"], dport=e["dport"]))
+
+    both = [f(t["expect"], "dns_servfail"), f(t["alt"], "tcp_refused")]
+    for fs in (both, both[::-1]):
+        assert score_holdout.grade(t, dict(status="problem", findings=fs))["grade"] == score.RIGHT
+        assert score_holdout.side_notes(t, dict(status="problem", findings=fs)) == []
+    assert score_holdout.side_notes(t, dict(status="problem", findings=both + both[:1]))
+    d = dict(findings=[dict(kind="tcp_refused"), dict(kind="dns_slow")])
+    want = ["order.example.com", "first", "dns_slow"]
+    assert score_holdout.grade_find(want, d, dict(findings=[1, 0]))[0] == score.RIGHT
+    assert score_holdout.grade_find(want, d, dict(findings=[0], notes=[1]))[0] == score.WRONG
+    assert score_holdout.grade_find(["a", "result", ["no_problem"]], d, dict(result="finding"))[0] == score.WRONG

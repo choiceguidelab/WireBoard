@@ -1,4 +1,4 @@
-"""확인용 1~8차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~9차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -26,10 +26,11 @@ import holdout5  # noqa: E402
 import holdout6  # noqa: E402
 import holdout7  # noqa: E402
 import holdout8  # noqa: E402
+import holdout9  # noqa: E402
 import score  # noqa: E402
 
 SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6,
-        "7차": holdout7, "8차": holdout8}
+        "7차": holdout7, "8차": holdout8, "9차": holdout9}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
 
 
@@ -74,6 +75,9 @@ def grade(t: dict, d: dict) -> dict:
     if t.get("must_not") and t["must_not"] in json.dumps(d, ensure_ascii=False):
         return dict(grade=score.WRONG, reason="잘못된 IP 값이 응답에 그대로 나옴")
     g = score.grade(t, d)
+    if "alt" in t and g["grade"] == score.WRONG:   # 문제가 둘이고 어느 것이 먼저여도 되는 캡처
+        other = score.grade({**t, "expect": t["alt"]}, d)
+        g = other if other["grade"] == score.RIGHT else g
     said = json.dumps([f.get("why"), f.get("cannot_tell")], ensure_ascii=False)
     if t.get("must_say_wait") and g["grade"] == score.RIGHT and d["status"] == "problem" and not WAIT.search(said):
         return dict(grade=score.WRONG, reason="일부러 기다린 통신일 수 있다고 적지 않음")
@@ -98,6 +102,16 @@ def grade_search(want: list, s: dict, sure: bool) -> tuple[str, str]:
     return (score.RIGHT if r in want[1] else score.WRONG), f"{r} (정답 {'/'.join(want[1])})"
 
 
+def grade_find(want: list, d: dict, s: dict) -> tuple[str, str]:
+    """want: [찾는 이름, first(먼저 보일 결론의 종류) 또는 result, 정답]"""
+    _, how, ok = want
+    if how == "result":
+        got = s.get("result")
+        return (score.RIGHT if got in ok else score.WRONG), f"{got} (정답 {'/'.join(ok)})"
+    got = next((d["findings"][k]["kind"] for k in s.get("findings") or s.get("notes") or []), None)
+    return (score.RIGHT if got == ok else score.WRONG), f"먼저 보인 것 {got} (정답 {ok})"
+
+
 def side_notes(t: dict, d: dict) -> list[str]:
     """점수에 넣지 않는 것: 문장, 시각, 횟수."""
     f = (d.get("findings") or [{}])[0]
@@ -108,11 +122,17 @@ def side_notes(t: dict, d: dict) -> list[str]:
         out.append("문장: 꼭 할 말이 없음")
     if "seen_after" in t and (f.get("first_seen") or 0) < holdout1.b.BASE + t["seen_after"] - 0.01:
         out.append(f"시각: {f.get('first_seen')} (정답 시작 {t['seen_after']}초 이후)")
-    if "affected" in t and f.get("affected_sessions") != t["affected"]:
+    want = t.get("affected")
+    if want is not None and f.get("affected_sessions") not in (want if isinstance(want, list) else [want]):
         out.append(f"횟수: {f.get('affected_sessions')} (정답 {t['affected']})")
     if "good" in t and f.get("ok_count") is not None \
             and f["ok_count"] not in ((t["good"] or [0]) if isinstance(t["good"], list) else [t["good"]]):
         out.append(f"성공 횟수: {f.get('ok_count')} (정답 {t['good']})")
+    if "kinds" in t:
+        n = Counter(x.get("kind") for x in d["findings"])
+        got = {k: n[k] for k in t["kinds"]}
+        if got != t["kinds"]:
+            out.append(f"묶기: {got} (정답 {t['kinds']})")
     return out
 
 
@@ -154,6 +174,12 @@ def main() -> int:
                     s = client.get(a.path + "?q=" + quote(w[0], safe="")).get("search") or {}
                     sure = any(d["findings"][k]["confidence"] != "inconclusive" for k in s.get("findings", []))
                     ok, why = grade_search(w, s, sure)
+                    found[ok] += 1
+                    if ok != score.RIGHT:
+                        notes.append(f"찾기 {w[0]!r}: {why}")
+                for w in t.get("find", []) if not code else []:
+                    s = client.get(a.path + "?q=" + quote(w[0], safe="")).get("search") or {}
+                    ok, why = grade_find(w, d, s)
                     found[ok] += 1
                     if ok != score.RIGHT:
                         notes.append(f"찾기 {w[0]!r}: {why}")
