@@ -234,3 +234,15 @@ class TestSameNumbers:
             reply(cap, i * 3, 20000 + i, 300, i % 3 == 1, dp=80 if i % 2 else 443)
         for f in failed(run(cap)):
             assert (f["affected_sessions"], f["ok_count"]) == (4, 8) and "연결 4개가" in f["why"][0]
+
+
+@pytest.mark.parametrize("fixed", [True, False])
+@pytest.mark.parametrize("rcode,kind", [(2, "dns_servfail"), (5, "dns_refused")])
+def test_one_server_error_is_one_finding(run, fixed, rcode, kind):  # noqa: F811
+    cap = Cap()
+    for i in range(500):
+        sp, bad = 30000 if fixed else 1024 + i, 300 <= i < 360
+        cap.udp(i * 1.5, C, sp, D, 53, dns(i, f"h{i}.example.com"))
+        cap.udp(i * 1.5 + .02, D, 53, C, sp, dns(i, f"h{i}.example.com", rcode if bad else 0, None if bad else S))
+    web(cap, 800); f = only(run(cap))
+    assert (f["kind"], f["affected_sessions"]) == (kind, 60) and "외 59개" in f["title"]

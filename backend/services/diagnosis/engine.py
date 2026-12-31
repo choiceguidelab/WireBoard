@@ -686,7 +686,9 @@ def _group_key(o: Obs) -> tuple:
         return o.kind, t.client, t.server
     if o.kind == "dns_no_response":
         return o.kind, t.server, o.confidence == "inconclusive"
-    if o.kind in ("dns_nxdomain", "dns_servfail", "dns_refused"):
+    if o.kind in ("dns_servfail", "dns_refused"):       # 서버의 오류다. 이름마다 나누지 않는다
+        return o.kind, t.server, o.confidence
+    if o.kind == "dns_nxdomain":
         return o.kind, t.server, o.info["name"], o.confidence
     if o.kind == "one_way":
         return (o.kind,)
