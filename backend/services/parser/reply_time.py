@@ -69,6 +69,16 @@ def _limit_reached(line: bytes, served: float) -> bool:
     return any(x >= SLOW_S and x - 0.5 <= served <= x * 1.1 + 1 for x in limits)
 
 
+def within_limit(request: bytes, waited: float) -> bool:
+    """답을 기다리는 요청에 적힌 기다릴 시간(wait=25 등)이 아직 남았는가. 단위가 없는 큰 수는 밀리초로 본다."""
+    m = _LIMIT.search(request.split(b"\r\n", 1)[0]) if request.startswith(METHODS) else None
+    if not m:
+        return False
+    n, unit = int(m[1]), (m[2] or b"").lower()
+    limit = n / 1000 if unit == b"ms" or not unit and n >= 1000 else n * 60 if unit == b"m" else n
+    return limit >= SLOW_S and waited <= limit * 1.1 + 1
+
+
 def _is_error(reply: bytes) -> bool:
     return reply.startswith(b"HTTP/1.") and reply[9:10] == b"5"
 

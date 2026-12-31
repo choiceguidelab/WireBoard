@@ -53,3 +53,29 @@ def test_time_until_reconnected(run, rare, ports, resend):  # noqa: F811
     web(cap, 90, 60000, server="203.0.113.9"); f, = [f for f in run(cap)["findings"] if f["category"] != "security"]
     assert f["category"] == ("info" if rare else "failure") and (not rare or f["why"][0].endswith("1.00초 뒤에 다시 접속해 연결됐습니다."))
     assert not any(f"{x}초 동안" in str(f["why"]) for x in range(5, 95))
+
+
+class TestStillWaiting:
+    """기다릴 시간이 적힌 요청이 그 시간 안에 캡처가 끝난 것은 느린 서버라고 할 수 없다."""
+
+    def cap(self, path, waited, close=False, before=0):
+        cap = Cap(); c = Conn(cap, 0, 50000, 80); t = .02
+        for _ in range(before):
+            c.c(t, GET); c.s(t + .02, OK200); t += .05
+        c.c(t, b"GET " + path + b" HTTP/1.1\r\nHost: www.example.com\r\n\r\n")
+        if close:
+            c.close(t + waited)
+        web(cap, t + waited, 60000, server="203.0.113.9")
+        return cap
+
+    @pytest.mark.parametrize("before", [0, 60])
+    @pytest.mark.parametrize("path,waited", [(b"/api?wait=25", 8), (b"/api?wait=25", 24), (b"/x?a=1&timeout=30000", 20), (b"/kv?wait=5m", 200), (b"/x?wait=60s", 30)])
+    def test_undecided(self, run, path, waited, before):  # noqa: F811
+        f = only(run(self.cap(path, waited, before=before)))
+        assert (f["kind"], f["confidence"], f["side"]) == ("no_reply", "inconclusive", "unknown")
+
+    @pytest.mark.parametrize("before", [0, 60])
+    @pytest.mark.parametrize("path,waited", [(b"/api?wait=25", 40), (b"/api", 8), (b"/api?wait=5", 20), (b"/x?timeout=5000", 20)])
+    def test_problem(self, run, path, waited, before):  # noqa: F811
+        """기다릴 시간을 넘겼거나, 그런 말이 없는 요청."""
+        assert only(run(self.cap(path, waited, before=before)))["confidence"] == "likely"

@@ -16,7 +16,7 @@ from services.diagnosis.model import (
 from services.diagnosis.wording import who
 from services.parser.flow_tail import STALL_S, FlowTail, PortReuse, near
 from services.parser.long_flow import KEEP_SAME, LongFlow, Part
-from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time
+from services.parser.reply_time import DB_PORTS, Waits, asks_to_wait, http_path, server_time, within_limit
 from services.payload_extractor.tls_extractor import _ALERT_DESC as ALERT_NAMES
 
 _HTTP_METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"OPTIONS ", b"PATCH ", b"CONNECT ")
@@ -849,7 +849,7 @@ def _judge_response(c, tls, add, stages, truncated, server_ttls, end_ts, closer,
                 and (first or http or closer == "c"):
             acked = c.acked["c"] is not None and _gt(c.acked["c"], p.seq)
             # 기다리는 통신(롱 폴링)은 캡처가 끝날 때 늘 답을 기다리는 중이다
-            holding = waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(request)
+            holding = waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(request) or closer is None and within_limit(request, wait)
             sure = (http or encrypted or closer == "c") and (http or first or encrypted) and not holding
             add("no_reply", "response", "likely" if sure else "inconclusive",
                 "server" if acked and sure else "unknown",
@@ -1027,7 +1027,7 @@ def judge_track(t: FlowTail, res: FlowResult, session, client_dir: str, capture_
     waited = me.unanswered if me.fin else \
         (capture_end - me.waiting, me.waiting) if me.waiting is not None and not t.rst else (0.0, 0.0)
     if me.http and waited[0] >= WAIT_S and (t.sides[client_dir].acked is not None) and not me.recovering:
-        holding = s.waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(s.request)
+        holding = s.waits.is_holding(target.dport in DB_PORTS) or asks_to_wait(s.request) or not me.fin and within_limit(s.request, waited[0])
         add("no_reply", "response", "inconclusive" if holding else "likely", "unknown" if holding else "server",
             [say("why.no_reply_all_sent", seconds=waited[0]), say("why.data_acked")]
             + ([say("why.client_gave_up")] if me.fin else [])
