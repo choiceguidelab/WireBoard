@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
 import { drawFinding, example, fit, keyPackets, packetName, drawOne } from '../src/diagnosis/flow.ts'
+import { partsOf, pathOf, urlOf, windowOf } from '../src/diagnosis/har.ts'
 import { portName } from '../src/diagnosis/ports.ts'
 import { took } from '../src/diagnosis/took.ts'
 import { clean } from '../src/diagnosis/clean.ts'
@@ -143,6 +144,25 @@ for (const { name, d } of input) for (const f of d.findings) for (const lang of 
   const texts = made!.flow.steps.flatMap(s => [s.text, s.note ?? '', s.time, s.label ?? ''])
   check(made!.flow.steps.length > 0 && made!.flow.steps.length <= 7 && !JUNK.test(texts.join(' ')), name, f.kind, texts)
   check(example(f, ((k: string) => k) as never).steps.every(s => !s.index && !s.time && !s.open), '예시가 증거처럼 보임')
+}
+
+// 다시 보낸 SYN 은 초록색이 아니고, 53번 포트라도 DNS 가 아니면 DNS 라고 하지 않는다
+for (const lang of ['ko', 'en'] as Lang[]) {
+  const stage = (resent: number) => ({ name: 'tcp', result: 'ok', ms: 1010, unused: false, resent }) as never
+  const f = { ...input.find(x => x.d.findings.length)!.d.findings[0], category: 'failure', failed_stage: 'response' } as never as Parameters<typeof R.stageCell>[0]
+  for (const cell of [(n: number) => R.stageCell({ ...f, stages: [stage(n)] }, 'tcp', lang), (n: number) => R.groupCell({ stages: [stage(n)] } as never, 'tcp', lang, false)]) {
+    check(cell(0).state === 'ok' && cell(1).state === 'unk' && cell(1).mark === '✓' && cell(1).text.includes('SYN') && !JUNK.test(cell(2).label), '다시 보낸 SYN', cell(1), cell(2))
+  }
+  const udp = packet(0, true, '', 'ff00', 'UDP')
+  check(/DNS/.test(packetName(udp, 53, lang, new Set())) && !/DNS/.test(packetName(udp, 0, lang, new Set())), '53번 포트의 이름')
+}
+
+// HAR 의 요청
+check([[0, -1], [500, 400], [501, -1], [20000, 0], [20000, 12000], [20000, 19999]].map(([n, i]) => windowOf(n, i).join('-')).join() === '0-0,0-500,0-500,0-500,11997-12497,19500-20000', '그릴 요청')
+check(urlOf('https://a:b@www.example.com:8443/x/y?token=1#z') === 'https://www.example.com:8443/x/y' && urlOf('https://www.example.com?a@b') === 'https://www.example.com' && pathOf('https://www.example.com?a=/b') === '/' && pathOf('https://a:b@www.example.com/x?y') === '/x', '요청 주소')
+{
+  const parts = partsOf({ timings: { blocked: 0, dns: 5, connect: 12, ssl: 8, send: 0, wait: 55, receive: 10 } } as never)
+  check(parts.map(p => `${p.name}:${p.from}+${p.ms}`).join() === 'dns:0+5,connect:5+4,ssl:9+8,wait:17+55,receive:72+10', '시간의 나눔', parts)
 }
 
 console.log(JSON.stringify(bad.slice(0, 40)))

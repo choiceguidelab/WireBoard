@@ -576,7 +576,7 @@ export interface HarTimings {
 export interface HarEntry {
   session_id: string
   method: string; url: string; host: string
-  status: number; mime: string
+  status: number; mime: string; server_ip: string
   start_offset_ms: number; total_ms: number; resp_size: number
   timings: HarTimings
 }

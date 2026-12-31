@@ -106,7 +106,7 @@ export function whoWhere(f: Finding, t: T, har: boolean, hostOf?: (e: Evidence) 
 
 export type CellState = 'ok' | 'bad' | 'slow' | 'unk' | 'skip' | 'info'
 export const MARK: Record<CellState, string> = { ok: '✓', bad: '✕', slow: '!', unk: '?', skip: '–', info: 'i' }
-export interface Cell { state: CellState; text: string; label: string }
+export interface Cell { state: CellState; mark?: string; text: string; label: string }
 
 export function stageCell(f: Finding, stage: StageName, lang: Lang): Cell {
   const t = translator(lang)
@@ -122,20 +122,25 @@ export function stageCell(f: Finding, stage: StageName, lang: Lang): Cell {
   }
   if (failed) return cell(SLOW.has(f.kind) ? 'slow' : f.confidence === 'inconclusive' ? 'unk' : 'bad', kindLabel(f.kind, lang))
   const found = f.stages.find(s => s.name === stage), result = found?.result
-  if (result === 'ok') return cell('ok', okText(found, lang), `${t('state.ok')}: ${okText(found, lang)}`)
+  if (result === 'ok') return okCell(found!, lang, false)
   if (found?.unused) return skip('cell.unused')
   if (result === 'not_seen' && f.failed_stage && STAGES.indexOf(stage) > STAGES.indexOf(f.failed_stage)) return skip('cell.not_started')
   return cell('unk', t('cell.not_seen'), t('cell.not_seen'))
 }
 
-const okText = (s: Stage | undefined, lang: Lang) => typeof s?.ms === 'number' ? took(s.ms, lang) : translator(lang)('cell.ok')
+/** 된 단계. SYN 을 다시 보내고서야 연결됐으면 초록색을 쓰지 않고 그 사실을 적는다 */
+function okCell(s: Stage, lang: Lang, calm: boolean): Cell {
+  const t = translator(lang), time = typeof s.ms === 'number' ? took(s.ms, lang) : t('cell.ok')
+  if (s.resent > 0) return { state: 'unk', mark: MARK.ok, text: t('cell.resent', { time }), label: t('cell.resent.label', { time, n: s.resent }) }
+  return { state: calm ? 'unk' : 'ok', mark: MARK.ok, text: time, label: `${t('state.ok')}: ${time}` }
+}
 
 /** 정상 줄의 칸. 일부만 읽었으면 초록색을 쓰지 않는다 */
-export function groupCell(g: Group, stage: StageName, lang: Lang, calm: boolean): Cell & { mark: string } {
+export function groupCell(g: Group, stage: StageName, lang: Lang, calm: boolean): Cell {
   const t = translator(lang), s = g.stages.find(x => x.name === stage)
-  if (s?.unused) return { state: 'skip', mark: MARK.skip, text: '', label: t('cell.unused') }
-  if (s?.result !== 'ok') return { state: 'unk', mark: MARK.unk, text: t('cell.not_seen'), label: t('cell.not_seen') }
-  return { state: calm ? 'unk' : 'ok', mark: MARK.ok, text: okText(s, lang), label: `${t('state.ok')}: ${okText(s, lang)}` }
+  if (s?.unused) return { state: 'skip', text: '', label: t('cell.unused') }
+  if (s?.result !== 'ok') return { state: 'unk', text: t('cell.not_seen'), label: t('cell.not_seen') }
+  return okCell(s, lang, calm)
 }
 
 export function groupEnds(g: Group, t: T): { who: string; where: string } {

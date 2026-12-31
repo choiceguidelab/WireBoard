@@ -339,8 +339,7 @@ export default function App() {
   const [invTab, setInvTab] = useState<InvTab>('sessions')
   const [flowSessionId, setFlowId] = useState<string | null>(null)
   const [flowPacket, setFlowPacket] = useState<number | null>(null)
-  const [flowLabel, setFlowLabel] = useState('')
-  const setFlowSessionId = useCallback((id: string | null, packet: number | null = null, label = '') => { setFlowId(id); setFlowPacket(packet); setFlowLabel(label) }, [])
+  const setFlowSessionId = useCallback((id: string | null, packet: number | null = null) => { setFlowId(id); setFlowPacket(packet) }, [])
   const [diagnosis, setDiagnosis] = useState(false)
   const asked = useRef({ id: '', text: '' })      // 진단 화면에서 찾던 글자
   const [lang, setLang] = useState<Lang>(firstLang)
@@ -791,7 +790,7 @@ export default function App() {
         <FlowViewer
           uploadId={meta.uploadId}
           sessionId={flowSessionId}
-          focusPacket={flowPacket} noScore={!!onDiagnosis} label={flowLabel}
+          focusPacket={flowPacket} noScore={!!onDiagnosis}
           onClose={() => setFlowSessionId(null)}
         />
       )}

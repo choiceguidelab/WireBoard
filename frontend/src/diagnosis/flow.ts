@@ -115,8 +115,8 @@ export function drawFinding(f: Finding, flows: Record<string, FlowData>, lang: L
   }
 }
 
-/** 문제를 찾지 못했거나 판단하지 못한 연결 하나 */
-export function drawOne(data: FlowData, client: string, state: 'ok' | 'unk', lang: Lang, t: T, onOpen: Open): Flow {
+/** 문제를 찾지 못했거나 판단하지 못한 연결 하나. dns: 53번 포트의 내용이 DNS 인가 */
+export function drawOne(data: FlowData, client: string, state: 'ok' | 'unk', lang: Lang, t: T, onOpen: Open, dns = true): Flow {
   const { packets, session } = data, id = session.session_id, seen = new Set<string>()
   const list = keyPackets(packets)
   const left = client || session.src_ip, fwdIsLeft = session.src_ip === left
@@ -126,7 +126,7 @@ export function drawOne(data: FlowData, client: string, state: 'ok' | 'unk', lan
     start: session.protocol === 'TCP' && !packets.some(p => has(p, 'SYN')) ? t('flow.no_start') : undefined,
     end: session.packet_count <= packets.length && packets.length > 0 && packets.every(p => p.direction === packets[0].direction) ? t('flow.no_answer') : undefined, endState: 'unk',
     steps: list.map(i => {
-      const p = packets[i], text = packetName(p, fwdIsLeft ? session.dst_port : session.src_port, lang, seen)
+      const p = packets[i], text = packetName(p, dns ? port : 0, lang, seen)
       return { time: relative(p, packets[list[0]], lang), fwd: (p.direction === 'fwd') === fwdIsLeft, text, state, index: String(i + 1), label: `${text} · ${t('evidence.index', { n: i + 1 })}`, open: () => onOpen(id, i) }
     }),
   }

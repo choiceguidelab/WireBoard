@@ -80,9 +80,16 @@
 .dx-dbg>div{flex:1 1 212px;min-width:min-content;padding:7px 10px;border-left:1px solid var(--dline)}.dx-dbg p{line-height:1.45;margin:4px 0}
 .dx-stop{border-top:1px solid var(--dline);padding-top:5px;font-size:12.5px}.dx-stop>div{display:flex;justify-content:space-between;align-items:center}
 .dx-nocmd{margin-top:5px!important;padding:8px 12px!important;border:1px dashed var(--d3);border-radius:7px;color:var(--d2)}
-.dx-handoff{flex:1;display:flex;flex-direction:column;min-height:110px;border-top:1px solid var(--dline);padding-top:9px}
-.dx-top{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
-.dx-handoff pre{flex:1 1 0;min-height:60px;overflow:auto;background:var(--dbg);border:1px solid var(--dline);border-radius:7px;padding:9px 12px}
+/* 답이 길어도 복사 단추는 늘 보인다. 상자를 없애 제목 줄이 답 전체에 붙게 한다 */
+.dx-handoff{display:contents}
+.dx-top{display:flex;align-items:center;justify-content:space-between}
+.dx-handoff .dx-top{position:sticky;bottom:-14px;z-index:1;flex:none;background:var(--dcard);border-top:1px solid var(--dline);padding:8px 0 7px;margin-bottom:-9px}
+.dx-handoff pre{flex:1 1 0;min-height:66px;overflow:auto;background:var(--dbg);border:1px solid var(--dline);border-radius:7px;padding:9px 12px}
+/* HAR 의 요청 창 */
+.dx-req{width:min(680px,calc(100vw - 32px));max-height:85vh;padding:0;border:1px solid var(--dline);border-radius:10px;background:var(--dcard);color:var(--d1);font:inherit;margin:auto}
+.dx-req::backdrop{background:rgba(0,0,0,.55)}.dx-req>div{display:grid;gap:12px;padding:16px 20px}.dx-url{font-weight:600}
+.dx-parts{width:100%;border-collapse:collapse;font-size:13px}.dx-parts caption{text-align:left;color:var(--d2);font-size:12.5px;padding-bottom:4px}.dx-parts th{text-align:left;font-weight:400;white-space:nowrap;padding:3px 12px 3px 0}
+.dx-parts td:nth-child(2){width:100%}.dx-parts td:last-child{text-align:right;white-space:nowrap;padding-left:12px}.dx-parts i{display:block;height:10px;border-radius:2px;background:var(--unk)}
 .dx-center{flex:1;display:grid;align-content:start;justify-items:center;padding:40px 20px}
 .dx-center .dx-card{width:100%;max-width:760px;display:grid;gap:10px;justify-items:start}.dx-center ul{padding-left:20px}
 .dx .dx-wait{justify-items:stretch}
@@ -93,6 +100,6 @@
 @media (min-width:1101px){.dx{height:100vh}.dx-answer,.dx-left{overflow:auto}}
 @media (max-width:1340px) and (min-width:1101px){.dx-main{padding:10px 12px}.dx-grid{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.dx-answer{padding:11px 13px}.dx-facts{gap:4px 12px;font-size:12.5px}.dx-table td{padding:0 4px}.dx-tag{padding:1px 6px}}
 /* 낮은 창: 첫 할 일 바로 아래에 전달문 */
-@media (max-height:800px) and (min-width:1101px){.dx-answer{gap:5px}.dx h1{font-size:18px;line-height:1.35}.dx-handoff{flex:none;min-height:0;order:1}.dx-rest{order:2;margin-top:0}.dx-handoff pre{flex:none;min-height:0;height:62px}}
+@media (max-height:800px) and (min-width:1101px){.dx-answer{gap:5px}.dx h1{font-size:18px;line-height:1.35}.dx-handoff .dx-top{order:1;bottom:-11px;padding:5px 0;margin-bottom:-5px}.dx-rest{order:2;margin-top:0}.dx-handoff pre{order:1;flex:1 0 62px;min-height:0}}
 @media (min-height:1000px) and (min-width:1600px){.dx .dx-handoff pre{font-size:14px;line-height:1.75}}
 @media (max-width:1100px){.dx-grid{display:flex;flex-direction:column}.dx-left{display:contents}.dx-table{order:0;max-height:none;overflow-x:auto}.dx-answer{order:1}.dx-pic{order:2;flex:none;height:420px}.dx-handoff pre{flex:none}}

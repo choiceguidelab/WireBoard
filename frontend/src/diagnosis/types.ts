@@ -34,12 +34,12 @@ export interface Finding {
   compare: Compare | null
 }
 export type Span = [start: number, end: number]
-export interface Stage { name: StageName; result: string; ms: number | null; unused: boolean }
+export interface Stage { name: StageName; result: string; ms: number | null; unused: boolean; /** 연결되기 전에 다시 보낸 SYN 의 수 */ resent: number }
 export interface Compare { relation: 'same_server' | 'same_client' | 'nearby'; session_id: string; client: string; server: string; port: number; proto: string }
 /** 문제를 찾지 못했거나 판단하지 못한 통신을 상대마다 묶은 것 */
 export interface Group {
   kind: 'tcp' | 'dns' | 'udp' | 'ping' | 'har'; clients_total: number; client: string; server: string; port: number; proto: string
-  name: string; name_source: string; names_total: number; connections: number
+  name: string; name_source: string; names_total: number; connections: number; /** SYN 을 다시 보낸 연결의 수 */ resent: number
   app: 'tls' | 'http' | 'dns' | null; packets: { out: number; in: number } | null
   first_seen: number | null; last_seen: number | null; session_id: string; stages: Stage[]
 }
