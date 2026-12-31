@@ -40,8 +40,22 @@ _PAYLOAD_CAPTURE_BYTES = 128
 _TLS_PAYLOAD_CAPTURE_BYTES = 1024
 
 
-def _capture_payload_hex(payload: bytes) -> str:
-    """TLS 핸드셰이크 레코드(0x16 0x03)는 더 많은 바이트를 보존해 SNI·cipher 추출을 보장."""
+def _dns_question_end(payload: bytes, start: int) -> int:
+    """DNS 질문(이름, 종류, 클래스)이 끝나는 자리. 형식에 맞지 않으면 0."""
+    at = start
+    while at < len(payload) and at - start < 255:
+        if payload[at] == 0:
+            return at + 5
+        if payload[at] > 63:
+            return 0
+        at += 1 + payload[at]
+    return 0
+
+
+def _capture_payload_hex(payload: bytes, dns: bool = False, tcp: bool = False) -> str:
+    """TLS 핸드셰이크 레코드(0x16 0x03)는 더 많은 바이트를 보존해 SNI·cipher 추출을 보장. DNS 는 이름이 길어도 질문까지 남긴다."""
+    if dns and len(payload) > _PAYLOAD_CAPTURE_BYTES:
+        return payload[:max(_PAYLOAD_CAPTURE_BYTES, _dns_question_end(payload, 14 if tcp else 12))].hex()
     if len(payload) >= 3 and payload[0] == 0x16 and payload[1] == 0x03:
         return payload[:_TLS_PAYLOAD_CAPTURE_BYTES].hex()
     return payload[:_PAYLOAD_CAPTURE_BYTES].hex()
@@ -381,7 +395,7 @@ class PcapParser:
                         ts=fts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win,
                         ttl=ip_ttl,
                         ip_id=ip_id,
@@ -494,7 +508,7 @@ class PcapParser:
                         ts=fts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win,
                         ttl=int(ip.hlim if ip_ver == 6 else ip.ttl),
                         ip_id=int(0 if ip_ver == 6 else ip.id),
@@ -641,7 +655,7 @@ class PcapParser:
                         ts=pkt_ts, direction=direction, proto=proto,
                         seq=seq, ack=ack_num, flags=flags_s,
                         length=pkt_len, payload_len=len(payload),
-                        payload_hex=_capture_payload_hex(payload),
+                        payload_hex=_capture_payload_hex(payload, 53 in (sport, dport), proto == "TCP"),
                         window=win, ttl=ip_ttl, ip_id=ip_id, df=ip_df,
                     ),
                 )

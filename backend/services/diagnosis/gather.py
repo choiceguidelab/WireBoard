@@ -63,7 +63,7 @@ class Gather:
     def __init__(self, key, span, group=None):
         self.key, self.span, self.group = key, span, group or key
         self.dropped = Rest()                           # 묶음이 너무 많아 넣지 못한 것
-        self.groups: dict[bool, set] = {True: set(), False: set()}      # 확실하지 않은가 -> 묶음들
+        self.groups: dict = {True: set(), False: set(), "note": set()}       # 확실하지 않은가, 또는 참고 -> 묶음들. 참고가 장애의 자리를 쓰지 않게 따로 센다
         self.buckets: dict[tuple, _Bucket] = {}
         self.sessions: dict[str, set[str]] = {}         # 종류 -> 그 관찰이 있는 세션
 
@@ -71,7 +71,7 @@ class Gather:
         self.sessions.setdefault(o.kind, set()).add(o.session_id)
         key = self.key(o)
         b = self.buckets.get(key)
-        if b is None and not self.room(self.group(o), o.confidence == "inconclusive"):
+        if b is None and not self.room(self.group(o), "note" if o.info.get("note") else o.confidence == "inconclusive"):
             self.dropped.add(o, None, False)
             return
         if b is None:
@@ -91,8 +91,8 @@ class Gather:
             b.rest = Rest()
         b.rest.add(o, self.span(o), again)
 
-    def room(self, group: tuple, unsure: bool) -> bool:
-        groups = self.groups[unsure]
+    def room(self, group: tuple, lane: bool | str) -> bool:
+        groups = self.groups[lane]
         if group not in groups and len(groups) >= MAX_GROUPS:
             return False
         groups.add(group)

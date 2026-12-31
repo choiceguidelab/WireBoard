@@ -25,7 +25,9 @@ METHODS = (b"GET ", b"POST ", b"PUT ", b"HEAD ", b"DELETE ", b"PATCH ", b"OPTION
 _SAYS_LONG_POLL = re.compile(rb"long-?poll|comet", re.I)
 _NAMED = re.compile(rb"[/?&_=.-]poll(ing)?(?=[/?&=\s])|[?&]watch=(1|true)\b"
                     rb"|/(events?|updates?|subscribe|subscriptions?|notifications?|listen|watch|stream|changes)(?=[/?\s])", re.I)
-_LIMIT = re.compile(rb"[?&](?:timeout|wait|block|hang)=(\d{1,7})(ms|s|m)?(?=[&\s])", re.I)
+# 단위는 이름 뒤(timeoutMs, wait_seconds)나 값 뒤(30s)에 적는다
+_LIMIT = re.compile(rb"[?&](?:(?:max[_-]?)?(?:timeout|wait)(?:[_-]?time)?|block|hang)"
+                    rb"(?:[_-]?(ms|msecs?|millis|milliseconds?|secs?|seconds?|mins?|minutes?)|[_-](s))?=(\d{1,7})(ms|s|m)?(?=[&\s])", re.I)
 # 새 소식을 기다리게 하는 DB 명령. PostgreSQL 의 LISTEN 은 바로 답이 오고 알림은 요청 없이 오므로 늦은 답이 되지 않는다
 _DB_WAIT = re.compile(rb"\b(B[LR]POP|BRPOPLPUSH|BLMOVE|BLMPOP|BZPOP(MIN|MAX)|BZMPOP|P?SUBSCRIBE|WAITFOR|DBMS_AQ|DBMS_ALERT)\b"
                       rb"|\bXREAD(GROUP)?\b.*\bBLOCK\b|topologyVersion|awaitData|maxAwaitTimeMS", re.I | re.S)
@@ -59,23 +61,26 @@ def asks_to_wait(request: bytes) -> bool:
     return bool(_DB_WAIT.search(request.replace(b"\0", b"")))       # SQL Server 는 글자마다 0 이 끼어 있다
 
 
-def _limit_reached(line: bytes, served: float) -> bool:
-    """요청에 적힌 기다릴 시간만큼 기다렸다 답했는가. 단위가 없으면 초와 밀리초를 모두 본다."""
+def _limit(line: bytes) -> tuple[int, float]:
+    """요청에 적힌 기다릴 시간과 그 단위(초). 단위를 적지 않았으면 0, 시간을 적지 않았으면 (0, 1)."""
     m = _LIMIT.search(line)
     if not m:
-        return False
-    n, unit = int(m[1]), (m[2] or b"").lower()
-    limits = {b"ms": [n / 1000], b"s": [n], b"m": [n * 60]}.get(unit, [n, n / 1000])
+        return 0, 1
+    unit = (m[4] or m[1] or m[2] or b"").lower()
+    return int(m[3]), 0.001 if unit.startswith((b"ms", b"milli")) else 60 if unit.startswith(b"m") else 1 if unit else 0
+
+
+def _limit_reached(line: bytes, served: float) -> bool:
+    """요청에 적힌 기다릴 시간만큼 기다렸다 답했는가. 단위가 없으면 초와 밀리초를 모두 본다."""
+    n, unit = _limit(line)
+    limits = [n * unit] if unit else [n, n / 1000]
     return any(x >= SLOW_S and x - 0.5 <= served <= x * 1.1 + 1 for x in limits)
 
 
 def within_limit(request: bytes, waited: float) -> bool:
     """답을 기다리는 요청에 적힌 기다릴 시간(wait=25 등)이 아직 남았는가. 단위가 없는 큰 수는 밀리초로 본다."""
-    m = _LIMIT.search(request.split(b"\r\n", 1)[0]) if request.startswith(METHODS) else None
-    if not m:
-        return False
-    n, unit = int(m[1]), (m[2] or b"").lower()
-    limit = n / 1000 if unit == b"ms" or not unit and n >= 1000 else n * 60 if unit == b"m" else n
+    n, unit = _limit(request.split(b"\r\n", 1)[0]) if request.startswith(METHODS) else (0, 1)
+    limit = n * (unit or (0.001 if n >= 1000 else 1))
     return limit >= SLOW_S and waited <= limit * 1.1 + 1
 
 

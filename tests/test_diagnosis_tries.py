@@ -199,7 +199,7 @@ class TestDnsNames:
 
     def test_long_name_without_an_answer(self, run):  # noqa: F811
         cap = Cap(); web(cap); cap.udp(1, C, 40000, D, 53, dns(9, ".".join(["a" * 40] * 4))); web(cap, 20, 50001)
-        assert run(cap)["status"] == "inconclusive"
+        assert run(cap)["status"] == "problem"
 
 
 class TestDnsMemory:

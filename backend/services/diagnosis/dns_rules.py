@@ -58,12 +58,28 @@ class _Pair:
     seen: list = field(default_factory=list)
 
 
-def _judge_unread(pair: _Pair, out: DnsResult, gather: Gather) -> None:
-    """이름을 읽지 못한 질의가 모두 실패였다고 쳤을 때 손실 기준을 넘으면, 문제가 없다고 할 수 없다. 오류로 답한 것은 실패다."""
+def _mark_vague(pairs: dict[tuple, _Pair], out: DnsResult) -> None:
+    """이름을 읽지 못한 질의가 모두 실패였다고 쳤을 때 손실 기준을 넘으면, 문제가 없다고 할 수 없다.
+
+    여러 PC 나 서버로 흩어져도 놓치지 않게 쌍, PC, 서버, 캡처 전체로 센다.
+    """
+    def scopes(client, server):
+        return (client, server), (client, None), (None, server), (None, None)
+
+    sums: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
+    for key, pair in pairs.items():
+        for where in set(scopes(*key)):
+            sums[where][0] += pair.broken - pair.fine
+            sums[where][1] += pair.asked + pair.broken
+    lossy = {where for where, (n, total) in sums.items() if is_lossy(n, total)}
+    for key, pair in pairs.items():
+        if not lossy.isdisjoint(scopes(*key)):
+            out.vague |= {s.session_id for s, *_, u in pair.seen if u.broken > u.fine}
+
+
+def _tell_errors(pair: _Pair, out: DnsResult, gather: Gather) -> None:
+    """이름을 읽지 못한 질의에 온 오류. 무응답과 달리 서버가 실패했다고 말한 것이다."""
     total = pair.asked + pair.broken
-    if not is_lossy(pair.broken - pair.fine, total):
-        return
-    out.vague |= {s.session_id for s, *_ in pair.seen}
     for rcode, kind in ((2, "dns_servfail"), (5, "dns_refused")):
         failed = [(x, u.errors[rcode]) for *x, u in pair.seen if rcode in u.errors]
         n = sum(e[0] for _, e in failed)
@@ -231,8 +247,9 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
     for (sid, kind), key in where.items():      # 남기지 않고 세기만 한 문제 질의
         if kind in more[sid].more:
             gather.count(key, *more[sid].more[kind])
+    _mark_vague(pairs, out)
     for pair in pairs.values():
-        _judge_unread(pair, out, gather)
+        _tell_errors(pair, out, gather)
     out.unjudged -= out.judged
     return out
 

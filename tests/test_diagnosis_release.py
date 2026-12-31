@@ -123,6 +123,21 @@ class TestUdpNowAndThen:
             cap.udp(302 + a, C, 40000 if fixed else 45000, S, 161, x)
         cap.udp(304.1, S, 161, C, 40000 if fixed else 45000, b"relate"); web(cap, 330, server="203.0.113.9"); fine(run(cap))
 
+    def test_one_observation_a_session(self, run, monkeypatch):  # noqa: F811
+        """세션마다 관찰은 하나만 만들고 나머지는 센다. 수와 시각은 그대로다."""
+        from services.diagnosis.gather import Gather
+        seen, add = [], Gather.add
+        monkeypatch.setattr(Gather, "add", lambda self, o: (seen.append(o.kind), add(self, o))[1])
+        cap = Cap()
+        for i in range(8):
+            for r in range(3):
+                for k in range(10):
+                    cap.udp(r * 5 + i * .01 + k * .0001, C, 40000 + i, S, 161, b"%d.%d.%d" % (i, r, k))
+                cap.udp(r * 5 + i * .01 + .1, S, 161, C, 40000 + i, b"re%d.%d" % (i, r))
+        web(cap, 30, server="203.0.113.9"); f = only(run(cap))
+        assert (seen.count("udp_no_response"), f["affected_sessions"], f["ok_count"]) == (8, 216, 24)
+        assert f["last_seen"] - f["first_seen"] == pytest.approx(10.07, abs=.02)
+
 
 @pytest.mark.parametrize("others,expected", [(1, "inconclusive"), (12, "no_problem")])
 def test_search_for_what_could_not_be_read(ask, others, expected):  # noqa: F811
@@ -223,6 +238,70 @@ class TestUnreadNames:
         assert (f["kind"], f["affected_sessions"], f["names_total"]) == ("dns_servfail", n, n)
 
 
+@pytest.mark.parametrize("reply", [None, 2])
+@pytest.mark.parametrize("clients,servers", [(40, 1), (1, 40), (40, 40)])
+def test_unread_names_across_pairs(run, ask, clients, servers, reply):  # noqa: F811
+    """읽지 못한 질의는 PC 와 서버의 쌍뿐 아니라 PC, 서버, 전체로도 센다."""
+    cap = Cap()
+    for i in range(80):
+        client, server = f"192.0.2.{10 + i % clients}", f"198.51.100.{60 + i % servers}"
+        q = struct.pack(">H", 5000 + i) + query(b"\x3fabc")[2:]
+        cap.udp(i * .1, client, 40000 + i, server, 53, q)
+        if reply:
+            cap.udp(i * .1 + .02, server, 53, client, 40000 + i, q[:2] + bytes([0x81, 0x80 | reply]) + q[4:])
+    web(cap, 30, server="203.0.113.9"); out = run(cap)
+    assert out["status"] == "inconclusive" and out["partial"]
+    assert [x["search"]["result"] for x in ask(cap, "192.0.2.10", "198.51.100.60", "203.0.113.9")] == ["inconclusive", "inconclusive", "no_problem"]
+
+
+@pytest.mark.parametrize("over", ["udp", "tcp"])
+@pytest.mark.parametrize("n,rcode,kind", [(n, *x) for n in (100, 118, 150, 200, 249) for x in ((2, "dns_servfail"), (5, "dns_refused"), (3, "dns_nxdomain"), (0, None))])
+def test_long_names(run, ask, n, rcode, kind, over):  # noqa: F811
+    """이름이 길어도 질의의 종류와 이름을 끝까지 읽는다."""
+    name = ".".join(["a" * 40] * (n // 41) + ["b" * (n % 41 or 1), "example", "com"])[-n:].lstrip(".")
+    cap = Cap(); web(cap)
+    for i in range(3):
+        q, a = dns(i, name), dns(i, name, rcode, None if rcode else S)
+        if over == "udp":
+            cap.udp(5 + i * 20, C, 40000 + i, D, 53, q); cap.udp(5.02 + i * 20, D, 53, C, 40000 + i, a)
+        else:
+            c = Conn(cap, 5 + i * 20, 40000 + i, 53, server=D)
+            c.c(5.02 + i * 20, struct.pack(">H", len(q)) + q); c.s(5.04 + i * 20, struct.pack(">H", len(a)) + a); c.close(5.06 + i * 20)
+    web(cap, 80, 50001); out = run(cap)
+    if kind is None:
+        fine(out)
+    else:
+        f = only(out); assert (f["kind"], f["affected_sessions"], f["names_total"]) == (kind, 3, 1)
+        assert ask(cap, name)[0]["search"]["result"] == "finding"
+
+
+def test_names_that_look_alike_are_counted(run):  # noqa: F811
+    """화면에 줄여 쓰면 같아지는 이름도 따로 센다."""
+    cap = Cap()
+    for i in range(4):
+        name = ".".join(["a" * 60] * 2 + [f"n{i}", "example", "com"])
+        cap.udp(i * 20, C, 40000 + i, D, 53, dns(i, name)); cap.udp(i * 20 + .02, D, 53, C, 40000 + i, dns(i, name, 2))
+    web(cap, 90); f = only(run(cap))
+    assert (f["names_total"], f["affected_sessions"], len(f["names"])) == (4, 4, 1) and "3개" in f["title"]
+
+
+@pytest.mark.parametrize("text", ["timeoutMs=30000", "timeout_ms=30000", "waitMs=30000", "wait_seconds=30", "timeoutSeconds=30", "maxWait=30", "maxWait=30000",
+                                  "max_wait_ms=30000", "waitTimeSeconds=30", "wait_s=30", "timeout=30s"])
+def test_time_limit_names(run, text):  # noqa: F811
+    """기다릴 시간을 적는 여러 이름. 단위까지 읽는다."""
+    for waited, expected in ((12, "inconclusive"), (45, "problem")):
+        cap = Cap(); c = start(cap, 0, (1000, 5000), 50000)
+        c.c(.02, f"GET /api/messages?{text}&x=1 HTTP/1.1\r\nHost: a.example.com\r\n\r\n".encode()); cap.tcp(.03, S, 80, C, 50000, ACK, c.ss, c.cs)
+        web(cap, waited, 50001, server="203.0.113.9"); assert run(cap)["status"] == expected, waited
+
+
+@pytest.mark.parametrize("text", ["timeoutMs=30", "wait_seconds=5", "timeoutSeconds=1", "waiting=30", "mytimeoutMs=30000"])
+def test_time_limit_already_over(run, text):  # noqa: F811
+    cap = Cap(); c = start(cap, 0, (1000, 5000), 50000)
+    c.c(.02, f"GET /api/messages?{text} HTTP/1.1\r\nHost: a.example.com\r\n\r\n".encode()); cap.tcp(.03, S, 80, C, 50000, ACK, c.ss, c.cs)
+    web(cap, 12, 50001, server="203.0.113.9"); assert run(cap)["status"] == "problem"
+
+
 def answer(cap, t, sp, code, dp=80):
     c = start(cap, t, (1000, 5000), sp, dp); c.c(t + .02, GET); c.s(t + .05, b"HTTP/1.1 %d X\r\nContent-Length: 0\r\n\r\n" % code); c.close(t + .1)
 
@@ -268,6 +347,20 @@ class TestGroups:
         a, b = ask(cap, ips[55], ips[-1])
         assert a["search"]["result"] == "finding" and len(a["findings"]) == 51 and ips[55] in a["findings"][a["search"]["findings"][0]]["title"]
         assert b["search"]["result"] == ("inconclusive" if cut else "finding")
+
+    def test_notes_do_not_take_the_place(self, run, small):  # noqa: F811
+        """참고가 아무리 많아도 장애를 말할 자리는 남는다."""
+        cap = Cap()
+        for i in range(80):                             # 참고: 한 번 답이 없다가 곧 연결된 접속
+            server = f"203.0.113.{i + 1}"
+            for k in range(30):
+                web(cap, k * 10 + i * .01, 20000 + i * 40 + k, server=server)
+            cap.tcp(304 + i * .01, C, 10000 + i, server, 80, SYN, 1000); web(cap, 305 + i * .01, 11000 + i, server=server)
+        for i in range(60):
+            for a in (0, 1, 3):
+                cap.tcp(320 + i * .01 + a, f"192.0.2.{20 + i}", 30000 + i, f"198.51.100.{100 + i}", 443, SYN, 1000)
+        web(cap, 360, 60000, server="203.0.113.1"); out = run(cap)
+        assert len(failed(out)) == 50 and next(x for x in out["limits"] if x["key"] == "limit.groups")["params"]["n"] == 10
 
     @pytest.mark.parametrize("kind", ["refused", "no_answer"])
     def test_scan_is_one_group(self, run, small, kind):  # noqa: F811
