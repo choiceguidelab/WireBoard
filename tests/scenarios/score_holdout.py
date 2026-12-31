@@ -1,4 +1,4 @@
-"""확인용 1~11차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~12차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -10,6 +10,7 @@ import copy
 import ipaddress
 import json
 import re
+import struct
 import sys
 import tempfile
 from collections import Counter
@@ -21,6 +22,7 @@ sys.path.insert(0, str(HERE))
 import holdout1  # noqa: E402
 import holdout10  # noqa: E402
 import holdout11  # noqa: E402
+import holdout12  # noqa: E402
 import holdout2  # noqa: E402
 import holdout3  # noqa: E402
 import holdout4  # noqa: E402
@@ -32,8 +34,20 @@ import holdout9  # noqa: E402
 import score  # noqa: E402
 
 SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6,
-        "7차": holdout7, "8차": holdout8, "9차": holdout9, "10차": holdout10, "11차": holdout11}
+        "7차": holdout7, "8차": holdout8, "9차": holdout9, "10차": holdout10, "11차": holdout11, "12차": holdout12}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
+
+
+def write_cap(cap, path: Path, snap: int) -> None:
+    """snap: 패킷마다 저장할 바이트 수. 0 이면 모두 저장한다."""
+    cap.write(path)
+    if not snap:
+        return
+    with open(path, "wb") as f:
+        f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, snap, 1))
+        for t, b in cap.pkts:
+            us = round((holdout1.b.BASE + t) * 1_000_000)
+            f.write(struct.pack("<IIII", us // 1_000_000, us % 1_000_000, len(b[:snap]), len(b)) + b[:snap])
 
 
 def write(mod, out: Path, only=()) -> dict[str, Path]:
@@ -46,7 +60,7 @@ def write(mod, out: Path, only=()) -> dict[str, Path]:
             cap = holdout1.HCap()
             mod.H[i](cap)
             files[i] = out / f"{i}.pcap"
-            cap.write(files[i])
+            write_cap(cap, files[i], getattr(mod, "SNAP", {}).get(i, 0))
         elif i in getattr(mod, "FILES", {}):
             data, ext = mod.FILES[i]
             files[i] = out / (i + ext)
@@ -154,6 +168,10 @@ def side_notes(t: dict, d: dict) -> list[str]:
     if "good" in t and f.get("ok_count") is not None \
             and f["ok_count"] not in ((t["good"] or [0]) if isinstance(t["good"], list) else [t["good"]]):
         out.append(f"성공 횟수: {f.get('ok_count')} (정답 {t['good']})")
+    for e in t.get("must", [{**t, **(t["expect"] or {})}]):     # 겪은 PC 의 수
+        for g in [x for x in d["findings"] if "pcs" in e and x.get("category") == "failure" and matches(x, e)][:1]:
+            if len(g.get("clients", [])) != e["pcs"]:
+                out.append(f"PC 수 {e['dst']}: {len(g.get('clients', []))} (정답 {e['pcs']})")
     if "must" in t:
         out += mixed_notes(t, d)
     if "kinds" in t:
