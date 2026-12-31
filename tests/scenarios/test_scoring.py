@@ -151,3 +151,11 @@ def test_search_must_not_claim_a_problem_without_one():
     said = dict(result="finding", title="신고한 통신에서 문제를 찾았습니다.")
     assert score_holdout.grade_search(want, said, sure=False)[0] == score.WRONG
     assert score_holdout.grade_search(want, said, sure=True)[0] == score.RIGHT
+
+
+def test_counts_are_noted_but_not_scored():
+    t = score_holdout.holdout7.TRUTH["f7_probe_late"]
+    f = dict(affected_sessions=3, ok_count=42, first_seen=score_holdout.holdout1.b.BASE + 1140)
+    said = lambda **kw: score_holdout.side_notes(t, dict(status="problem", findings=[{**f, **kw}]))
+    assert said() == []
+    assert said(affected_sessions=4) and said(ok_count=41) and said(first_seen=score_holdout.holdout1.b.BASE)

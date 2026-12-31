@@ -1,4 +1,4 @@
-"""확인용 1~6차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
+"""확인용 1~7차를 진단 API 로 채점한다. 이제 모두 공개된 회귀 시험이다. 기준은 docs/qa/holdout.md 에 있다.
 
     python tests/scenarios/score_holdout.py [--base-url http://127.0.0.1:8765] [--only 이름 ...] [--show]
     python tests/scenarios/score_holdout.py --write OUT_DIR     # 캡처 파일만 만든다
@@ -24,9 +24,11 @@ import holdout3  # noqa: E402
 import holdout4  # noqa: E402
 import holdout5  # noqa: E402
 import holdout6  # noqa: E402
+import holdout7  # noqa: E402
 import score  # noqa: E402
 
-SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6}
+SETS = {"1차": holdout1, "2차": holdout2, "3차": holdout3, "4차": holdout4, "5차": holdout5, "6차": holdout6,
+        "7차": holdout7}
 WAIT = re.compile("일부러|의도|롱 ?폴링|알림 대기|기다리기로")
 
 
@@ -96,7 +98,7 @@ def grade_search(want: list, s: dict, sure: bool) -> tuple[str, str]:
 
 
 def side_notes(t: dict, d: dict) -> list[str]:
-    """점수에 넣지 않는 것: 문장과 시각."""
+    """점수에 넣지 않는 것: 문장, 시각, 횟수."""
     f = (d.get("findings") or [{}])[0]
     if d["status"] != "problem" or not f:
         return []
@@ -105,6 +107,10 @@ def side_notes(t: dict, d: dict) -> list[str]:
         out.append("문장: 꼭 할 말이 없음")
     if "seen_after" in t and (f.get("first_seen") or 0) < holdout1.b.BASE + t["seen_after"] - 0.01:
         out.append(f"시각: {f.get('first_seen')} (정답 시작 {t['seen_after']}초 이후)")
+    if "affected" in t and f.get("affected_sessions") != t["affected"]:
+        out.append(f"횟수: {f.get('affected_sessions')} (정답 {t['affected']})")
+    if "good" in t and f.get("ok_count") not in (None, t["good"]):
+        out.append(f"성공 횟수: {f.get('ok_count')} (정답 {t['good']})")
     return out
 
 
