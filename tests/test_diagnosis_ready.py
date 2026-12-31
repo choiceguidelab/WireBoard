@@ -344,3 +344,16 @@ class TestUdpStops:
     def test_from_the_start(self, run):  # noqa: F811
         f = only(run(self.cap([False] * 60)))
         assert (f["kind"], f["affected_sessions"], f["ok_count"]) == ("udp_no_response", 60, 0)
+
+
+@pytest.mark.parametrize("limit,told", [(50, True), (100_000, False)])
+def test_too_many_addresses_are_told(run, monkeypatch, limit, told):  # noqa: F811
+    """이름을 얻은 접속의 DNS 단계가 '안 보임'이 되는 이유를 알린다."""
+    monkeypatch.setattr("services.parser.long_flow.Budget.MAX_IPS", limit)
+    cap = Cap()
+    for i in range(300):
+        ip = f"203.0.113.{i % 250}"
+        cap.udp(i, C, 30000, D, 53, dns(i, f"h{i}.example.com")); cap.udp(i + .02, D, 53, C, 30000, dns(i, f"h{i}.example.com", 0, ip))
+    BAD["refused"](cap, 400, (1000, 5000), 40000, 80); web(cap, 410)
+    out = run(cap)
+    assert ("limit.dns_addresses" in [x["key"] for x in out["limits"]]) == told and not out["partial"]

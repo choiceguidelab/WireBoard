@@ -44,6 +44,7 @@ class DnsResult:
     answered: dict = field(default_factory=lambda: defaultdict(int))        # 서버 -> 답한 질의 수
     asked: int = 0                                       # 읽은 질의 수
     broken: int = 0                                      # 이름의 형식이 잘못돼 읽지 못한 질의 수
+    ips_cut: bool = False                                # 답에 든 주소를 다 적지 못했다
     other: set = field(default_factory=set)              # 53번 포트를 쓰지만 DNS 가 아닌 패킷이 있는 세션
 
 
@@ -64,6 +65,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float) -> DnsResu
         if long is not None:
             unread += long.unread
             out.asked += long.total
+            out.ips_cut |= long.ips_cut
         out.broken += unread["broken"]
         if unread["other"]:
             out.other.add(s.session_id)

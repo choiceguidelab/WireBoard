@@ -346,6 +346,7 @@ EN = {
     "limit.fallback": 'The file has an unusual structure and was read with a fallback method. Whether packets are missing cannot be confirmed.',
     "limit.skipped_entries": '{n} {n|request|requests} in the browser record could not be read because of missing or damaged content.',
     "limit.dns_truncated": 'Only the first 200 packets are stored for {n} DNS {n|flow|flows}, so later queries were not checked.',
+    "limit.dns_addresses": 'DNS answers held too many addresses, so only some were recorded. The DNS stage of a connection may show as "not seen" even though its name was resolved.',
     "limit.dns_unread": '{n} DNS {n|query|queries} could not be read because the name is malformed.',
     "limit.not_dns": '{n} {n|flow uses|flows use} port 53 but {n|is|are} not DNS. The content could not be read.',
     "limit.memory": 'The memory limit was reached, so the later part of {n} {n|session|sessions} was not checked. Only the part before that was judged.',

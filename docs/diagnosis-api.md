@@ -72,6 +72,7 @@
 | `limit.dropped` | 세션 수가 상한(5만 개)을 넘음 |
 | `limit.memory` | 판정용 보관이 한도(256MB)에 걸려 뒷부분을 보지 못한 세션. UDP DNS 도 여기에 든다 |
 | `limit.dns_unread` | 이름의 형식이 잘못돼 읽지 못한 UDP DNS 질의. 많을 때만 `partial` 이다 |
+| `limit.dns_addresses` | DNS 답에 든 주소가 상한(한 통신에 1만 개, 캡처 전체에 10만 개)을 넘음. 접속 결론의 DNS 단계가 `not_seen` 으로 나올 수 있다. 결론은 바뀌지 않아 `partial` 이 아니다 |
 | `limit.not_dns` | 53번 포트를 쓰지만 DNS 가 아닌 통신(VPN 등). 많을 때만 `partial` 이다 |
 | `limit.unclear`, `limit.error`, `limit.dns_truncated` | 저장하지 않은 뒷부분이나 분석 오류 때문에 판단하지 못한 통신. `limit.dns_truncated` 는 TCP 로 물은 DNS 다 |
 

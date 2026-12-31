@@ -919,6 +919,8 @@ def _limits(flows, stats, no_packets, udp_silent, judged, unjudged, capture, dns
         out.append(say("limit.memory", n=n))
     if n := dns_cut - dns_memory:
         out.append(say("limit.dns_truncated", n=n))
+    if dns.ips_cut:
+        out.append(say("limit.dns_addresses"))
     if dns.broken:
         out.append(say("limit.dns_unread", n=dns.broken))
     if dns.other:
