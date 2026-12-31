@@ -12,7 +12,7 @@ import score  # noqa: E402
 import score_holdout  # noqa: E402
 
 TRUTH = json.loads((HERE / "truth.json").read_text(encoding="utf-8"))
-DOC = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32")]
+DOC = [ipaddress.ip_network(n) for n in ("192.0.2.0/24", "198.51.100.0/24", "203.0.113.0/24", "2001:db8::/32", "233.252.0.0/24")]
 
 
 def finding(i, **kw):
