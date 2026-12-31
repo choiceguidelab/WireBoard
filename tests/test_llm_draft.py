@@ -226,7 +226,7 @@ def test_pdf_identical_without_draft_and_labelled_with_draft():
     txt = _pdf_text({**base, "ai_draft": d})
     assert "Summary \\(AI-generated draft - review required; based on F1, S1\\):" in txt
     assert "Incident narrative \\(AI-generated draft - review required; based on F1\\):" in txt
-    assert txt.index("Incident narrative") > txt.index("=== THREAT ASSESSMENT ===")
+    assert txt.index("Incident narrative") > txt.index("=== SECURITY DETECTION ===")
 
     # 검사 실패 슬롯은 PDF 에 들어가지 않는다 (템플릿 서술이 그 자리를 맡음)
     d_bad = generate_draft(facts, template_paragraphs(nr), CFG, caller=fake(

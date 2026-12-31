@@ -10,7 +10,7 @@ import { catalog, render } from '../src/diagnosis/say.ts'
 import { translator, UI } from '../src/diagnosis/ui.ts'
 import type { Diagnosis, Finding, Lang, Msg } from '../src/diagnosis/types.ts'
 
-const input = JSON.parse(readFileSync(0, 'utf8')) as { name: string; har: boolean; d: Diagnosis }[]
+const input = JSON.parse(readFileSync(0, 'utf8')) as { name: string; har: boolean; d: Diagnosis; pdf: [string, string][] }[]
 const bad: string[] = []
 const check = (ok: boolean, ...what: unknown[]) => { if (!ok) bad.push(what.map(x => typeof x === 'string' ? x : JSON.stringify(x)).join(' ')) }
 const JUNK = /undefined|null|NaN|\[object|[{}]|\?\?/
@@ -35,8 +35,12 @@ function walk(where: string, value: unknown): void {
   }
 }
 
-for (const { name, har, d } of input) {
+// PDF 보고서가 쓰는 글자와 같다
+for (const [k, v] of Object.entries(JSON.parse(process.argv[3]) as Record<string, string>)) check(UI.en[k as never] === v, 'PDF 의 글자가 화면과 다름', k, v)
+
+for (const { name, har, d, pdf } of input) {
   walk(name, d)
+  d.findings.forEach((f, i) => check(pdf[i][0] === R.scope(f, 'en', har) && pdf[i][1] === R.sideText(f, translator('en')), name, f.kind, 'PDF 와 다름', pdf[i]))
   same(`${name}.limits`, d.capture_limits, d.limits)
   const places = R.placeLimits(d)
   check(places.partly.length + places.body.length + places.band.length + places.folded.length === d.limits.length, name, '빠진 한계')

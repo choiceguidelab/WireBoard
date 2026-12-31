@@ -140,8 +140,9 @@ class TestPdfDiagnostics:
         out = tmp_path / "diag.pdf"
         exporter.generate(result, output_path=out)
         content = out.read_bytes()
-        assert b"DIAGNOSTICS" in content
-        assert b"APPLICATION" in content or b"application" in content
+        assert b"MEASUREMENTS" in content
+        # 다른 규칙으로 낸 옛 판정은 싣지 않는다 (맨 앞의 진단과 어긋날 수 있다)
+        assert b"Server slowdown" not in content and b"62/100" not in content
         assert b"QUIC" in content
         assert b"DNS" in content
 
