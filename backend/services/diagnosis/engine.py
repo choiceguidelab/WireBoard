@@ -914,9 +914,12 @@ def _loss(flows, gather: Gather) -> Counter:
         resent = sum(len(r.retransmits) for _, r in items) + tail
         total = sum(r.data_packets for _, r in items)
 
-        def syn_text(ports: set) -> Msg:
-            rs = [r for _, r in tries if r.target.dport in ports]
-            return say("why.syn_lost", n=sum(r.syn_n for r in rs), connections=sum(r.late_n for r in rs), seconds=max(r.connect_delay for r in rs))
+        by_port: dict[int | None, list] = defaultdict(lambda: [0, 0, 0.0])      # 포트(모두는 None) -> [사라진 SYN, 늦은 연결, 가장 긴 시간]
+        for _, r in tries:
+            for port in (r.target.dport, None):
+                x = by_port[port]
+                x[0], x[1], x[2] = x[0] + r.syn_n, x[1] + r.late_n, max(x[2], r.connect_delay)
+        syn_text = {port: say("why.syn_lost", n=n, connections=late, seconds=longest) for port, (n, late, longest) in by_port.items()}
 
         if not is_lossy(resent - in_data, total - in_data):
             # 데이터 손실이 아니라 연결이 늦어진 것으로 말한다
@@ -926,7 +929,7 @@ def _loss(flows, gather: Gather) -> Counter:
                     if n:
                         hurt[(r.target.server, r.target.dport)] += r.late_fine
                         gather.add(Obs(
-                            "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text({r.target.dport})],
+                            "slow_connect", r.target, sid, "likely", "unknown", "tcp", [syn_text[r.target.dport]],
                             [(i, say("ev.syn_again")) for i in r.syn_lost[:4]],
                             {"tcp": "ok"}, {"seconds": r.connect_delay, "lost": r.syn_n, "more": n - 1}, 0.0))
             continue
@@ -937,7 +940,7 @@ def _loss(flows, gather: Gather) -> Counter:
                 gather.add(Obs(
                     "packet_loss", r.target, sid, "likely", "network", None,
                     [say("why.loss", total=total, n=resent, rate=resent / total)]
-                    + ([syn_text({r.target.dport for _, r in tries})] if syn else [])
+                    + ([syn_text[None]] if syn else [])
                     + ([say("why.loss_tail", n=tail)] if tail else []),
                     stored or [(r.last_index, say("ev.last_stored_loss"))],
                     {"tcp": "ok"}, {"count": resent, "rate": resent / total, "more": max(r.resent_n, 1) - 1}, 0.0))

@@ -523,8 +523,23 @@ def _is_dns(data: bytes) -> bool:
     return questions <= 1 and (bool(data[2] & 0x80) or questions == 1 and extra <= 4 and (answers == 0 or data[2] >> 3 & 15 in (4, 5)))
 
 
+def _dns_bytes(p, tcp: bool) -> bytes:
+    """DNS 머리부터의 내용. TCP 는 길이 2바이트를 떼고, 이어지는 조각이면 빈 값."""
+    data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
+    if tcp:
+        return data[2:] if len(data) >= 6 and 12 <= int.from_bytes(data[:2], "big") <= 65_535 else b""
+    return data
+
+
+def _looks_like_dns(data: bytes, cut: bool) -> bool:
+    """짧게 저장돼 머리(12바이트)도 다 없으면, 있는 데까지만 본다."""
+    if cut and 4 <= len(data) < 12:
+        return data[2] >> 3 & 15 in (0, 1, 2, 4, 5) and not data[3] & 0x40
+    return _is_dns(data)
+
+
 class Unread:
-    """한 통신에서 read_dns 가 읽지 못한 UDP 패킷. 이름을 읽지 못해도 번호로 답과 짝을 지어, 답을 받았는지는 센다."""
+    """한 통신에서 read_dns 가 읽지 못한 패킷. 이름을 읽지 못해도 번호로 답과 짝을 지어, 답을 받았는지는 센다."""
 
     __slots__ = ("other", "broken", "fine", "errors", "waiting")
 
@@ -533,23 +548,20 @@ class Unread:
         self.errors: dict[int, list] = {}               # 답 코드 -> [수, 처음, 마지막]
         self.waiting: dict[int, int] = {}               # 답을 기다리는 번호 -> 보낸 수
 
-    def add(self, p, last_key: dict) -> None:
+    def add(self, p, last_key: dict, tcp: bool = False) -> None:
         """last_key: 번호 -> 읽은 질의. 같은 번호로 새로 물었으면 앞의 것과 답을 짝짓지 않는다."""
-        data = bytes.fromhex(p.payload_hex) if p.payload_hex else b""
+        data, cut = _dns_bytes(p, tcp), p.wire_payload_len > p.payload_len
         if not data:
             return
-        if not _is_dns(data):
-            self.other += 1
+        if not _looks_like_dns(data, cut):
+            self.other += not tcp                       # TCP 는 이어지는 조각이라 머리가 없을 수 있다
             return
         if data[2] & 0x80:
-            self.answer(*reply_code(p), p.ts)
-            return
-        # 짧게 뜬 것(snaplen)은 따로 알리고, 이름이 빈 질의는 루트를 묻는 정상 질의다
-        if p.wire_payload_len > p.payload_len:
+            self.answer(*reply_code(p, tcp), p.ts)
             return
         res = _extractor.extract(data)
         txid = int.from_bytes(data[:2], "big")
-        if res is None or res.query_name is None:
+        if res is None or res.query_name is None:       # 이름이 빈 질의는 루트를 묻는 정상 질의다
             self.broken += 1
             self.waiting[txid] = self.waiting.get(txid, 0) + 1
             last_key.pop(txid, None)
@@ -567,7 +579,9 @@ class Unread:
         seen[0], seen[2] = seen[0] + 1, ts
 
 
-def reply_code(p) -> tuple[int, int] | None:
-    """이름을 읽지 못한 UDP 패킷이 DNS 의 답이면 (번호, 답 코드). 질문을 빼고 오류만 돌려주는 서버도 있다."""
-    data = bytes.fromhex(p.payload_hex[:24]) if len(p.payload_hex) >= 24 else b""
-    return (int.from_bytes(data[:2], "big"), data[3] & 0x0F) if data and data[2] & 0x80 and _is_dns(data) else None
+def reply_code(p, tcp: bool = False) -> tuple[int, int] | None:
+    """이름을 읽지 못한 패킷이 DNS 의 답이면 (번호, 답 코드). 질문을 빼고 오류만 돌려주는 서버도 있다."""
+    data = _dns_bytes(p, tcp)
+    if len(data) < 4 or not data[2] & 0x80 or not _looks_like_dns(data[:12], p.wire_payload_len > p.payload_len):
+        return None
+    return int.from_bytes(data[:2], "big"), data[3] & 0x0F

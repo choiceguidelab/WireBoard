@@ -238,7 +238,7 @@ class TestUnreadNames:
         assert (f["kind"], f["affected_sessions"], f["names_total"]) == ("dns_servfail", n, n)
 
 
-@pytest.mark.parametrize("reply", [None, 2])
+@pytest.mark.parametrize("reply", [None, 1])
 @pytest.mark.parametrize("clients,servers", [(40, 1), (1, 40), (40, 40)])
 def test_unread_names_across_pairs(run, ask, clients, servers, reply):  # noqa: F811
     """읽지 못한 질의는 PC 와 서버의 쌍뿐 아니라 PC, 서버, 전체로도 센다."""

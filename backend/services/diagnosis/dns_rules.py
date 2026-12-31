@@ -68,10 +68,12 @@ def _mark_vague(pairs: dict[tuple, _Pair], out: DnsResult) -> None:
     def scopes(client, server):
         return (client, server), (client, None), (None, server), (None, None)
 
+    # SERVFAIL 과 REFUSED 는 결론으로 말하므로 뺀다
+    told = {key: sum(u.errors[c][0] for *_, u in pair.seen for c in (2, 5) if c in u.errors) for key, pair in pairs.items()}
     sums: dict[tuple, list[int]] = defaultdict(lambda: [0, 0])
     for key, pair in pairs.items():
         for where in set(scopes(*key)):
-            sums[where][0] += pair.broken - pair.fine
+            sums[where][0] += pair.broken - pair.fine - told[key]
             sums[where][1] += pair.asked + pair.broken
     lossy = {where for where, (n, total) in sums.items() if is_lossy(n, total)}
     for key, pair in pairs.items():
@@ -80,13 +82,10 @@ def _mark_vague(pairs: dict[tuple, _Pair], out: DnsResult) -> None:
 
 
 def _tell_errors(pair: _Pair, out: DnsResult, gather: Gather) -> None:
-    """이름을 읽지 못한 질의에 온 오류. 무응답과 달리 서버가 실패했다고 말한 것이다."""
-    total = pair.asked + pair.broken
+    """이름을 읽지 못한 질의에 온 오류. 서버가 실패했다고 말한 것이므로, 읽은 이름처럼 하나라도 결론으로 말한다."""
     for rcode, kind in ((2, "dns_servfail"), (5, "dns_refused")):
         failed = [(x, u.errors[rcode]) for *x, u in pair.seen if rcode in u.errors]
         n = sum(e[0] for _, e in failed)
-        if not is_lossy(n, total):
-            continue
         for (s, t, pkts), (count, first, last) in failed:
             out.judged.add(s.session_id)
             at = next((i for i, p in enumerate(pkts) if p.ts == first), len(pkts) - 1)
@@ -159,6 +158,12 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
     names: dict[str, set[str]] = defaultdict(set)
     for client, name in good:
         names[client].add(name)
+    ordered: dict[str, list[str]] = {}
+
+    def in_order(client: str) -> list[str]:
+        if client not in ordered:
+            ordered[client] = sorted(names[client])
+        return ordered[client]
 
     for q in queries:
         times = [t for _, t in q.sent]
@@ -236,7 +241,7 @@ def analyze_dns(sessions: list, packet_map: dict, capture_end: float, gather: Ga
             if rcode in (2, 5) and not ok_elsewhere and qtype in _ADDRESS_TYPES:
                 kind = "dns_servfail" if rcode == 2 else "dns_refused"
                 add(kind, "confirmed", "server", [say(f"why.{kind}", **shown)], ev)
-            elif rcode == 3 and qtype in _ADDRESS_TYPES and not _is_noise(name, names[client]):
+            elif rcode == 3 and qtype in _ADDRESS_TYPES and not _is_noise(name, names[client], in_order(client)):
                 busy = len(names[client]) >= 5 and sum(len(q.sent) for q in qs) == 1
                 add("dns_nxdomain", "inconclusive" if busy else "confirmed", "unknown",
                     [say("why.dns_nxdomain", name=shown["name"])]
@@ -279,6 +284,7 @@ def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], Long
     by_id: dict[tuple, _Query] = {}
     unread = Unread()
     last_key: dict[int, tuple] = {}         # 번호 -> 그 번호로 마지막에 물은 것
+    sent: set[tuple] = set()                # 읽지 못한 TCP 조각. 재전송을 두 번 세지 않는다
 
     def new(key, fwd) -> _Query:
         q = by_id[key] = _Query(s.session_id, _target(s, fwd), key[1], key[2], until=until, last_index=len(pkts) - 1, stored_ts=pkts[-1].ts)
@@ -288,11 +294,13 @@ def _read_session(s, pkts: list, capture_end: float) -> tuple[list[_Query], Long
     for idx, p in enumerate(pkts):
         got = read_dns(p, s.protocol == "TCP")
         if got is None:
-            if s.protocol != "UDP":
-                continue
-            code = reply_code(p)
+            tcp = s.protocol == "TCP"
+            if tcp and (not p.payload_len or (p.direction, p.seq, p.payload_len) in sent):
+                continue                    # 확인만 보냈거나 다시 보낸 것
+            sent.add((p.direction, p.seq, p.payload_len))
+            code = reply_code(p, tcp)
             if code is None or code[0] not in last_key:
-                unread.add(p, last_key)
+                unread.add(p, last_key, tcp)
                 continue
             got = last_key[code[0]], True, code[1], []
         key, is_reply, rcode, ips = got
@@ -369,8 +377,15 @@ def _delay(q: _Query, mine: list[_Query]) -> tuple[_Query, float, tuple[int, flo
     return q, ts - start, lost
 
 
-def _is_noise(name: str, good: set[str]) -> bool:
+def _is_noise(name: str, good: set[str], ordered: list[str]) -> bool:
+    """good: 그 PC 가 주소를 얻은 이름들. ordered: 그것을 차례로 늘어놓은 것."""
     if "." not in name or name.startswith(_NOISE_PREFIXES) or name.endswith(_NOISE_SUFFIXES):
         return True
     # 검색 접미사를 붙여 본 조회: www.example.com.corp.example → www.example.com 은 성공
-    return any(name.startswith(g + ".") or g.startswith(name + ".") for g in good)
+    at = name.find(".")
+    while at >= 0:
+        if name[:at] in good:
+            return True
+        at = name.find(".", at + 1)
+    k = bisect_left(ordered, name + ".")
+    return k < len(ordered) and ordered[k].startswith(name + ".")

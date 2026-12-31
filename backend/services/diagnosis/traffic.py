@@ -12,6 +12,7 @@ from services.diagnosis.model import STAGES, has, payload
 from services.diagnosis.spans import Spans
 from services.diagnosis.wording import clean
 from services.parser.har_parser import plain_ip
+from services.parser.reply_time import METHODS
 
 MAX_GROUPS = 20         # 상대마다 나눈 묶음
 MAX_SPANS = 200
@@ -76,25 +77,42 @@ def measure(s, pkts: list) -> dict[str, tuple[str, float | None]]:
     return out
 
 
+def _app(kind: str, found: dict, pkts: list) -> str | None:
+    """내용에서 확인한 것만. 포트로 짐작하지 않는다."""
+    if kind == "dns":
+        return "dns" if found["dns"][0] == "ok" else None
+    for p in pkts:
+        data = payload(p)
+        if data[:2] == b"\x16\x03":
+            return "tls"
+        if data.startswith(METHODS):
+            return "http"
+        if data:
+            return None
+    return None
+
+
 def _stages(found: dict) -> list[dict]:
     return [{"name": n, "result": "not_seen" if found[n][0] == "unused" else found[n][0], "ms": found[n][1], "unused": found[n][0] == "unused"} for n in STAGES]
 
 
 class _Group:
-    __slots__ = ("n", "clients", "names", "examples", "first", "last")
+    __slots__ = ("n", "clients", "names", "examples", "first", "last", "packets")
 
     def __init__(self):
         self.n, self.clients, self.names, self.examples = 0, set(), Counter(), []
         self.first = self.last = None
+        self.packets: list[int] | None = [0, 0]         # 물은 쪽이 보낸 수와 받은 수. 저장하지 않은 것이 있으면 모른다
 
 
 class Traffic:
     """세션 하나씩 받아 상대마다 묶는다."""
 
-    def __init__(self, packet_map: dict, dns, har: bool):
+    def __init__(self, packet_map: dict, dns, har: bool, count_packets: bool = False):
         self.packet_map, self.dns, self.har = packet_map, dns, har
         self.groups: dict[tuple, _Group] = defaultdict(_Group)
         self.spans, self.kinds = Spans(MAX_SPANS), Counter()
+        self.count_packets = count_packets
 
     def add(self, s, ends: tuple, n: int, timed: bool) -> None:
         client, server, port = ends
@@ -107,6 +125,13 @@ class Traffic:
         self.kinds[kind] += n
         if name and (name in g.names or len(g.names) < _NAMES):
             g.names[name] += 1
+        if self.count_packets and g.packets is not None:
+            pkts = self.packet_map.get(s.session_id) or []
+            if s.packet_count > len(pkts):
+                g.packets = None
+            else:
+                sent = sum((p.direction == "fwd") == (s.src_ip == client) for p in pkts)
+                g.packets = [g.packets[0] + sent, g.packets[1] + len(pkts) - sent]
         if len(g.examples) < _EXAMPLES:
             g.examples.append(s)
         if timed:
@@ -129,7 +154,8 @@ class Traffic:
         return {"kind": kind, "clients_total": len(clients), "client": next(iter(clients)) if len(clients) == 1 else "",
                 "server": _server(best) if self.har else plain_ip(server), "port": 0 if kind == "ping" else port, "proto": proto,
                 "name": clean(name) if name else "", "name_source": source if name else "", "names_total": len(g.names),
-                "connections": g.n, "first_seen": g.first, "last_seen": g.last, "session_id": best.session_id, "stages": _stages(found)}
+                "connections": g.n, "app": None if self.har else _app(kind, found, self.packet_map.get(best.session_id) or []),
+                "packets": {"out": g.packets[0], "in": g.packets[1]} if self.count_packets and g.packets else None, "first_seen": g.first, "last_seen": g.last, "session_id": best.session_id, "stages": _stages(found)}
 
     def as_json(self) -> dict:
         order = sorted(self.groups.items(), key=lambda x: (x[0][0] == "dns", -x[1].n, x[0][1:]))
@@ -199,7 +225,7 @@ def _compare(pool: _Pool, rep, ts: float, packet_map: dict, ends_of) -> dict | N
 def collect(capture, flows: dict, troubled: set, pings: set, dns, findings: list[dict], hit: set | None) -> tuple[dict, list]:
     """(traffic, 결론마다의 비교할 연결). troubled: 어떤 관찰이든 있던 세션. hit: 찾은 세션만 볼 때."""
     har, packet_map = capture.source_type == "har", capture.packet_map or {}
-    normal, unjudged = Traffic(packet_map, dns, har), Traffic(packet_map, dns, har)
+    normal, unjudged = Traffic(packet_map, dns, har), Traffic(packet_map, dns, har, count_packets=not har)
     pcs, pool = Counter(), _Pool()
     timed = not any((s.meta or {}).get("time_unknown") for s in capture.sessions)
 

@@ -9,6 +9,7 @@ from models.packet import PacketRecord
 from models.session import SessionModel
 from services.parser.capture_file import ETHERNET, read_records
 from services.parser.long_flow import ASK_PORTS, BASE_BYTES, Asks, Budget, LongDns, LongFlow
+from services.parser.reply_time import METHODS, prefer_end
 from utils.constants import MAX_UPLOAD_BYTES
 
 logger = logging.getLogger(__name__)
@@ -54,10 +55,13 @@ def _dns_question_end(payload: bytes, start: int) -> int:
 
 def _capture_payload_hex(payload: bytes, dns: bool = False, tcp: bool = False) -> str:
     """TLS 핸드셰이크 레코드(0x16 0x03)는 더 많은 바이트를 보존해 SNI·cipher 추출을 보장. DNS 는 이름이 길어도 질문까지 남긴다."""
-    if dns and len(payload) > _PAYLOAD_CAPTURE_BYTES:
-        return payload[:max(_PAYLOAD_CAPTURE_BYTES, _dns_question_end(payload, 14 if tcp else 12))].hex()
     if len(payload) >= 3 and payload[0] == 0x16 and payload[1] == 0x03:
         return payload[:_TLS_PAYLOAD_CAPTURE_BYTES].hex()
+    if dns and len(payload) > _PAYLOAD_CAPTURE_BYTES:
+        return payload[:max(_PAYLOAD_CAPTURE_BYTES, _dns_question_end(payload, 14 if tcp else 12))].hex()
+    if len(payload) > _PAYLOAD_CAPTURE_BYTES and payload.startswith(METHODS):
+        end = prefer_end(payload[:_TLS_PAYLOAD_CAPTURE_BYTES])
+        return payload[:max(_PAYLOAD_CAPTURE_BYTES, end)].hex()
     return payload[:_PAYLOAD_CAPTURE_BYTES].hex()
 # 단일 캡처에서 허용할 최대 고유 플로우(세션) 수
 _MAX_FLOW_COUNT = 50_000

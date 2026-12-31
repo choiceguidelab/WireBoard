@@ -128,7 +128,7 @@ def describe(o: Obs, clients: int, names: list[str], codes: list[str] = (), tota
                 head = title(".late", names=name, seconds=late) if late else title(".unsure", names=name)
             else:
                 head = title(".server" if info.get("server_dead") else ".some", server=server, names=name,
-                             **({"client": client} if info.get("server_dead") else {}))
+                             **({"clients": say("who.many", client=client, others=clients - 1) if clients > 1 else say("who.one", client=client)} if info.get("server_dead") else {}))
             return _result(head, ["cannot.where_dropped"], blocked_on_path + [nslookup])
         if k == "dns_slow":
             head = title(".lost" if info.get("lost") else "", names=name, server=server, seconds=info["seconds"])

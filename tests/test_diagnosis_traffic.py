@@ -37,6 +37,7 @@ class TestNormal:
         assert stages(a) == {"dns": ("ok", 4.0, False), "tcp": ("ok", 10.0, False), "tls": ("not_seen", None, True), "response": ("ok", 30.0, False), "teardown": ("ok", None, False)}
         assert (b["server"], b["client"]) == ("203.0.113.9", C) and stages(b)["tls"] == ("ok", None, False) and stages(b)["dns"][0] == "not_seen"
         assert (c["kind"], c["connections"]) == ("dns", 6) and stages(c)["dns"] == ("ok", 4.0, False) and stages(c)["tcp"] == ("not_seen", None, True)
+        assert [g["app"] for g in n["groups"]] == ["http", "tls", "dns"] and a["packets"] is None
         assert out["traffic"]["pcs"] == ["192.0.2.10", "192.0.2.11", "192.0.2.12"] and out["traffic"]["unjudged"]["connections"] == 0
         assert len(n["spans"]) == 13 and n["spans"][0][0] == out["capture"]["start"]
 
@@ -66,6 +67,7 @@ class TestNormal:
                 cap.tcp(i * .5 + k * .05, f"192.0.2.{40 + i % 4}", 50000 + i, S, 443, PSH | ACK, 1000 + k * 300, 1, b"\x17\x03\x03" + b"z" * 297)
         out = run(cap); u = out["traffic"]["unjudged"]
         assert (out["status"], u["connections"], u["clients_total"], out["traffic"]["normal"]["groups"]) == ("inconclusive", 12, 4, [])
+        assert (u["groups"][0]["packets"], u["groups"][0]["app"]) == ({"out": 96, "in": 0}, None)
         assert u["groups"][0]["server"] == S and stages(u["groups"][0])["tcp"][0] == "not_seen"
         assert stages(u["groups"][0])["tls"] == ("not_seen", None, False)
 
