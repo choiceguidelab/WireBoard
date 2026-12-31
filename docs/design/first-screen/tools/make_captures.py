@@ -7,6 +7,7 @@
 q1 접속 안 됨(SYN 무응답)      q2 느림(서버 응답 지연)       q3 가끔 끊김(유휴 뒤 RST)
 q4 정책 차단(ICMP admin)       q5 큰 데이터에서 멈춤(MTU)    q6a DNS 무응답  q6b TLS alert
 normal 정상   partial 중간부터·한쪽 방향만   multi 여러 문제   big 대용량   slow.har HAR
+dns_retry 정상인데 DNS 질의 하나만 다시 물음(참고 항목)
 cut_problem, cut_clean 저장하다 끊겨 뒷부분이 잘린 파일
 """
 import json
@@ -168,6 +169,12 @@ def build(out):
     k.save(out / "q6b_tls.pcap")
 
     k = Cap(); k.noise(n=30); k.save(out / "normal.pcap")
+
+    k = Cap(); k.noise(n=30)  # 드문 DNS 재시도: 첫 질의가 사라지고 1초 뒤 다시 물어 답을 받음 (참고 항목)
+    k.dns(6, "192.0.2.34", 31700, "www.example.com", answer=False)
+    k.dns(7, "192.0.2.34", 31700, "www.example.com", "203.0.113.80")
+    k.ok(7.01, "192.0.2.34", 41700, "203.0.113.80", 443, hello("www.example.com"), SHELLO)
+    k.save(out / "dns_retry.pcap")
 
     k = Cap()  # 연결 도중부터, 나가는 방향만 잡힌 캡처
     for i in range(12):

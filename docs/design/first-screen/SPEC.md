@@ -1,6 +1,6 @@
 # 시안 C 구현 명세
 
-상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료와 필드 이름은 `docs/diagnosis-api.md`(PR #36, `d875594`에서 확인)를 따른다. PR #36은 고치는 중이라 이름이 바뀌면 그 문서가 맞다.
+상태: **확정** (2026-12-30). 겉모습은 [`mockups.html`](mockups.html)의 `#C/...`를 따른다. 자료와 필드 이름은 `docs/diagnosis-api.md`(PR #40, `436662e`에서 확인)를 따른다. PR #40은 검증 중이라 이름이 바뀌면 그 문서가 맞다.
 
 | 결정 | 내용 | 결정한 사람 |
 | --- | --- | --- |
@@ -69,13 +69,65 @@
 ## 왼쪽 표
 
 - **묶기:** 결론(`findings[]`) 하나가 한 줄이다. 묶기는 서버가 끝냈으므로 화면에서 다시 묶지 않는다. 포트가 0이면 포트를 쓰지 않는다.
-- **순서:** `findings` 순서를 그대로 쓰고 화면에서 다시 정렬하지 않는다. 그 아래에 정상 줄, 맨 아래에 보안 신호.
-- **범위:** "6건 중 6건 실패"처럼 같은 목적지 전체와 함께 적는다. 항상 실패인지 가끔 실패인지가 원인을 가르기 때문이다.
+- **순서:** `findings` 순서를 그대로 쓰고 화면에서 다시 정렬하지 않는다. 그 아래에 정상 줄, 참고, 맨 아래에 보안 신호. `category`가 `info`와 `security`인 것은 문제 줄에서 뺀다.
+- **범위:** 실패한 수와 문제없는 수를 나란히 쓴다: `실패 6건 · 문제없음 0건 · PC 3대`. 항상 실패인지 가끔 실패인지가 원인을 가르기 때문이다. 자세한 규칙은 [횟수 쓰는 법](#횟수-쓰는-법).
 - **정상 줄:** 목적지가 4곳 이하면 각각, 많으면 "목적지 40곳"처럼 한 줄로 묶는다.
 - **문제 줄:** 20줄까지 보이고 나머지는 "더 보기 (n건)".
 - **판단 불가 결론:** 장애 줄 아래에 회색 `?`로 둔다. 문제 건수에 넣지 않는다.
 - **보안 신호 (`category: security`):** 표 맨 아래에 접힌 한 줄 "보안 신호 n건 · 장애 판정에는 넣지 않음"으로 둔다. 펼치면 제목이 보인다. 빨간색을 쓰지 않고, 단계 칸은 비우고, 자동으로 고르지 않는다. `status`가 `no_problem_found`여도 나올 수 있다.
+- **참고 (`category: info`):** 보안 신호 바로 위에 접힌 한 줄로 둔다. [참고 항목](#참고-항목)을 따른다.
 - **HAR과 빈 주소:** [주소가 비었을 때](#주소가-비었을-때)를 따른다.
+
+### 횟수 쓰는 법
+
+"N건 중 M건 실패"는 쓰지 않는다. **두 값을 더해 전체 수 N을 만들 수 없기 때문이다.** `436662e`에서 확인한 예:
+
+| 캡처 | 값 | 더하면 | 실제 |
+| --- | --- | --- | --- |
+| `slow.har` | 오류 1, 문제없음 22 | 23 | 요청 24건. 같은 서버의 느린 요청 1건이 어느 쪽에도 없다 |
+| `dns_retry` | 늦음 1, 답을 받음 31 | 32 | 조회 31건. 다시 물어 답을 받은 조회가 양쪽에 다 있다 |
+
+`M`은 `affected_sessions`(연결 수, DNS는 조회 수), `K`는 `ok_count`다.
+
+| 경우 | 한국어 | English |
+| --- | --- | --- |
+| 실패 | 실패 {M}건 · 문제없음 {K}건 | {M} failed · {K} OK |
+| 느린 종류 | 느림 {M}건 · 문제없음 {K}건 | {M} slow · {K} OK |
+| `dns_no_response` | 실패 {M}건 · 답을 받은 조회 {K}건 | {M} failed · {K} answered lookups |
+| `dns_slow` | 늦음 {M}건 · 답을 받은 조회 {K}건 | {M} delayed · {K} answered lookups |
+| `confidence`가 `inconclusive` | {M}건 | {M} connections |
+| `K`를 쓰지 않을 때 | 실패 {M}건 | {M} failed |
+
+- **`K`를 쓰지 않을 때:** `null`이거나 없음, `servers`가 여럿, `packet_loss`, `one_way`, 답을 받았지만 오류인 DNS(`dns_servfail`, `dns_refused`, `dns_nxdomain`). 뒤의 넷은 `K`에 문제 있는 것이 섞인다.
+- `K`가 0이면 숨기지 않고 "문제없음 0건"이라고 쓴다. "모두 실패"라고는 쓰지 않는다. 판단하지 못한 연결이 더 있을 수 있다.
+- 뒤에 `clients`의 수를 붙인다: "PC 3대" / "3 PCs". HAR처럼 비었으면 뺀다.
+- 비율(%)을 계산하지 않는다. `coverage`와 빼거나 나누지 않는다. `coverage.judged`는 **세션** 수라서 단위가 다르다.
+- 머리글의 "연결 {n}건"은 `coverage.connections`를 쓴다.
+
+### 참고 항목
+
+`category`가 `info`인 결론이다. 지금은 드물게 사라졌지만 다시 물어 답을 받은 DNS 질의뿐이다. **문제처럼 보이면 안 되고, 찾으면 나와야 한다.** 시안은 `#C/info`다.
+
+| 자리 | 규칙 |
+| --- | --- |
+| 결론과 신고 칸 옆 | 바꾸지 않는다. `status`를 그대로 쓰고 문제 건수에 넣지 않는다 |
+| 왼쪽 표 | 정상 줄 아래에 접힌 한 줄. 자동으로 펼치거나 고르지 않는다 |
+| 펼친 줄 | 다른 줄과 같은 모양. 단계 칸은 `failed_stage`만 회색 `i`와 늦어진 시간, 나머지는 `–`. API가 `failed`로 줘도 `✕`, `!`, 빨강, 노랑을 쓰지 않는다 |
+| 시간 띠 | 보통은 그리지 않는다. 그 줄을 골랐을 때만 회색 한 줄 |
+| 고른 답 | 제목 위에 "참고 · 문제로 세지 않음". 할 일의 제목은 "자주 되풀이될 때 할 일"이고 모두 접는다 |
+| 신고 주소 찾기 | `search.notes`의 순번이 있으면 접힌 줄을 펼치고, 오른쪽 결론 아래에 "참고"와 제목, "자세히" 단추를 보인다. 결론은 `no_problem` 그대로다. `finding`일 때도 같다 |
+| 전달문 | 고르지 않으면 넣지 않는다. 고르면 `[결론]` 대신 `[참고] 문제로 세지 않음.`으로 시작한다 |
+| 문제가 있는 캡처 | 같은 접힌 줄. 문제보다 위에 두지 않는다 |
+
+| 쓰는 곳 | 한국어 | English |
+| --- | --- | --- |
+| 접힌 줄 | 참고 {n}건 · 이미 해결되어 문제로 세지 않음 | {n} notes · already resolved, not counted as problems (1건: 1 note · already resolved, not counted as a problem) |
+| 고른 답의 표시 | 참고 · 문제로 세지 않음 | Note · Not counted as a problem |
+| 할 일의 제목 | 자주 되풀이될 때 할 일 | If this keeps happening |
+| 단추 | 자세히 | Details |
+| 전달문 | [참고] 문제로 세지 않음. | [Note] Not counted as a problem. |
+
+`kind`만 보고 색을 정하면 안 된다. 같은 `dns_slow`가 `failure`로도 온다. **`category`를 먼저 본다.**
 
 ### 주소가 비었을 때
 
@@ -96,7 +148,7 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 ### 단계 칸 채우는 법
 
-위에서부터 먼저 맞는 규칙을 쓴다.
+위에서부터 먼저 맞는 규칙을 쓴다. `category`가 `info`면 이 표 대신 [참고 항목](#참고-항목)을 따른다.
 
 | 조건 | 칸 |
 | --- | --- |
@@ -176,13 +228,15 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 | `search.result` | 화면 |
 | --- | --- |
 | `finding` | `search.findings`의 첫 순번에 해당하는 줄을 고르고 그 답을 보여 준다. 표에는 찾은 줄만 남긴다 |
-| `no_problem` | "이 통신에서는 문제를 찾지 못했습니다"와 캡처 시각. **`partial`이 `true`면 이 문구를 쓰지 않고** 아래의 판단 불가로 보여 준다 |
+| `no_problem` | "이 통신에서는 문제를 찾지 못했습니다"와 캡처 시각. `search.notes`가 있으면 그 아래에 참고를 보인다 |
 | `inconclusive` | 회색 `?`. `search.title_msg`를 결론 자리에 쓴다. "없음"이나 "문제 없음"으로 보이면 안 된다 |
 | `not_in_capture` | "이 캡처에 없습니다. 다른 결과를 이 신고의 원인으로 보지 마세요" |
+| `unsupported` | `search.title_msg`만. "없음"이라고 하지 않고, 명령을 만들지 않고, 전달문을 비운다 |
 
 - `inconclusive`와 `not_in_capture`에서는 표를 전체 그대로 두고 어느 줄도 고르지 않는다. 이 캡처에 있는 PC 주소를 눌러 찾을 수 있게 한다.
-- `inconclusive`의 이유는 셋이다: 근거가 모자람(`search.unjudged`), 캡처를 다 읽지 못함(`search.incomplete`), 이름이 안 보이는 통신이 있음(`search.unnamed`). 이름으로 못 찾았으면 "주소로 찾아보세요"가 함께 나온다.
-- 일부만 읽은 캡처에서 `no_problem`일 때의 문구: "이 통신은 읽은 부분만으로 판단할 수 없습니다" / "The part that was read is not enough to judge this traffic".
+- `inconclusive`의 이유는 `search.title_msg`에 있다: 의심스럽지만 근거가 모자람(`search.undecided`), 읽은 부분에서는 못 찾음(`search.partly_read`), 근거가 모자람(`search.unjudged`), 캡처를 다 읽지 못함(`search.incomplete`), 이름이 안 보이는 통신이 있음(`search.unnamed`). `search.findings`가 비어 있지 않으면 그 줄을 고른다.
+- 신고 칸을 쓰지 않고 일부만 읽은 캡처의 정상 줄을 누르면 "이 통신은 읽은 부분만으로 판단할 수 없습니다" / "The part that was read is not enough to judge this traffic"를 보인다.
+- `198.51.100.0/24` 같은 대역도 찾는다. 대역에는 명령이 없고 주소 하나로 다시 찾으라는 할 일이 온다.
 
 ## 오른쪽 답의 문구
 
@@ -198,7 +252,7 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 - **순서:** FortiGate 명령, 서버의 tcpdump, 그 밖의 확인 순. FortiGate 명령이 뜻이 없는 문제(HTTP 오류, 서버 응답 느림 등)는 있는 것부터 보여 준다.
 - **명령이 없는 할 일**(예: "서버 로그 확인")은 글자만 보여 준다. 빈 명령 상자나 오류 문구를 보이지 않는다.
-- **여러 개일 때:** API는 접속 실패에 할 일을 4개까지 준다. 첫 번째는 다 펼치고, 나머지는 할 일과 실행할 곳만 한 줄씩 보인다. 누르면 안내와 명령이 펼쳐진다. 순서는 API가 준 그대로 쓴다.
+- **여러 개일 때:** API는 접속 실패에 할 일을 4개까지 준다. 첫 번째는 다 펼치고, 나머지는 할 일과 실행할 곳만 한 줄씩 보인다. 누르면 안내와 명령이 펼쳐진다. 순서는 API가 준 그대로 쓴다. 몇 개를 펼칠지는 [펼치는 개수](#펼치는-개수)를 따른다.
 - **명령마다 실행할 곳을 적는다.** `where` 값에 따라 문구 `where.*`를 쓴다. OpenSSL 같은 프로그램 이름은 실행할 곳이 아니다.
 
 | `where` | 한국어 | English |
@@ -225,6 +279,25 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 - **sniffer의 시각은 `a`(UTC)로 뜬다:** `diagnose sniffer packet any 'host 192.0.2.40 and host 203.0.113.120 and port 443' 6 1000 a`. WireBoard는 로그의 시각을 기본으로 UTC로 읽는다. `l`(장비 시각)로 뜨면 시간대만큼 어긋난다.
 - 화면에 보이는 글자와 복사되는 글자는 같고 끝에 줄바꿈이 없다.
+
+### 펼치는 개수
+
+지금은 **첫 번째만 펼친다.** 소유자가 아직 확인하지 않았으므로 쉽게 바꿀 수 있게 만든다.
+
+- 화면 코드의 상수 하나(`OPEN_STEPS = 1`)로만 정한다. 모두 펼치려면 `Infinity`로 바꾼다. 다른 곳에 "첫 번째"를 가정한 코드를 두지 않는다.
+- 접힌 것과 펼친 것은 **같은 조각**으로 그린다(안내, 명령, 복사 단추). 접는 껍데기만 다르다. 브라우저의 `<details>`를 쓰면 `open`만 다르다.
+- 참고 항목의 할 일은 이 값과 상관없이 모두 접는다.
+- 시험은 두 값 모두로 돌린다: 모든 명령과 안내가 화면에 있고 복사되는 글자가 같다.
+
+시안에서는 주소에 `?steps=all`을 붙이면 모두 펼친 모양이 보인다. 할 일이 4개인 접속 실패로 잰 차이:
+
+| 화면 | 첫 번째만 | 모두 펼침 (한국어 ~ 영어) |
+| --- | --- | --- |
+| 1440×900 | 스크롤 없음 | 페이지가 146~237px 길어짐. 전달문 복사 단추가 화면 밖(953~1044px) |
+| 1920×1080 | 스크롤 없음 | 스크롤 없음 |
+| 1280×720 | 복사 단추까지 보임 | 복사 단추가 화면 밖(945~1036px) |
+
+모두 펼치는 쪽을 고르면 "다 됐다고 보는 기준"의 1440×900 스크롤 기준과 1280×720 순서 기준을 함께 바꿔야 한다.
 
 ### FortiGate debug flow 묶음
 
@@ -328,29 +401,30 @@ API는 모르는 주소를 빈 글자로 준다. 빈칸, `:443`, `undefined`, �
 
 업로드 오류에서는 결과 화면으로 넘어가지 않는다. 직전에 본 다른 파일의 결과도 지운다. 400의 이유는 "파일이 깨졌거나 지원하지 않는 형식입니다", 422는 "읽을 수 있는 통신이 없습니다" / "No readable traffic was found"로 쓴다. 서버의 오류 글자를 그대로 보여 주지 않는다.
 
-**지금 API가 아직 못 하는 것** (`d875594`에 `cut_problem`, `cut_clean`을 넣어 확인):
+**API 확인** (`436662e`에 `cut_problem`, `cut_clean`을 넣음). `d875594`에서 못 하던 것이 고쳐졌다.
 
-| 캡처 | 지금 | 기대 |
-| --- | --- | --- |
-| `cut_clean` | `no_problem_found`, `partial: false` | `inconclusive`, `partial: true` |
-| `cut_problem` | `problem`이지만 `partial: false` | `problem`, `partial: true` |
-| 두 파일에서 없는 주소 찾기 | `not_in_capture` | `inconclusive` |
+| 캡처 | 응답 |
+| --- | --- |
+| `cut_clean` | `inconclusive`, `partial: true`, `limit.cut`과 `limit.damaged` |
+| `cut_problem` | `problem`, `partial: true`, `limit.cut` |
+| 두 파일에서 없는 주소 찾기 | `inconclusive` |
 
-`limits`에도 파일이 끊겼다는 항목이 필요하다. 시각은 `capture.end`로 채운다. 업로드 응답의 `parse_warnings`로 대신하면 안 된다. `cut_clean`에서는 비어 있다.
+- `limits`에 `limit.cut`이 있으면 "파일이 끊겨 {시각}까지만 읽었습니다"를 쓴다. 시각은 `capture.end`, `null`이면 그 `limits`의 문구를 그대로 쓴다.
+- `partial`이 `true`인 한계가 여럿이면 `limit.cut`을 먼저, 나머지는 받은 순서로 같은 상자에 이어 쓴다.
 
 ## API에 있는 것과 없는 것
 
-PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
+PR #40(`436662e`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 직접 확인했다. **"필수"가 채워지지 않으면 v7.14.0의 첫 화면을 내보내지 않는다.** "권장"은 없을 때의 화면으로 먼저 낼 수 있다.
 
 ### 그대로 쓸 수 있는 것
 
-`status`, `coverage`, `findings`의 순서, `kind`, `category`, `side`, `confidence`, `failed_stage`, `stages`, `endpoints`, `affected_sessions`. 패킷 그림의 시각과 방향은 `evidence`의 `session_id`로 `/api/flow`를 불러 `packets[packet_index]`의 `ts`, `direction`, `flags`, `payload_len`에서 얻는다. 결론 하나에 세션이 6개까지이므로 고른 줄만 부른다.
+`status`, `coverage`, `findings`의 순서, `kind`, `category`, `side`, `confidence`, `failed_stage`, `stages`, `endpoints`, `affected_sessions`, `ok_count`. 패킷 그림의 시각과 방향은 `evidence`의 `session_id`로 `/api/flow`를 불러 `packets[packet_index]`의 `ts`, `direction`, `flags`, `payload_len`에서 얻는다. 결론 하나에 세션이 6개까지이므로 고른 줄만 부른다.
 
 ### 필수
 
-여덟 개 모두 PR #36에 있다. 화면은 이렇게 쓴다.
+여덟 개 모두 있다. 화면은 이렇게 쓴다.
 
-| # | 화면에 필요한 것 | PR #36의 필드 | 쓰는 법 |
+| # | 화면에 필요한 것 | 필드 | 쓰는 법 |
 | --- | --- | --- | --- |
 | 1 | 두 언어 문장 | `title_msg`, `why_msg[]`, `cannot_tell_msg[]`, `evidence[].note_msg`, `next_steps[].text_msg`, `notices_msg[]`, `limits[]` | `{key, params}`로 화면이 문장을 만든다. 모르는 `key`면 옆의 한국어 문장을 보이고 오류를 남긴다. 값이 `{"text": …}`면 캡처에서 온 이름이다 |
 | 2 | FortiGate 먼저, 6줄 묶음 | `next_steps`의 순서, `command`, `stop_command` | 순서를 바꾸지 않는다. `stop_command`가 있으면 debug flow 묶음 모양으로 그린다 |
@@ -359,7 +433,7 @@ PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 | 5 | 명령에 캡처의 이름을 넣지 않기 | 빈칸 `'<도메인>'` | 그대로 보인다 |
 | 6 | 신고 주소 찾기 | `?q=`의 `search`, `clients`, `servers` | 위 "신고 칸" |
 | 7 | 시각 | `capture`, `first_seen`, `last_seen` | UTC 초를 PC의 시간대로 바꿔 시간대와 함께 쓴다. `null`이면 "시각 기록 없음" / "Time not recorded" |
-| 8 | 일부만 읽었는지 | `partial`, `limits[].partial` | 위 "깨지거나 잘린 파일". 파일이 잘린 경우는 아직 `false`로 온다 |
+| 8 | 일부만 읽었는지 | `partial`, `limits[].partial` | 위 "깨지거나 잘린 파일". |
 
 맨 바깥 `next_steps`는 `status`가 `problem`이 아닐 때의 할 일이다.
 
@@ -369,9 +443,9 @@ PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 | --- | --- | --- | --- | --- |
 | 9 | 단계별 수치 | 결과만 있음 | `stages[].ms` | "됨"이라고만 쓴다 |
 | 10 | 느림과 해당 없음 | 느림도 `failed`, 안 쓴 단계도 `not_seen` | `stages[].result`에 `slow`, `not_used` | 화면이 `kind`와 순서로 계산한다 (위 규칙). TLS를 안 쓴 연결은 `?`로 보인다 |
-| 11 | "6건 중 6건 실패, PC 3대" | `affected_sessions`만 있음 | `total_sessions`, `client_count` | "연결 6건"만 쓴다 |
+| 11 | "6건 중 6건 실패"의 전체 수 | `affected_sessions`, `ok_count`가 있지만 더할 수 없음 | `target_total`: 같은 서버와 포트의 모든 연결 수(겹치지 않게) | "실패 6건 · 문제없음 0건" ([횟수 쓰는 법](#횟수-쓰는-법)) |
 | 12 | 목적지 이름 | DNS와 HTTP 결론의 제목 안에만 있음 | `endpoints.name`, `name_source` | 주소만 쓴다 |
-| 13 | 정상 통신 묶음 | 없음 | `normal_groups[]`: 출발지 수, 목적지, 포트, 세션 수, 단계 | 정상 줄 대신 "나머지 통신 {n}개에서는 문제를 찾지 못했습니다" 한 줄. n은 `judged`에서 결론들의 `affected_sessions` 합을 뺀 값이며 0보다 작으면 줄을 없앤다 |
+| 13 | 정상 통신 묶음 | 없음 | `normal_groups[]`: 출발지 수, 목적지, 포트, 연결 수, 단계 | 정상 줄 대신 "세션 {judged}개를 판단했고, 위 결론 말고는 문제를 찾지 못했습니다" / "{judged} sessions were judged. No problems other than the findings above" 한 줄. **빼기로 정상 수를 만들지 않는다.** 결론이 없으면 이 줄을 없앤다. `partial`이 `true`면 앞에 "읽은 부분에서"를 붙인다 |
 | 14 | 시간 띠 | 없음 | `findings[].spans[]`, `normal_spans[]` (시작, 끝. 200개가 넘으면 묶음) | 칸을 없앤다. 패킷 그림이 그 높이를 쓴다 |
 | 15 | 정상 연결 비교 | 없음 | `findings[].compare`: `session_id`와 패킷 순번들 | "제대로 됐다면 (예시)" 그림 |
 | 16 | 확인한 항목 | `coverage` 개수만 | `checked[]`: `{key, params}` | "통신 {n}개를 판단했습니다" 한 줄 |
@@ -391,7 +465,9 @@ PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 
 ### 합성 캡처로 확인한 결과
 
-`d875594`에서 다시 돌린 `q1_connect`, `q3_drop`, `q6a_dns`, `multi`는 `problem`, `normal`은 `no_problem_found`다. 나머지는 `ef5dc55`에서 확인했다. `ef5dc55`에서 장애 캡처 7개가 모두 `problem`, `normal`은 `no_problem_found`, `partial`은 `inconclusive`로 나온다. `slow.har`는 503과 4.2초 지연을 둘 다 찾는다. 앞서 빠졌던 `q3_drop`(쉰 뒤의 RST)도 나온다.
+`436662e`에서 모두 다시 돌렸다. 장애 캡처 7개와 `multi`, `big`, `slow.har`는 `problem`, `normal`과 `dns_retry`는 `no_problem_found`, `partial`과 `cut_clean`은 `inconclusive`다. `dns_retry`에는 참고 1건이 들어 있고, 그 PC, 이름, DNS 서버로 찾으면 모두 `no_problem`에 `search.notes: [0]`이 온다.
+
+**API에서 고칠 것:** `packet_loss`의 `ok_count`에 손실이 있던 연결이 섞인다. 같은 서버로 간 연결 8건 중 3건에 손실을 넣은 합성 캡처에서 `affected_sessions` 3, `ok_count` 8로 나왔다. 문서의 뜻대로면 5다. 고쳐질 때까지 화면은 이 종류의 `K`를 쓰지 않는다.
 
 ## 접근성과 글자
 
@@ -404,6 +480,8 @@ PR #36(`d875594`)의 코드에 이 폴더의 합성 캡처를 넣어 응답을 �
 - `tools/make_captures.py`의 장애 캡처 7개에서 첫 화면이 "문제를 찾지 못함"이라고 하지 않는다.
 - 1280×720에서 "작은 화면에서 먼저 보일 순서"의 1~7이 스크롤 없이 보인다.
 - `cut_clean`은 "판단 불가"와 "일부만 읽음", `cut_problem`은 찾은 문제와 "일부만 읽음"이 보인다. 두 화면과 업로드 오류 화면에 "문제를 찾지 못했습니다"와 초록색 정상 표시가 없다.
+- `dns_retry`의 첫 화면에 빨강, 노랑, `✕`, `!`가 없고 문제 건수가 0이다. 접힌 줄을 펼치거나 `192.0.2.34`를 넣으면 참고가 보인다.
+- 화면 어디에도 `affected_sessions`와 `ok_count`를 더하거나 `coverage`에서 뺀 수가 없다.
 - `notices`가 0개, 1개, 3개여도 모두 보인다.
 - `src`와 `dst`가 빈 HAR 결론에서 빈칸, `:443`, `undefined`가 보이지 않는다.
 - 화면의 명령, 복사한 글자, API의 `command`가 두 언어 모두에서 같다.
