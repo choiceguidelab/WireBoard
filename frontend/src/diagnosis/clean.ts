@@ -7,6 +7,7 @@ const SHORT: Record<string, string> = { '\n': '\\n', '\r': '\\r', '\t': '\\t' }
 
 /** 줄바꿈, 제어 글자, 방향을 바꾸는 글자, 보이지 않는 글자를 \u202e 처럼 보이게 적고 120자에서 자른다 */
 export function clean(text: string): string {
+  if (typeof text !== 'string') return ''
   const out = Array.from(text).slice(0, MAX + 1).flatMap(c => {
     if (c === ' ' || !(HIDDEN.test(c) || INVISIBLE.test(c))) return [c]
     const n = c.codePointAt(0)!, hex = n.toString(16)

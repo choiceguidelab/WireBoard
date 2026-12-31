@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import type { HarEntry } from '../api'
 import type { Lang } from './types'
 import { clean } from './clean'
-import { partsOf, sizeOf, urlOf } from './har'
+import { partsOf, sizeOf } from './har'
 import { took } from './took'
 import type { T } from './ui'
 
@@ -15,7 +15,7 @@ export function RequestWindow({ e, at, t, lang, onClose }: { e: HarEntry; at: st
     <dialog ref={box} className="dx-req" aria-labelledby="dx-req-title" onClose={onClose} onClick={x => { if (x.target === box.current) onClose() }} onKeyDown={x => x.stopPropagation()}>
       <div>
         <div className="dx-top"><h2 id="dx-req-title">{t('req.title')}</h2><button className="dx-b" onClick={onClose}>{t('req.close')}</button></div>
-        <p className="dx-mono dx-url">{clean(e.method)} {urlOf(e.url)}</p>
+        <p className="dx-mono dx-url">{clean(e.method)} {clean(e.url)}</p>
         <dl className="dx-facts">
           <div><dt>{t('req.status')}</dt><dd>{e.status || t('req.no_status')}</dd></div>
           <div><dt>{t('req.took')}</dt><dd>{took(Math.max(e.total_ms, 0), lang)}</dd></div>

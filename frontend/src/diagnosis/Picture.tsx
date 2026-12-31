@@ -110,6 +110,14 @@ export function TimeBand({ bands, start, end, cut, picked, label, unread, clock,
   )
 }
 
+/** 고른 요청이 보이는 곳까지 그림의 칸을 내린다. 사람이 내린 것은 다른 요청을 고를 때까지 그대로 둔다 */
+function Reveal({ y }: { y: number }) {
+  const mark = useRef<SVGGElement>(null)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- 처음 그릴 때만
+  useLayoutEffect(() => { mark.current?.closest('.dx-sized')?.scrollTo(0, y) }, [])
+  return <g ref={mark} />
+}
+
 /** HAR 의 요청마다 시작과 걸린 시간 */
 export interface Request { id: string; name: string; at: string; start: number; ms: number; status: string; state: 'bad' | 'slow' | 'unk'; on: boolean }
 export function Requests({ list, label, seconds, onOpen }: { list: Request[]; label: string; seconds: (ms: number) => string; onOpen: (id: string) => void }) {
@@ -118,8 +126,10 @@ export function Requests({ list, label, seconds, onOpen }: { list: Request[]; la
       const row = Math.max(22, Math.min(34, (H - 24) / Math.max(list.length, 1))), left = Math.min(300, W * .42), right = W - 96
       const total = Math.max(...list.map(r => r.start + r.ms), 1), X = (ms: number) => left + (right - left) * ms / total
       const height = row * list.length + 22
+      const first = list.findIndex(r => r.on)
       return (
         <svg width={W} height={height} role="group" aria-label={label}>
+          <Reveal key={list[first]?.id ?? ''} y={Math.max(0, first - 2) * row} />
           {list.map((r, i) => {
             const y = i * row, text = [r.status, seconds(r.ms)].filter(Boolean).join(' · ')
             return (

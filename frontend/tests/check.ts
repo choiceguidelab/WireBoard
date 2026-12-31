@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import * as R from '../src/diagnosis/rules.ts'
 import { drawFinding, example, fit, keyPackets, packetName, drawOne } from '../src/diagnosis/flow.ts'
-import { partsOf, pathOf, urlOf, windowOf } from '../src/diagnosis/har.ts'
+import { partsOf, safeEntry, windowOf } from '../src/diagnosis/har.ts'
 import { portName } from '../src/diagnosis/ports.ts'
 import { took } from '../src/diagnosis/took.ts'
 import { clean } from '../src/diagnosis/clean.ts'
@@ -163,7 +163,11 @@ for (const lang of ['ko', 'en'] as Lang[]) {
 
 // HAR 의 요청
 check([[0, -1], [500, 400], [501, -1], [20000, 0], [20000, 12000], [20000, 19999]].map(([n, i]) => windowOf(n, i).join('-')).join() === '0-0,0-500,0-500,0-500,11997-12497,19500-20000', '그릴 요청')
-check(urlOf('https://a:b@www.example.com:8443/x/y?token=1#z') === 'https://www.example.com:8443/x/y' && urlOf('https://www.example.com?a@b') === 'https://www.example.com' && pathOf('https://www.example.com?a=/b') === '/' && pathOf('https://a:b@www.example.com/x?y') === '/x', '요청 주소')
+{
+  const odd = safeEntry({ session_id: 'a', method: null, url: 5, path: {}, host: [], mime: NaN, status: Infinity, total_ms: 'x', timings: null })
+  check([odd.method, odd.url, odd.path, odd.host, odd.mime].every(x => x === '') && [odd.status, odd.total_ms, odd.timings.wait].every(x => x === 0), '글자가 아닌 값', odd)
+  check(partsOf(odd).length === 0 && clean(null as never) === '', '글자가 아닌 값')
+}
 {
   const parts = partsOf({ timings: { blocked: 0, dns: 5, connect: 12, ssl: 8, send: 0, wait: 55, receive: 10 } } as never)
   check(parts.map(p => `${p.name}:${p.from}+${p.ms}`).join() === 'dns:0+5,connect:5+4,ssl:9+8,wait:17+55,receive:72+10', '시간의 나눔', parts)

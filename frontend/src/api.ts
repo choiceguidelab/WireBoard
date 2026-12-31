@@ -1,3 +1,4 @@
+import { safeEntry } from './diagnosis/har'
 import type { Diagnosis } from './diagnosis/types'
 const BASE = ''
 
@@ -575,7 +576,7 @@ export interface HarTimings {
 }
 export interface HarEntry {
   session_id: string
-  method: string; url: string; host: string
+  method: string; /** 서버가 로그인 값과 ? 뒤를 뺀 주소 */ url: string; path: string; host: string
   status: number; mime: string; server_ip: string
   start_offset_ms: number; total_ms: number; resp_size: number
   timings: HarTimings
@@ -596,7 +597,8 @@ export async function getHar(upload_id: string, capture_token?: string): Promise
     headers: tokenHeader(upload_id, capture_token),
   })
   if (!r.ok) return handleError(r, 'Failed to load HAR analysis')
-  return r.json()
+  const data = await r.json() as HarData
+  return { ...data, entries: data.entries.map(safeEntry) }
 }
 
 // ── 진단 결과 (첫 화면) ─────────────────────────────────────────────────────

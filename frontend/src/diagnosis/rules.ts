@@ -312,9 +312,10 @@ function dnsTitle(f: Finding, lang: Lang): string | null {
     dns_nxdomain: [`의 답은 없는 이름(NXDOMAIN)입니다`, `DNS server ${server} answered that ${n === 1 ? 'it does' : 'they do'} not exist (NXDOMAIN)`],
     dns_no_response: [`의 답이 없습니다`, `No answer from DNS server ${server}`],
   }
-  if (f.kind === 'dns_slow') return ko ? `${names} 조회가 늦어졌습니다. DNS 서버 ${server}` : `Lookup was delayed for ${names}. DNS server ${server}`
+  const pcs = f.clients.length < 2 ? '' : ko ? `PC ${f.clients.length}대에서 ` : ` on ${f.clients.length} PCs`
+  if (f.kind === 'dns_slow') return ko ? `${pcs}${names} 조회가 늦어졌습니다. DNS 서버 ${server}` : `Lookup was delayed for ${names}${pcs}. DNS server ${server}`
   const a = Object.prototype.hasOwnProperty.call(answers, f.kind) ? answers[f.kind] : null
-  return a && (ko ? `${names} 조회 실패. DNS 서버 ${server}${a[0]}` : `Lookup failed for ${names}. ${a[1]}`)
+  return a && (ko ? `${pcs}${names} 조회 실패. DNS 서버 ${server}${a[0]}` : `Lookup failed for ${names}${pcs}. ${a[1]}`)
 }
 
 // ── TLS 거절의 뜻 ────────────────────────────────────────────────────────────

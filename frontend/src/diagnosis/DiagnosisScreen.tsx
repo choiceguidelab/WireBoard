@@ -5,7 +5,7 @@ import { clean } from './clean'
 import { say } from './say'
 import { translator, type T, type UiKey } from './ui'
 import { drawFinding, drawOne, example, type Flow } from './flow'
-import { DRAWN, pathOf, windowOf } from './har'
+import { DRAWN, windowOf } from './har'
 import { FlowPicture, Requests, TimeBand } from './Picture'
 import { RequestWindow } from './RequestWindow'
 import { portName } from './ports'
@@ -154,7 +154,7 @@ export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, 
   const room = !trouble || (normal.groups_total <= GROUP_ROWS && trouble + normal.groups_total <= TABLE_ROWS)
   const groups = openGroups ? normal.groups : room ? normal.groups.slice(0, GROUP_ROWS) : []
   // 문제가 있으면 한 줄로 접는다. 없으면 판단하지 못한 것이 있다는 것이 바로 보여야 한다
-  const unsure = openUnsure ? unjudged.groups : problems ? [] : unjudged.groups.slice(0, Math.max(1, modeOf(d) === 'unsure' ? GROUP_ROWS : TABLE_ROWS - groups.length))
+  const unsure = openUnsure ? unjudged.groups : [...rows.main, ...rows.name, ...rows.address].some(i => isProblem(d.findings[i])) ? [] : unjudged.groups.slice(0, Math.max(1, modeOf(d) === 'unsure' ? GROUP_ROWS : TABLE_ROWS - groups.length))
   const unseen = unjudged.groups_total - unsure.length
   const shownGroup = group ?? (picked ? null : groups[0] ?? unsure[0] ?? null)
   const calm = isPartlyRead(d)
@@ -341,7 +341,7 @@ function HarCard({ d, f, g, t, lang, entries }: { d: Diagnosis; f?: Finding; g: 
   const [from, to] = windowOf(entries.length, entries.length > DRAWN ? entries.findIndex(e => picked.has(e.session_id)) : -1)
   const shown = entries.slice(from, to), start = shown[0].start_offset_ms
   const list = shown.map(e => ({
-    id: e.session_id, name: pathOf(e.url), at: at(e), start: from ? e.start_offset_ms - start : e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
+    id: e.session_id, name: clean(e.path), at: at(e), start: from ? e.start_offset_ms - start : e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
     state: states.get(e.session_id) ?? 'unk' as const, on: picked.has(e.session_id),
   }))
   return (
