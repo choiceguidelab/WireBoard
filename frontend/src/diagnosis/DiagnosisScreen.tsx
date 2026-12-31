@@ -1,0 +1,459 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { getDiagnosis, getFlow, getHar, HttpError, type FlowData, type HarEntry } from '../api'
+import type { Diagnosis, Evidence, Finding, Lang, Limit, Step } from './types'
+import { say } from './say'
+import { translator, type T, type UiKey } from './ui'
+import { drawFinding, example, took } from './flow'
+import { FlowPicture, Requests } from './Picture'
+import {
+  clock, firstRow, handoff, handoffPlain, isProblem, isSlow, kindLabel, lengthOf, limitText, MARK, MAX_ROWS, modeOf, modeOfSearch, OPEN_STEPS, pcs,
+  placeLimits, rowsOf, scope, sideText, span, stageCell, STAGES, whoWhere, zone,
+} from './rules'
+import './diagnosis.css'
+
+interface Props {
+  uploadId: string; filename: string; sourceType: string
+  lang: Lang; onLang: (lang: Lang) => void
+  onFlow: (sessionId: string, packet: number | null) => void
+  onPackets: () => void; onTools: () => void; onNew: () => void
+  exports: { label: string; run: () => void }[]
+  toast: (text: string) => void
+}
+
+const NAMES_SHOWN = 5
+const isName = (q: string) => /[a-z\u0080-\uffff]/i.test(q) && (q.match(/:/g)?.length ?? 0) < 2
+
+async function copyText(text: string): Promise<boolean> {
+  try { await navigator.clipboard.writeText(text); return true } catch { /* 권한이 없으면 아래로 */ }
+  const area = document.createElement('textarea')
+  area.value = text
+  document.body.appendChild(area); area.select()
+  let done = false
+  try { done = document.execCommand('copy') } catch { /* 아래에서 알린다 */ }
+  area.remove()
+  return done
+}
+
+export function DiagnosisScreen({ uploadId, filename, sourceType, lang, onLang, onFlow, onPackets, onTools, onNew, exports, toast }: Props) {
+  const t = useMemo(() => translator(lang), [lang])
+  const har = sourceType === 'har'
+  const [base, setBase] = useState<Diagnosis | null>(null)
+  const [found, setFound] = useState<{ text: string; d: Diagnosis } | null>(null)
+  const [error, setError] = useState<number | null>(null)
+  const [attempt, setAttempt] = useState(0)
+  const [input, setInput] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [searchFailed, setSearchFailed] = useState(false)
+  const [sel, setSel] = useState<number | null>(null)
+  const [all, setAll] = useState(false)
+  const [openNotes, setOpenNotes] = useState(false)
+  const [openSecurity, setOpenSecurity] = useState(false)
+  const [entries, setEntries] = useState<HarEntry[]>([])
+  const search = useRef<AbortController | null>(null)
+
+  useEffect(() => {
+    const stop = new AbortController()
+    setBase(null); setFound(null); setError(null); setInput(''); setSel(null); setEntries([])
+    getDiagnosis(uploadId, undefined, stop.signal)
+      .then(d => { setBase(d); setSel(firstRow(d)) })
+      .catch(e => { if (!stop.signal.aborted) setError(e instanceof HttpError ? e.status : 0) })
+    if (har) {
+      getHar(uploadId).then(h => { if (!stop.signal.aborted) setEntries(h.entries) }).catch(() => { /* 없으면 주소 기록 없음 */ })
+    }
+    return () => { stop.abort(); search.current?.abort() }
+  }, [uploadId, har, attempt])
+
+  const ask = useCallback((text: string) => {
+    search.current?.abort()
+    setSearchFailed(false); setOpenNotes(false); setAll(false)
+    const q = text.trim()
+    if (!q) { setBusy(false); setFound(null); setSel(base ? firstRow(base) : null); return }
+    const stop = search.current = new AbortController()
+    setBusy(true)
+    getDiagnosis(uploadId, q, stop.signal)
+      .then(d => { setFound({ text: q, d }); setSel(firstRow(d)); setOpenNotes(!!d.search?.notes.length); setBusy(false) })
+      .catch(() => { if (!stop.signal.aborted) { setBusy(false); setSearchFailed(true) } })
+  }, [uploadId, base])
+
+  const copy = useCallback(async (text: string) => toast(await copyText(text) ? t('copied') : t('copy.failed')), [t, toast])
+
+  const d = found?.d ?? base
+  const hosts = useMemo(() => Object.fromEntries(entries.map(e => [e.session_id, e.host])), [entries])
+  const hostOf = useCallback((e: Evidence): string | undefined => hosts[e.session_id], [hosts])
+  const header = (
+    <header className="dx-head">
+      <b className="dx-brand">WireBoard</b>
+      <span className="dx-mono dx-file" title={filename}>{filename}</span>
+      {d && <span className="dx-t2">{t(har ? 'head.requests' : d.partial ? 'head.read' : 'head.connections', { n: d.coverage.connections })} · {
+        span(d.capture.start, d.capture.end) ?? t('time.none')}{d.capture.start !== null && ` (${zone(d.capture.start)})`}</span>}
+      <nav>
+        <button className="dx-b" onClick={onPackets}>{t('nav.packets')}</button>
+        <button className="dx-b" onClick={onTools}>{t('nav.tools')}</button>
+        <details className="dx-menu">
+          <summary className="dx-b">{t('nav.export')}</summary>
+          <div>{exports.map(x => <button key={x.label} className="dx-b" onClick={x.run}>{x.label}</button>)}</div>
+        </details>
+        <button className="dx-b" onClick={onNew}>{t('nav.new')}</button>
+        <button className="dx-b" lang={lang === 'ko' ? 'en' : 'ko'} onClick={() => onLang(lang === 'ko' ? 'en' : 'ko')}>{t('nav.lang')}</button>
+      </nav>
+    </header>
+  )
+
+  if (error !== null) {
+    return (
+      <div className="dx" lang={lang}>{header}
+        <main className="dx-center"><section className="dx-card" role="alert">
+          <h1>{t('fail.title')}</h1>
+          <p className="dx-t2">{t('fail.code', { code: error || 'network' })}</p>
+          <button className="dx-b dx-p" onClick={() => setAttempt(n => n + 1)}>{t('fail.retry')}</button>
+        </section></main>
+      </div>
+    )
+  }
+  if (!d) {
+    return <div className="dx" lang={lang}>{header}<main className="dx-center"><Waiting t={t} label={t('load.analyze')} /></main></div>
+  }
+
+  const places = placeLimits(d), rows = rowsOf(d)
+  const picked = sel !== null ? d.findings[sel] : undefined
+  const problems = d.findings.filter(isProblem).length
+  const result = modeOfSearch(d)
+
+  let besides: string
+  if (busy) besides = t('ask.busy')
+  else if (searchFailed) besides = t('ask.failed')
+  else if (result && d.search) {
+    const count = (list: number[]) => list.filter(i => isProblem(d.findings[i])).length
+    besides = result === 'finding'
+      ? rows.grouped ? t('ask.found.name', { a: count(rows.name), b: count(rows.address) }) : t('ask.found', { n: count(d.search.findings) })
+      : result === 'no_problem' ? t('ask.none') : result === 'inconclusive' ? t('ask.unsure') : ''
+  } else {
+    const mode = modeOf(d)
+    besides = mode === 'problem' ? t(d.partial ? 'ask.count.partial' : 'ask.count', { n: problems })
+      : mode === 'none' ? t('ask.none') : t(d.partial ? 'ask.unsure.partial' : 'ask.unsure')
+  }
+
+  const pick = (i: number) => setSel(i)
+  const row = (i: number) => <Row key={i} f={d.findings[i]} selected={i === sel} onPick={() => pick(i)} lang={lang} t={t} har={har} hostOf={hostOf} />
+  const limit = all ? Infinity : MAX_ROWS
+  const judgedKey: UiKey | null = d.search ? null
+    : d.findings.some(f => f.category === 'failure') ? (d.partial ? 'row.judged.partial' : 'row.judged') : (d.partial ? 'row.judged.only.partial' : 'row.judged.only')
+  const tryPcs = result === 'inconclusive' || result === 'not_in_capture'
+    ? [...new Set(d.findings.filter(f => f.category !== 'security').flatMap(f => f.clients))].slice(0, 8) : []
+
+  return (
+    <div className="dx" lang={lang}>{header}
+      {places.band.length > 0 && <div className="dx-band">{places.band.map(x => limitText(x, d, lang)).join(' ')}</div>}
+      <main className="dx-main">
+        <form className="dx-ask" role="search" onSubmit={e => { e.preventDefault(); ask(input) }}>
+          <label htmlFor="dx-q">{t(har ? 'ask.label.har' : 'ask.label')}</label>
+          <input id="dx-q" value={input} placeholder={t('ask.hint')} autoComplete="off" spellCheck={false} maxLength={300}
+            onChange={e => { setInput(e.target.value); if (!e.target.value && found) ask('') }} />
+          <button className="dx-b" type="submit">{t('ask.go')}</button>
+          {found && <button className="dx-b" type="button" onClick={() => { setInput(''); ask('') }}>{t('ask.clear')}</button>}
+          <span className="dx-t2" role="status">{besides}</span>
+        </form>
+        {tryPcs.length > 0 && (
+          <div className="dx-chips"><span className="dx-t2">{t('ask.try')}</span>
+            {tryPcs.map(ip => <button key={ip} className="dx-b dx-mono" onClick={() => { setInput(ip); ask(ip) }}>{ip}</button>)}
+          </div>
+        )}
+        <div className="dx-grid">
+          <div className="dx-left">
+            <section className="dx-card dx-table">
+              <table>
+                <thead><tr><th scope="col">{t('col.who')}</th>{STAGES.map(s => <th key={s} scope="col">{t(`col.${s}`)}</th>)}</tr></thead>
+                <tbody>
+                  {rows.grouped && <GroupTitle text={t('group.name', { text: found?.text ?? '' })} empty={rows.name.length ? '' : t('group.none')} />}
+                  {rows.name.map(row)}
+                  {rows.grouped && <GroupTitle text={t('group.address')} />}
+                  {rows.address.map(row)}
+                  {rows.main.slice(0, limit).map(row)}
+                  {rows.main.length > limit && <Line><button className="dx-more" onClick={() => setAll(true)}>{t('row.more', { n: rows.main.length - MAX_ROWS })}</button></Line>}
+                  {judgedKey && <Line><span className="dx-pad dx-t2">{t(judgedKey, { n: d.coverage.judged })}</span></Line>}
+                  {rows.notes.length > 0 && <Line><button className="dx-more" aria-expanded={openNotes} onClick={() => setOpenNotes(v => !v)}>
+                    {openNotes ? '▾' : '▸'} {t('row.notes', { n: rows.notes.length })}</button></Line>}
+                  {openNotes && rows.notes.map(row)}
+                  {rows.security.length > 0 && <Line><button className="dx-more" aria-expanded={openSecurity} onClick={() => setOpenSecurity(v => !v)}>
+                    {openSecurity ? '▾' : '▸'} {t('row.security', { n: rows.security.length })}</button></Line>}
+                  {openSecurity && rows.security.map(row)}
+                </tbody>
+              </table>
+            </section>
+            <PictureCard key={sel ?? 'none'} uploadId={uploadId} d={d} f={picked} t={t} lang={lang} har={har} entries={entries} onFlow={onFlow} />
+          </div>
+          <Answer key={`${sel}-${found?.text ?? ''}`} d={d} f={picked} asked={found?.text ?? ''} byAddress={!!d.search && sel !== null && d.search.by_address.includes(sel)}
+            t={t} lang={lang} har={har} file={filename} hostOf={hostOf} copy={copy} onPick={i => { setOpenNotes(true); pick(i) }} />
+        </div>
+      </main>
+    </div>
+  )
+}
+
+// ── 표 ──────────────────────────────────────────────────────────────────────
+
+const Line = ({ children }: { children: ReactNode }) => <tr className="dx-line"><td colSpan={6}>{children}</td></tr>
+const GroupTitle = ({ text, empty = '' }: { text: string; empty?: string }) =>
+  <><tr className="dx-group"><th colSpan={6} scope="colgroup">{text}</th></tr>{empty && <Line><span className="dx-pad dx-t2">{empty}</span></Line>}</>
+
+type HostOf = (e: Evidence) => string | undefined
+
+function Row({ f, selected, onPick, lang, t, har, hostOf }: { f: Finding; selected: boolean; onPick: () => void; lang: Lang; t: T; har: boolean; hostOf: HostOf }) {
+  const { who, where } = whoWhere(f, t, har, hostOf)
+  const names = f.kind.startsWith('dns_') && f.names?.length ? say(lang, f.title_msg?.params?.names as never, f.names[0]) : ''
+  // 어느 단계인지 정해지지 않은 종류는 이름 아래에 적는다
+  const label = f.category === 'security' ? say(lang, f.title_msg, f.title) : f.failed_stage ? '' : kindLabel(f.kind, lang)
+  const small = [names, label, f.category === 'security' ? '' : scope(f, lang, har, true)].filter(Boolean).join(' · ')
+  return (
+    <tr className={selected ? 'dx-on' : ''} onClick={onPick}>
+      <td><button className="dx-who" aria-pressed={selected} onClick={e => { e.stopPropagation(); onPick() }}>
+        <span className="dx-mono">{who} → {where}</span><small>{small}</small></button></td>
+      {STAGES.map(s => {
+        const c = stageCell(f, s, lang)
+        return <td key={s}><span className={`dx-tag dx-${c.state}`} title={c.label} aria-label={c.label}>{MARK[c.state]}{c.text && ` ${c.text}`}</span></td>
+      })}
+    </tr>
+  )
+}
+
+// ── 패킷 그림 ─────────────────────────────────────────────────────────────────────
+
+const EVERY = 5000       // 화면에 한꺼번에 그릴 HAR 요청의 상한
+
+function PictureCard({ uploadId, d, f, t, lang, har, entries, onFlow }: {
+  uploadId: string; d: Diagnosis; f?: Finding; t: T; lang: Lang; har: boolean; entries: HarEntry[]; onFlow: Props['onFlow']
+}) {
+  const [flows, setFlows] = useState<Record<string, FlowData>>({})
+  useEffect(() => {
+    if (!f || har) return
+    let gone = false
+    for (const id of new Set(f.evidence.map(e => e.session_id))) {
+      getFlow(uploadId, id).then(x => { if (!gone) setFlows(v => ({ ...v, [id]: x })) }).catch(() => { /* 그리지 못하면 목록으로 남는다 */ })
+    }
+    return () => { gone = true }
+  }, [uploadId, f, har])
+
+  if (har) {
+    if (!entries.length) return null
+    const picked = new Set(f?.evidence.map(e => e.session_id))
+    const states = new Map(d.findings.filter(x => x.category === 'failure').reverse().flatMap(x => x.evidence.map(e => [e.session_id, stateOf(x)] as const)))
+    const list = entries.slice(0, EVERY).map(e => ({
+      id: e.session_id, name: pathOf(e.url), start: e.start_offset_ms, ms: Math.max(e.total_ms, 0), status: e.status ? String(e.status) : '–',
+      state: states.get(e.session_id) ?? 'unk' as const, on: picked.has(e.session_id),
+    }))
+    return (
+      <section className="dx-card dx-pic"><h2>{t('flow.requests')} <small>{t('evidence.hint')}</small></h2>
+        <Requests list={list} label={t('flow.requests')} seconds={ms => took(ms, lang)} onOpen={id => onFlow(id, null)} /></section>
+    )
+  }
+  if (!f?.evidence.length) return null
+  const drawn = drawFinding(f, flows, lang, t, onFlow)
+  const state = stateOf(f)
+  return (
+    <section className="dx-card dx-pic">
+      <div className="dx-pair">
+        <div><h2>{t(state === 'bad' ? 'flow.title' : state === 'slow' ? 'flow.title.slow' : 'flow.title.seen')} <small>{t('evidence.hint')}</small></h2>
+          {drawn && <FlowPicture flow={drawn.flow} label={t('flow.title.seen')} />}</div>
+        <div><h2>{t('flow.example')}</h2><FlowPicture flow={example(f, t)} label={t('flow.example')} example /></div>
+      </div>
+      {drawn && drawn.others.length > 0 && (
+        <div className="dx-others"><span className="dx-t2">{t('flow.others')}</span>
+          {drawn.others.map((e, i) => {
+            const x = flows[e.session_id], p = x?.packets[e.packet_index]
+            return <button key={i} className="dx-b dx-mono" onClick={() => onFlow(e.session_id, e.packet_index)}>
+              {p ? `${clock(p.ts)} ${p.direction === 'fwd' ? x.session.src_ip : x.session.dst_ip}` : t('evidence.index', { n: e.packet_index + 1 })}</button>
+          })}
+        </div>
+      )}
+    </section>
+  )
+}
+
+const stateOf = (f: Finding): 'bad' | 'slow' | 'unk' => {
+  if (f.category !== 'failure' || f.confidence === 'inconclusive') return 'unk'
+  return isSlow(f.kind) ? 'slow' : 'bad'
+}
+/** 요청 주소에서 이름과 ? 뒤를 뺀 것 */
+const pathOf = (url: string) => url.replace(/^\w+:\/\/[^/?#]*/, '').replace(/[?#].*$/s, '') || '/'
+
+// ── 답 ──────────────────────────────────────────────────────────────────────
+
+interface AnswerProps {
+  d: Diagnosis; f?: Finding; asked: string; byAddress: boolean
+  t: T; lang: Lang; har: boolean; file: string; hostOf: HostOf
+  copy: (text: string) => void; onPick: (i: number) => void
+}
+
+const localStep = (text: string): Step => ({ text, text_msg: undefined as never, command: '', stop_command: '', command_status: 'none', where: '', notices: [], notices_msg: [] })
+
+function Answer({ d, f, asked, byAddress, t, lang, har, file, hostOf, copy, onPick }: AnswerProps) {
+  const places = placeLimits(d), s = d.search, result = modeOfSearch(d), info = f?.category === 'info'
+  const lines = (list: Limit[]) => list.map(x => limitText(x, d, lang))
+  let title = '', body: string[] = [], steps: Step[], cannot: string[] = []
+  const above: string[] = []
+  const inGroup = !!f && !!asked && !byAddress && f.kind.startsWith('dns_') && f.names_total > 1 && isName(asked) && f.names[0]?.toLowerCase() !== asked.toLowerCase()
+
+  if (f) {
+    title = say(lang, f.title_msg, f.title)
+    body = f.why.slice(0, 2).map((x, i) => say(lang, f.why_msg?.[i], x))
+    cannot = f.cannot_tell.map((x, i) => say(lang, f.cannot_tell_msg?.[i], x))
+    steps = f.next_steps
+    if (byAddress) above.push(f.kind.startsWith('dns_') ? t('answer.by_address.dns') : t('answer.by_address', { text: asked }))
+    if (inGroup) above.push(t('answer.in_group', { text: asked }))
+    const dnsLimit = d.limits.find(x => x.key === 'limit.dns_addresses')
+    if (dnsLimit && f.category === 'failure' && stageCell(f, 'dns', lang).state === 'unk') cannot.push(limitText(dnsLimit, d, lang))
+  } else if (s) {
+    title = result === 'no_problem' ? t('answer.search.none') : result === 'not_in_capture' ? t('answer.search.absent', { text: asked })
+      : s.result === 'no_problem' ? say(lang, { key: 'search.partly_read', params: { text: { text: asked } } }, t('answer.unsure')) : say(lang, s.title_msg, s.title)
+    if (result === 'not_in_capture') body = [t('answer.search.absent.why')]
+    if (result === 'no_problem') body = [span(d.capture.start, d.capture.end) ?? t('time.none')]
+    steps = s.next_steps
+  } else {
+    const mode = modeOf(d), n = d.coverage.sessions
+    title = t(mode === 'none' ? 'answer.none' : 'answer.unsure')
+    if (mode === 'none') {
+      const { start, end } = d.capture
+      body = [start !== null && end !== null ? t('answer.none.why', { start: clock(start), length: lengthOf(end - start, t), n }) : t('answer.none.why.no_time', { n })]
+    } else body = [d.partial ? t('answer.unsure.partial') : '']
+    steps = [...(d.partial ? [localStep(t('steps.resave'))] : mode === 'unsure' ? [localStep(t('steps.both'))] : []), ...d.next_steps]
+  }
+  if (result === 'unsupported') steps = []
+  if (d.partial) cannot = [t('cannot.unread'), ...cannot]
+
+  const notes = !f && s ? s.notes : []
+  const missing = lines(places.body)
+  const note = result === 'unsupported' ? '' : f ? handoff(f, { d, lang, har, file, byAddress }) : handoffPlain(title, [...body, ...(s ? [] : missing)].filter(Boolean).join(' '), { d, lang, file })
+  const time = f && span(f.first_seen, f.last_seen)
+
+  return (
+    <section className="dx-card dx-answer" aria-live="polite">
+      <div>
+        {info && <span className="dx-itag">{t('answer.note')}</span>}
+        {above.map(x => <p key={x} className="dx-t2 dx-s">{x}</p>)}
+        <h1>{title}</h1>
+        {body.filter(Boolean).map((x, i) => <p key={i} className="dx-t2">{x}</p>)}
+      </div>
+      {places.partly.length > 0 && <div className="dx-partly" role="note"><b>{t('answer.partial')}</b> {lines(places.partly).join(' ')}</div>}
+      {missing.length > 0 && <p><b>{t(d.status === 'inconclusive' ? 'answer.missing' : 'answer.limits.title')}:</b> <span className="dx-t2">{missing.join(' ')}</span></p>}
+      {notes.map(i => (
+        <p key={i} className="dx-noteline"><b>{t('answer.note.short')}</b> <span className="dx-t2">{say(lang, d.findings[i].title_msg, d.findings[i].title)}</span>{' '}
+          <button className="dx-b" onClick={() => onPick(i)}>{t('answer.details')}</button></p>
+      ))}
+      {f && f.names_total > 1 && <Names f={f} t={t} />}
+      {f && (
+        <dl className="dx-facts">
+          {f.category !== 'security' && <div><dt>{t('fact.side')}</dt><dd>{sideText(f, t)}</dd></div>}
+          <div><dt>{t('fact.confidence')}</dt><dd>{t(`conf.${f.confidence}`)}</dd></div>
+          {f.category !== 'security' && <div><dt>{t('fact.scope')}</dt><dd>{[scope(f, lang, har), pcs(f, t)].filter(Boolean).join(' · ')}</dd></div>}
+          <div><dt>{t('fact.time')}{f.first_seen !== null && ` (${zone(f.first_seen)})`}</dt><dd className="dx-mono">{time ?? t('time.none')}</dd></div>
+          {har && !f.endpoints.dst && <div><dt>{t('col.who')}</dt><dd>{whoWhere(f, t, har, hostOf).where}</dd></div>}
+        </dl>
+      )}
+      {cannot.length > 0 && <p><b>{t('cannot.title')}:</b> <span className="dx-t2">{cannot.join(' ')}</span></p>}
+      {places.folded.length > 0 && (
+        <details className="dx-limits"><summary>{t('answer.limits', { n: places.folded.length })}</summary>
+          <ul>{lines(places.folded).map(x => <li key={x}>{x}</li>)}</ul></details>
+      )}
+      {steps.length > 0 && <Steps steps={steps} title={t(info ? 'steps.title.note' : 'steps.title')} open={info ? 0 : OPEN_STEPS} t={t} lang={lang} copy={copy} />}
+      {note && (
+        <div className="dx-handoff">
+          <div className="dx-top"><h2>{t('note.title')}</h2><button className="dx-b dx-p" onClick={() => copy(note)}>{t('note.copy')}</button></div>
+          <pre tabIndex={0}>{note}</pre>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function Names({ f, t }: { f: Finding; t: T }) {
+  const rest = f.names.slice(NAMES_SHOWN)
+  return (
+    <div className="dx-names">
+      <b>{t('answer.names', { n: f.names_total })}</b> <span className="dx-mono">{f.names.slice(0, NAMES_SHOWN).join(', ')}</span>
+      {rest.length > 0 && <details><summary>{t('answer.names.rest', { n: rest.length })}</summary><div className="dx-mono">{rest.join(', ')}</div></details>}
+      {f.names_total > f.names.length && <p className="dx-t2 dx-s">{t('answer.names.unlisted', { n: f.names_total, m: f.names.length })}</p>}
+    </div>
+  )
+}
+
+// ── 다음에 할 일 ──────────────────────────────────────────────────────────────
+
+const WHERE = new Set(['fortigate', 'linux_server', 'linux', 'windows'])
+
+function Steps({ steps, title, open, t, lang, copy }: { steps: Step[]; title: string; open: number; t: T; lang: Lang; copy: (text: string) => void }) {
+  const one = (s: Step, i: number) => {
+    const head = <>{s.text_msg ? say(lang, s.text_msg, s.text) : s.text}{WHERE.has(s.where) && <span className="dx-where">{t(`where.${s.where}` as UiKey)}</span>}</>
+    // 명령이 없는 할 일은 펼칠 것이 없다
+    if (s.command_status === 'none' && !s.notices.length) return <p key={i} className="dx-step">{head}</p>
+    return <details key={i} className="dx-step" open={i < open}><summary>{head}</summary><StepBody s={s} t={t} lang={lang} copy={copy} /></details>
+  }
+  // 낮은 창에서는 나머지 할 일을 전달문 아래로 내린다 (diagnosis.css)
+  const first = Math.max(1, open)
+  return (
+    <>
+      <div className="dx-steps"><h2>{title}</h2>{steps.slice(0, first).map(one)}</div>
+      {steps.length > first && <div className="dx-rest">{steps.slice(first).map((s, i) => one(s, first + i))}</div>}
+    </>
+  )
+}
+
+function StepBody({ s, t, lang, copy }: { s: Step; t: T; lang: Lang; copy: (text: string) => void }) {
+  const notices = s.notices.map((x, i) => say(lang, s.notices_msg?.[i], x)).join(' ')
+  if (s.command_status === 'blocked') return <p className="dx-nocmd">{notices || t('steps.blocked')}</p>
+  if (s.command_status !== 'ok') return <p className="dx-t2 dx-s">{notices}</p>
+  if (s.stop_command) {
+    return (
+      <div className="dx-dbg">
+        <pre>{s.command}</pre>
+        <div>
+          <button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy.start')}</button>
+          <p className="dx-t2 dx-s">{notices}</p>
+          <div className="dx-stop"><div><b>{t('steps.stop')}</b><button className="dx-b" onClick={() => copy(s.stop_command)}>{t('steps.copy')}</button></div><pre>{s.stop_command}</pre></div>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <>
+      {notices && <p className="dx-t2 dx-s">{notices}</p>}
+      <div className="dx-cmd"><pre>{s.command}</pre><button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy')}</button></div>
+    </>
+  )
+}
+
+// ── 기다림과 파일 오류 ─────────────────────────────────────────────────────────
+
+/** 서버는 얼마나 남았는지 알려 주지 않으므로 지난 시간을 보인다. sent: 올린 비율 */
+export function Waiting({ t, label, sent }: { t: T; label: string; sent?: number }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    const id = window.setInterval(() => setSeconds(n => n + 1), 1000)
+    return () => window.clearInterval(id)
+  }, [])
+  const known = sent !== undefined && sent < 1
+  return (
+    <section className="dx-card dx-wait" role="status">
+      <h1>{label}</h1>
+      <div className={`dx-bar${known ? '' : ' dx-run'}`} role="progressbar" aria-label={label} aria-valuenow={known ? Math.round(sent * 100) : undefined}>
+        <i style={known ? { width: `${sent * 100}%` } : undefined} /></div>
+      <p className="dx-t2" aria-hidden>{known ? `${Math.round(sent * 100)}% · ` : ''}{t('load.elapsed', { n: seconds })}{seconds >= 5 && ` · ${t('load.long')}`}</p>
+    </section>
+  )
+}
+
+export function FileError({ t, status, lang, onLang, onNew }: { t: T; status: number; lang: Lang; onLang: (l: Lang) => void; onNew: () => void }) {
+  const why: UiKey = status === 422 ? 'file.422' : status === 413 ? 'file.413' : status === 400 || status === 415 ? 'file.400' : 'file.other'
+  return (
+    <div className="dx" lang={lang}>
+      <header className="dx-head"><b className="dx-brand">WireBoard</b><nav>
+        <button className="dx-b" onClick={onNew}>{t('nav.new')}</button>
+        <button className="dx-b" lang={lang === 'ko' ? 'en' : 'ko'} onClick={() => onLang(lang === 'ko' ? 'en' : 'ko')}>{t('nav.lang')}</button></nav></header>
+      <main className="dx-center"><section className="dx-card" role="alert">
+        <h1>{t('file.title')}</h1><p>{t(why)}</p><p className="dx-t2">{t('file.why')}</p>
+        <h2>{t('steps.title')}</h2>
+        <ul>{(['file.step.resave', 'file.step.wireshark', 'file.step.fortigate'] as const).map(k => <li key={k}>{t(k)}</li>)}</ul>
+        <button className="dx-b dx-p" onClick={onNew}>{t('nav.new')}</button>
+      </section></main>
+    </div>
+  )
+}

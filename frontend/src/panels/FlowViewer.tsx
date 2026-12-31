@@ -1,4 +1,4 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useRef, useState, useMemo } from 'react'
 import type { ReactNode } from 'react'
 import { getFlow, getStream } from '../api'
 import type { FlowData, FlowPacket, StreamData, TlsInfo } from '../api'
@@ -218,8 +218,10 @@ const LADDER_LEGEND: [string, string][] = [
   ['#718096', 'ACK'], ['#f59e0b', 'FIN'], ['#ef4444', 'RST'],
 ]
 
-function LadderView({ packets, session }: { packets: FlowPacket[]; session: FlowData['session'] | null }) {
+function LadderView({ packets, session, focus }: { packets: FlowPacket[]; session: FlowData['session'] | null; focus: number | null }) {
   const [selected, setSelected] = useState<number | null>(null)
+  const focused = useRef<HTMLDivElement>(null)
+  useEffect(() => { focused.current?.scrollIntoView({ block: 'center' }) }, [focus, packets])
   if (!session) return null
   if (!packets.length) return <div className="flow-no-packets">No packets (unsupported for non-PCAP formats)</div>
 
@@ -243,7 +245,9 @@ function LadderView({ packets, session }: { packets: FlowPacket[]; session: Flow
     rows.push(
       <div
         key={i}
-        className={`ladder-row${isSel ? ' selected' : ''}`}
+        ref={focus === i ? focused : undefined}
+        aria-current={focus === i || undefined}
+        className={`ladder-row${isSel ? ' selected' : ''}${focus === i ? ' focused' : ''}`}
         onClick={() => hasHex && setSelected(isSel ? null : i)}
         style={{ cursor: hasHex ? 'pointer' : 'default' }}
         title={hasHex ? 'Click → HEX dump' : ''}
@@ -557,10 +561,10 @@ function TlsView({ tls }: { tls: TlsInfo }) {
 
 // ── Main ─────────────────────────────────────────────────────────────────────
 
-interface Props { uploadId: string; sessionId: string; onClose: () => void }
+interface Props { uploadId: string; sessionId: string; onClose: () => void; focusPacket?: number | null }
 type ViewTab = 'ladder' | 'packets' | 'replay' | 'stream' | 'analysis' | 'tls'
 
-export function FlowViewer({ uploadId, sessionId, onClose }: Props) {
+export function FlowViewer({ uploadId, sessionId, onClose, focusPacket = null }: Props) {
   const [data, setData]   = useState<FlowData | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [view, setView]   = useState<ViewTab>('ladder')
@@ -668,7 +672,7 @@ export function FlowViewer({ uploadId, sessionId, onClose }: Props) {
           ) : <div className="flow-no-packets">No packets (packet viewer unsupported for non-PCAP formats)</div>
         )}
 
-        {data && view === 'ladder'   && <LadderView packets={data.packets} session={s ?? null} />}
+        {data && view === 'ladder'   && <LadderView packets={data.packets} session={s ?? null} focus={focusPacket} />}
         {data && view === 'stream'   && <FollowStreamView uploadId={uploadId} sessionId={sessionId} session={s ?? null} />}
         {data && view === 'replay'   && <ReplayView packets={data.packets} />}
         {data && view === 'analysis' && <ConnAnalysisView packets={data.packets} session={s ?? null} />}

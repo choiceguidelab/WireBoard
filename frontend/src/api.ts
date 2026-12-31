@@ -1,3 +1,4 @@
+import type { Diagnosis } from './diagnosis/types'
 const BASE = ''
 
 async function handleError(r: Response, label: string): Promise<never> {
@@ -596,4 +597,39 @@ export async function getHar(upload_id: string, capture_token?: string): Promise
   })
   if (!r.ok) return handleError(r, 'Failed to load HAR analysis')
   return r.json()
+}
+
+// ── 진단 결과 (첫 화면) ─────────────────────────────────────────────────────
+
+/** 서버의 오류 글자는 화면에 그대로 쓰지 않으므로 상태 코드만 넘긴다 */
+export class HttpError extends Error {
+  constructor(public status: number) { super(`HTTP ${status}`) }
+}
+
+export async function getDiagnosis(upload_id: string, query?: string, signal?: AbortSignal): Promise<Diagnosis> {
+  const q = query ? `?q=${encodeURIComponent(query)}` : ''
+  const r = await fetch(`${BASE}/api/diagnosis/${upload_id}${q}`, { headers: tokenHeader(upload_id), signal })
+  if (!r.ok) throw new HttpError(r.status)
+  return r.json()
+}
+
+/** 올리는 동안 얼마나 보냈는지 알려 준다. 다 보낸 뒤에는 서버가 파일을 읽는 시간이다 */
+export function uploadWithProgress(file: File, onProgress: (sent: number) => void): ReturnType<typeof uploadPcap> {
+  return new Promise((resolve, reject) => {
+    const fd = new FormData(), x = new XMLHttpRequest()
+    fd.append('file', file)
+    x.open('POST', `${BASE}/api/upload`)
+    x.upload.onprogress = e => { if (e.lengthComputable) onProgress(e.loaded / e.total) }
+    x.upload.onload = () => onProgress(1)
+    x.onerror = () => reject(new HttpError(0))
+    x.onload = () => {
+      if (x.status < 200 || x.status >= 300) { reject(new HttpError(x.status)); return }
+      try {
+        const data = JSON.parse(x.responseText)
+        if (data.upload_id && data.capture_token) setCaptureToken(data.upload_id, data.capture_token)
+        resolve(data)
+      } catch { reject(new HttpError(x.status)) }
+    }
+    x.send(fd)
+  })
 }

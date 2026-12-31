@@ -19,6 +19,10 @@ import { NetworkHealthPanel } from './panels/NetworkHealthPanel'
 import { SessionExplorer } from './panels/SessionExplorer'
 import { HarWaterfall } from './panels/HarWaterfall'
 import { TrafficOverview } from './panels/TrafficOverview'
+import { HttpError, uploadWithProgress } from './api'
+import { DiagnosisScreen, FileError, Waiting } from './diagnosis/DiagnosisScreen'
+import { translator } from './diagnosis/ui'
+import type { Lang } from './diagnosis/types'
 import './App.css'
 
 const ALLOWED = /\.(pcap|pcapng|cap|har|log|txt|tcpdump)$/i
@@ -44,6 +48,16 @@ interface RecentEntry {
 }
 
 const RECENT_KEY = 'wb-recent-files'
+const LANG_KEY = 'wb-lang'
+
+/** 새 첫 화면은 다 만들 때까지 기본으로 켜지 않는다. 주소에 ?screen=diagnosis 를 붙이면 파일을 올린 뒤 바로 보인다 */
+const DIAGNOSIS_FIRST = new URLSearchParams(window.location.search).get('screen') === 'diagnosis'
+
+function firstLang(): Lang {
+  const saved = localStorage.getItem(LANG_KEY)
+  if (saved === 'ko' || saved === 'en') return saved
+  return navigator.language.toLowerCase().startsWith('ko') ? 'ko' : 'en'
+}
 
 function loadRecent(): RecentEntry[] {
   try {
@@ -322,7 +336,13 @@ export default function App() {
   const [targetIp, setTargetIp] = useState('')
   const [layer, setLayer] = useState<Layer>('overview')
   const [invTab, setInvTab] = useState<InvTab>('sessions')
-  const [flowSessionId, setFlowSessionId] = useState<string | null>(null)
+  const [flowSessionId, setFlowId] = useState<string | null>(null)
+  const [flowPacket, setFlowPacket] = useState<number | null>(null)
+  const setFlowSessionId = useCallback((id: string | null, packet: number | null = null) => { setFlowId(id); setFlowPacket(packet) }, [])
+  const [diagnosis, setDiagnosis] = useState(false)
+  const [lang, setLang] = useState<Lang>(firstLang)
+  const [sent, setSent] = useState<number | undefined>(undefined)
+  const [fileError, setFileError] = useState<number | null>(null)
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     (localStorage.getItem('wb-theme') as 'dark' | 'light') ?? 'dark'
   )
@@ -335,11 +355,17 @@ export default function App() {
   const [showCapture, setShowCapture] = useState(false)
   const toastTimer = useRef<number | undefined>(undefined)
   const dragDepth = useRef(0)
+  const latest = useRef(0)            // 마지막에 연 파일의 번호
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme)
     localStorage.setItem('wb-theme', theme)
   }, [theme])
+
+  const changeLang = useCallback((next: Lang) => {
+    setLang(next)
+    try { localStorage.setItem(LANG_KEY, next) } catch { /* 저장하지 못해도 바꾼다 */ }
+  }, [])
 
   useEffect(() => subscribeToast(msg => {
     setToast(msg)
@@ -349,9 +375,11 @@ export default function App() {
 
   const handleFile = useCallback(async (file: File) => {
     if (!ALLOWED.test(file.name)) {
+      if (DIAGNOSIS_FIRST) { setMeta(null); setPanels(null); setSummary(null); setFileError(415); return }
       setError('Supported formats: .pcap · .pcapng · .cap · .har · .log · .txt · .tcpdump')
       return
     }
+    const turn = ++latest.current
     setLoading(true)
     setLoadStep(0)
     setLoadingMsg('Uploading file...')
@@ -359,10 +387,16 @@ export default function App() {
     setPanels(null)
     setMeta(null)
     setSummary(null)
+    setFileError(null)
+    setDiagnosis(DIAGNOSIS_FIRST)
+    let shown = false               // 새 첫 화면이 이미 보인다. 그 뒤의 실패는 통계 화면에만 알린다
     try {
-      const up = await uploadPcap(file)
+      setSent(DIAGNOSIS_FIRST ? 0 : undefined)
+      const up = DIAGNOSIS_FIRST ? await uploadWithProgress(file, setSent) : await uploadPcap(file)
       if (up.parse_warnings?.length) console.warn('Parse warnings:', up.parse_warnings)
 
+      const early = { uploadId: up.upload_id, filename: file.name, sessionCount: up.session_count, sourceType: up.source_type, pcapAvailable: !!up.pcap_available }
+      if (DIAGNOSIS_FIRST) { setMeta(early); setLoading(false); shown = true }
       setLoadStep(1)
       setLoadingMsg(`Analyzing patterns across ${up.session_count.toLocaleString()} sessions...`)
       await analyzePcap(up.upload_id, targetIp.trim() || undefined)
@@ -379,7 +413,9 @@ export default function App() {
       const convertHint = (!up.pcap_available && (up.source_type === 'fortigate' || up.source_type === 'tcpdump'))
         ? "This log was parsed for analysis, but it has no hex packet dump, so a .pcap file could not be produced. To enable .pcap conversion & download, re-capture with verbose 6 — e.g. 'diagnose sniffer packet <interface> \"<filter>\" 6 0 l' on FortiGate, or 'tcpdump -XX ...'."
         : undefined
-      setMeta({ uploadId: up.upload_id, filename: file.name, sessionCount: up.session_count, sourceType: up.source_type, pcapAvailable: !!up.pcap_available, convertHint })
+      // 기다리는 사이 다른 파일을 열었으면 늦게 온 결과를 쓰지 않는다
+      if (latest.current !== turn) return
+      setMeta({ ...early, convertHint })
       setPanels(data)
       setSummary(sum)
       // HAR 입력은 Waterfall 이 가장 유용하므로 해당 뷰를 먼저 보여준다.
@@ -397,16 +433,18 @@ export default function App() {
         analyzedAt: Date.now(),
       }))
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      if (latest.current !== turn) return
+      if (DIAGNOSIS_FIRST && !shown) setFileError(e instanceof HttpError ? e.status : 0)
+      else setError(e instanceof Error ? e.message : String(e))
     } finally {
-      setLoading(false)
-      setLoadingMsg('')
+      if (latest.current === turn) { setLoading(false); setLoadingMsg('') }
     }
   }, [targetIp])
 
   // 라이브 캡처 결과(upload_id)를 기존 분석 로딩 흐름으로 넘김
   const handleCaptureResult = useCallback(async (res: CaptureResult) => {
     setShowCapture(false)
+    latest.current++; setDiagnosis(false); setFileError(null)
     setLoading(true); setLoadStep(1); setError(null)
     setPanels(null); setMeta(null); setSummary(null)
     setLoadingMsg(`Analyzing ${res.session_count.toLocaleString()} captured sessions...`)
@@ -445,7 +483,8 @@ export default function App() {
   }, [handleFile])
 
   const resetToUpload = useCallback(() => {
-    setMeta(null); setPanels(null); setSummary(null); setError(null)
+    latest.current++
+    setMeta(null); setPanels(null); setSummary(null); setError(null); setFileError(null); setDiagnosis(false); setFlowId(null)
   }, [])
 
   // Even in the dashboard state, dropping a file anywhere on screen starts a new analysis
@@ -508,6 +547,10 @@ export default function App() {
       if (e.key === 't' || e.key === 'T') { setTheme(t => t === 'dark' ? 'light' : 'dark'); return }
 
       if (!meta) return
+      if (diagnosis) {                // 새 첫 화면에는 층이 없다
+        if (e.key === 'n' || e.key === 'N') resetToUpload()
+        return
+      }
       if (e.key === '1') setLayer('overview')
       else if (e.key === '2') setLayer('investigate')
       else if (e.key === '3') setLayer('output')
@@ -515,18 +558,19 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [meta, showHelp, showPalette, flowSessionId, resetToUpload])
+  }, [meta, showHelp, showPalette, flowSessionId, setFlowSessionId, resetToUpload, diagnosis])
 
   const paletteItems: CmdItem[] = [
     ...(meta ? [
-      { id: 'go-overview', label: 'Overview layer', section: 'Navigate', hint: '1', keywords: 'overview layer dashboard', run: () => setLayer('overview') },
-      { id: 'go-sessions', label: 'Investigate › Sessions/Packets', section: 'Navigate', hint: '2', keywords: 'investigate session packet wireshark', run: () => { setLayer('investigate'); setInvTab('sessions') } },
-      { id: 'go-traffic', label: 'Investigate › Traffic', section: 'Navigate', keywords: 'traffic timeline ip ranking conversation', run: () => { setLayer('investigate'); setInvTab('traffic') } },
-      { id: 'go-protocol', label: 'Investigate › Protocol', section: 'Navigate', keywords: 'protocol http dns tls', run: () => { setLayer('investigate'); setInvTab('protocol') } },
-      { id: 'go-health', label: 'Investigate › Health Diagnostics', section: 'Navigate', keywords: 'health rtt retransmit handshake diagnose', run: () => { setLayer('investigate'); setInvTab('health') } },
-      { id: 'go-geoip', label: 'Investigate › GeoIP', section: 'Navigate', keywords: 'geoip geo location country', run: () => { setLayer('investigate'); setInvTab('geoip') } },
-      { id: 'go-yara', label: 'Investigate › YARA', section: 'Navigate', keywords: 'yara signature malware', run: () => { setLayer('investigate'); setInvTab('yara') } },
-      { id: 'go-output', label: 'Output › Capture Comparison', section: 'Navigate', hint: '3', keywords: 'output compare diff', run: () => setLayer('output') },
+      { id: 'go-diagnosis', label: 'Diagnosis (beta)', section: 'Navigate', keywords: 'diagnosis finding cause problem 진단', run: () => setDiagnosis(true) },
+      { id: 'go-overview', label: 'Overview layer', section: 'Navigate', hint: '1', keywords: 'overview layer dashboard', run: () => { setDiagnosis(false); setLayer('overview') } },
+      { id: 'go-sessions', label: 'Investigate › Sessions/Packets', section: 'Navigate', hint: '2', keywords: 'investigate session packet wireshark', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('sessions') } },
+      { id: 'go-traffic', label: 'Investigate › Traffic', section: 'Navigate', keywords: 'traffic timeline ip ranking conversation', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('traffic') } },
+      { id: 'go-protocol', label: 'Investigate › Protocol', section: 'Navigate', keywords: 'protocol http dns tls', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('protocol') } },
+      { id: 'go-health', label: 'Investigate › Health Diagnostics', section: 'Navigate', keywords: 'health rtt retransmit handshake diagnose', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('health') } },
+      { id: 'go-geoip', label: 'Investigate › GeoIP', section: 'Navigate', keywords: 'geoip geo location country', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('geoip') } },
+      { id: 'go-yara', label: 'Investigate › YARA', section: 'Navigate', keywords: 'yara signature malware', run: () => { setDiagnosis(false); setLayer('investigate'); setInvTab('yara') } },
+      { id: 'go-output', label: 'Output › Capture Comparison', section: 'Navigate', hint: '3', keywords: 'output compare diff', run: () => { setDiagnosis(false); setLayer('output') } },
       { id: 'export-json', label: 'Export JSON', section: 'Actions', keywords: 'export json download', run: () => exportJson(meta.uploadId).catch(e => setError(e.message)) },
       { id: 'export-pdf', label: 'Export PDF Report', section: 'Actions', keywords: 'export pdf report download', run: () => exportPdf(meta.uploadId).catch(e => setError(e.message)) },
       { id: 'new-file', label: 'Upload New File', section: 'Actions', hint: 'N', keywords: 'new upload reset', run: resetToUpload },
@@ -535,10 +579,29 @@ export default function App() {
     { id: 'show-help', label: 'Keyboard shortcut help', section: 'Settings', hint: '?', keywords: 'shortcut help keyboard', run: () => setShowHelp(true) },
   ]
 
+  const exportIocFile = useCallback(async (uploadId: string) => {
+    const url = URL.createObjectURL(await exportIoc(uploadId))
+    const a = document.createElement('a')
+    a.href = url; a.download = `ioc_${uploadId.slice(0, 8)}.csv`; a.click()
+    URL.revokeObjectURL(url)
+  }, [])
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(null), 1800)
+  }, [])
+
+  const t = translator(lang)
+  const onDiagnosis = diagnosis && meta !== null
+  // 새 화면이 자기 머리글을 그린다. 기존 화면의 머리글과 내용은 그대로 둔다
+  const ownHeader = onDiagnosis || fileError !== null || (DIAGNOSIS_FIRST && loading)
+  const fail = (e: unknown) => showToast(e instanceof Error ? e.message : String(e))
+
   return (
     <div className="app">
       {/* Header */}
-      <header className="header">
+      {!ownHeader && <header className="header">
         <div className="header-brand">
           <IconWave />
           <span className="header-logo">WireBoard</span>
@@ -551,15 +614,7 @@ export default function App() {
             <span className="chip chip-src">{meta.sourceType.toUpperCase()}</span>
             <button className="btn-export" title="Export JSON" onClick={() => exportJson(meta.uploadId).catch(e => setError(e.message))}>↓ JSON</button>
             <button className="btn-export" title="PDF Report" onClick={() => exportPdf(meta.uploadId).catch(e => setError(e.message))}>↓ PDF</button>
-            <button className="btn-export" title="Export IOC (CSV)" onClick={async () => {
-              try {
-                const blob = await exportIoc(meta.uploadId)
-                const url = URL.createObjectURL(blob)
-                const a = document.createElement('a')
-                a.href = url; a.download = `ioc_${meta.uploadId.slice(0, 8)}.csv`; a.click()
-                URL.revokeObjectURL(url)
-              } catch (e) { setError(e instanceof Error ? e.message : String(e)) }
-            }}>↓ IOC</button>
+            <button className="btn-export" title="Export IOC (CSV)" onClick={() => exportIocFile(meta.uploadId).catch(e => setError(e instanceof Error ? e.message : String(e)))}>↓ IOC</button>
             {meta.pcapAvailable && (
               <button className="btn-export btn-pcap" title="Download this log converted to a Wireshark-openable .pcap file" onClick={() => downloadConvertedPcap(meta.uploadId).catch(e => setError(e instanceof Error ? e.message : String(e)))}>↓ PCAP</button>
             )}
@@ -572,13 +627,13 @@ export default function App() {
         <button className="theme-toggle" title="Shortcut T" onClick={() => setTheme(t => t === 'dark' ? 'light' : 'dark')}>
           {theme === 'dark' ? '☀ Light' : '◑ Dark'}
         </button>
-      </header>
+      </header>}
 
       {/* Top loading progress bar */}
-      {loading && <div className="top-progress" />}
+      {loading && !ownHeader && <div className="top-progress" />}
 
       {/* FortiGate/tcpdump verbose-3 → no hex dump → explain why .pcap download is unavailable */}
-      {meta?.convertHint && (
+      {meta?.convertHint && !onDiagnosis && (
         <div className="convert-hint" role="status">
           <span className="convert-hint-icon">ℹ</span>
           <span>{meta.convertHint}</span>
@@ -608,7 +663,7 @@ export default function App() {
       {showCapture && <LiveCapture onCaptured={handleCaptureResult} onClose={() => setShowCapture(false)} />}
 
       {/* Upload Page */}
-      {!meta && !loading && (
+      {!meta && !loading && fileError === null && (
         <main className="upload-page">
           <div className="upload-hero">
             <h1 className="upload-hero-title">Analyze network traffic at a glance</h1>
@@ -680,8 +735,41 @@ export default function App() {
         </main>
       )}
 
+      {fileError !== null && <FileError t={t} status={fileError} lang={lang} onLang={changeLang} onNew={resetToUpload} />}
+
+      {/* 진단 화면 */}
+      {onDiagnosis && (
+        <DiagnosisScreen
+          uploadId={meta.uploadId} filename={meta.filename} sourceType={meta.sourceType}
+          lang={lang} onLang={changeLang} toast={showToast}
+          onFlow={(id, packet) => {
+            if (meta.sourceType === 'har') { setDiagnosis(false); setLayer('investigate'); setInvTab('har') }
+            else setFlowSessionId(id, packet)
+          }}
+          onPackets={() => { setDiagnosis(false); setLayer('investigate'); setInvTab('sessions') }}
+          onTools={() => { setDiagnosis(false); setLayer('overview') }}
+          onNew={resetToUpload}
+          exports={[
+            { label: 'JSON', run: () => { exportJson(meta.uploadId).catch(fail) } },
+            { label: 'PDF', run: () => { exportPdf(meta.uploadId).catch(fail) } },
+            { label: 'IOC (CSV)', run: () => { exportIocFile(meta.uploadId).catch(fail) } },
+            ...(meta.pcapAvailable ? [{ label: 'PCAP', run: () => { downloadConvertedPcap(meta.uploadId).catch(fail) } }] : []),
+          ]}
+        />
+      )}
+
       {/* Loading */}
-      {loading && (
+      {loading && DIAGNOSIS_FIRST && (
+        <div className="dx" lang={lang}><header className="dx-head"><b className="dx-brand">WireBoard</b></header>
+          <main className="dx-center"><Waiting key={sent !== undefined && sent < 1 ? 'up' : 'read'} t={t} sent={sent} label={t(sent !== undefined && sent < 1 ? 'load.upload' : 'load.read')} /></main></div>
+      )}
+      {!loading && meta && !diagnosis && !panels && !error && (
+        <div className="loading-page"><div className="spinner" /><p className="loading-msg">{loadingMsg || 'Analyzing...'}</p></div>
+      )}
+      {!loading && meta && !diagnosis && !panels && error && (
+        <div className="error-banner"><span className="error-icon">⚠</span><pre className="error-text">{error}</pre></div>
+      )}
+      {loading && !DIAGNOSIS_FIRST && (
         <div className="loading-page">
           <div className="spinner" />
           <p className="loading-msg">{loadingMsg}</p>
@@ -702,12 +790,13 @@ export default function App() {
         <FlowViewer
           uploadId={meta.uploadId}
           sessionId={flowSessionId}
+          focusPacket={flowPacket}
           onClose={() => setFlowSessionId(null)}
         />
       )}
 
       {/* Dashboard */}
-      {panels && meta && summary && (
+      {panels && meta && summary && !diagnosis && (
         <div className="dashboard">
           {error && (
             <div className="error-banner inline">
@@ -726,6 +815,9 @@ export default function App() {
             </button>
             <button className={`layer-btn${layer === 'output' ? ' active' : ''}`} onClick={() => setLayer('output')}>
               <span>⇄</span> Output <kbd className="nav-kbd">3</kbd>
+            </button>
+            <button className="layer-btn" title="New diagnosis screen (preview)" onClick={() => setDiagnosis(true)}>
+              <span>◎</span> Diagnosis <span className="lc-beta">beta</span>
             </button>
             <button className="palette-hint" onClick={() => setShowPalette(true)}>
               <kbd className="nav-kbd">Ctrl K</kbd> Quick Navigate
