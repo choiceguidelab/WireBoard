@@ -82,7 +82,7 @@ def search(query: str, capture, findings: list[dict], flows: dict, unread: bool,
 
     def related(category: str) -> list[int]:
         return [i for i, f in enumerate(findings) if f["category"] == category and not f["_sessions"].isdisjoint(hit)
-                and (direct is None or not f["kind"].startswith("dns_") or f["_unnamed"] or _asked(f, name))]
+                and (direct is None or not f["kind"].startswith("dns_") or _asked(f, name))]
 
     def by_name(i: int) -> bool:
         f = findings[i]

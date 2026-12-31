@@ -7,6 +7,9 @@ from __future__ import annotations
 from services.diagnosis.model import MAX_EVIDENCE, Obs
 
 CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
+MAX_GROUPS = 2_000          # 결론이 될 묶음의 수. 넘으면 세기만 하고 다 말하지 못했다고 알린다
+MANY_CODES = 5              # 한 서버와 포트의 오류 번호가 이보다 많으면 하나로 묶는다
+MANY_PATHS = 100
 ATTEMPTS = ("tcp_no_response", "tcp_refused")
 
 
@@ -18,19 +21,18 @@ def order(o: Obs) -> tuple:
 class Rest:
     """남기지 않고 센 관찰들."""
 
-    __slots__ = ("n", "obs", "first", "last", "sessions", "clients", "sports", "names", "more")
+    __slots__ = ("n", "obs", "first", "last", "sessions", "clients", "sports", "names", "codes")
 
     def __init__(self):
         self.n = self.obs = 0                   # 연결(DNS 는 조회) 수, 관찰 수
         self.first = self.last = None
-        self.sessions, self.clients, self.sports, self.names = set(), set(), set(), set()
-        self.more = False                       # 이름을 적지 못한 것이 있다
+        self.sessions, self.clients, self.sports, self.names, self.codes = set(), set(), set(), set(), set()
 
     def add(self, o: Obs, span: tuple | None, again: bool) -> None:
         """again: 앞서 센 것과 같은 연결에서 또 본 것."""
-        more = o.info.get("more", 0)
-        self.count(o.session_id, o.target, more + (not again), span)
-        self.more |= bool(more)
+        self.count(o.session_id, o.target, o.info.get("more", 0) + (not again), span)
+        if code := o.info.get("alert") or o.info.get("code"):
+            self.codes.add(code)
         if o.info.get("name"):
             self.names.add(o.info["name"])
 
@@ -56,10 +58,12 @@ class _Bucket:
 
 
 class Gather:
-    """관찰을 하나씩 받는다. key 가 같은 것끼리는 뒤의 처리도 모두 같아야 한다."""
+    """관찰을 하나씩 받는다. key 가 같은 것끼리는 뒤의 처리도 모두 같아야 한다. group: 어느 결론이 될지."""
 
-    def __init__(self, key, span):
-        self.key, self.span = key, span
+    def __init__(self, key, span, group=None):
+        self.key, self.span, self.group = key, span, group or key
+        self.dropped = Rest()                           # 묶음이 너무 많아 넣지 못한 것
+        self.groups: dict[bool, set] = {True: set(), False: set()}      # 확실하지 않은가 -> 묶음들
         self.buckets: dict[tuple, _Bucket] = {}
         self.sessions: dict[str, set[str]] = {}         # 종류 -> 그 관찰이 있는 세션
 
@@ -67,6 +71,9 @@ class Gather:
         self.sessions.setdefault(o.kind, set()).add(o.session_id)
         key = self.key(o)
         b = self.buckets.get(key)
+        if b is None and not self.room(self.group(o), o.confidence == "inconclusive"):
+            self.dropped.add(o, None, False)
+            return
         if b is None:
             b = self.buckets[key] = _Bucket()
         me = (o.session_id, o.info.get("conn"))
@@ -84,9 +91,19 @@ class Gather:
             b.rest = Rest()
         b.rest.add(o, self.span(o), again)
 
+    def room(self, group: tuple, unsure: bool) -> bool:
+        groups = self.groups[unsure]
+        if group not in groups and len(groups) >= MAX_GROUPS:
+            return False
+        groups.add(group)
+        return True
+
     def count(self, key: tuple, n: int, until: float, names: set) -> None:
         """관찰로 만들지 않고 센 수를 묶음에 더한다."""
-        b = self.buckets[key]
+        b = self.buckets.get(key)
+        if b is None:
+            self.dropped.n += n
+            return
         b.rest = b.rest or Rest()
         b.rest.n += n
         b.rest.names |= names

@@ -221,3 +221,70 @@ class TestUnreadNames:
             cap.udp(i * 20, C, sp, D, 53, dns(i, f"h{i}.example.com")); cap.udp(i * 20 + .02, D, 53, C, sp, struct.pack(">HHHHHH", i, 0x8182, 0, 0, 0, 0))
         web(cap, n * 20 + 20); f = only(run(cap))
         assert (f["kind"], f["affected_sessions"], f["names_total"]) == ("dns_servfail", n, n)
+
+
+def answer(cap, t, sp, code, dp=80):
+    c = start(cap, t, (1000, 5000), sp, dp); c.c(t + .02, GET); c.s(t + .05, b"HTTP/1.1 %d X\r\nContent-Length: 0\r\n\r\n" % code); c.close(t + .1)
+
+
+class TestGroups:
+    @pytest.mark.parametrize("codes,findings", [(3, 3), (5, 5), (6, 1), (60, 1)])
+    def test_many_codes_are_one_finding(self, run, codes, findings):  # noqa: F811
+        cap = Cap()
+        for i in range(codes * 3):
+            answer(cap, i, 20000 + i, 500 + i % codes)
+        web(cap, codes * 3 + 5, 60000, server="203.0.113.9")
+        fs = failed(run(cap))
+        assert len(fs) == findings and sum(f["affected_sessions"] for f in fs) == codes * 3
+        assert findings > 1 or f"{codes}종" in fs[0]["title"] and "500, 501, 502" in fs[0]["title"]
+
+    def test_many_alerts_are_one_finding(self, run):  # noqa: F811
+        from test_diagnosis import ALERT, client_hello
+        cap = Cap(); codes = [40, 42, 43, 44, 45, 46, 48, 70, 71]
+        for i, code in enumerate(codes * 2):
+            c = start(cap, i, (1000, 5000), 20000 + i, 443); c.c(i + .02, client_hello()); c.s(i + .04, ALERT(code)); c.close(i + .06)
+        f = only(run(cap))
+        assert (f["kind"], f["affected_sessions"]) == ("tls_alert", 18) and "9종" in f["title"]
+
+    @pytest.fixture
+    def small(self, monkeypatch):
+        monkeypatch.setattr("services.diagnosis.gather.MAX_GROUPS", 70)
+
+    @pytest.mark.parametrize("kind", ["refused", "no_answer"])
+    @pytest.mark.parametrize("n,cut", [(60, 0), (100, 30)])
+    def test_too_many_groups_are_told(self, run, ask, small, kind, n, cut):  # noqa: F811
+        """상대가 너무 많으면 다 말하지 못했다고 알리고, 빠진 주소를 찾아도 문제없다고 하지 않는다."""
+        cap, ips = Cap(), []
+        for i in range(n):
+            ips.append(f"203.0.113.{i}"); client = f"192.0.2.{10 + i % 100}"
+            for a in (0, 1, 3) if kind == "no_answer" else (0,):
+                cap.tcp(i + a, client, 20000 + i, ips[i], 80 + i, SYN, 1000)
+            if kind == "refused":
+                cap.tcp(i + .01, ips[i], 80 + i, client, 20000 + i, 20, 0, 1001, ttl=60)
+        web(cap, n + 20); out = run(cap)
+        assert out["status"] == "problem" and len(out["findings"]) == 50 and out["partial"] == bool(cut)
+        assert [x["params"]["n"] for x in out["limits"] if x["key"] == "limit.groups"] == ([cut] if cut else [])
+        assert next(x for x in out["limits"] if x["key"] == "limit.findings_cut")["params"]["total"] == n - cut
+        a, b = ask(cap, ips[55], ips[-1])
+        assert a["search"]["result"] == "finding" and len(a["findings"]) == 51 and ips[55] in a["findings"][a["search"]["findings"][0]]["title"]
+        assert b["search"]["result"] == ("inconclusive" if cut else "finding")
+
+    @pytest.mark.parametrize("kind", ["refused", "no_answer"])
+    def test_scan_is_one_group(self, run, small, kind):  # noqa: F811
+        cap = Cap()
+        for i in range(300):
+            BAD[kind](cap, i * .1, (1000, 5000), 40000, 1 + i)
+        web(cap, 100, server="203.0.113.9"); out = run(cap); f, = failed(out)
+        assert (f["kind"], f["affected_sessions"], out["partial"]) == ("many_ports", 300, False) and "300개" in f["title"]
+
+    @pytest.mark.parametrize("kind", ["refused", "no_answer"])
+    def test_many_clients_are_one_group(self, run, small, kind):  # noqa: F811
+        cap = Cap()
+        for i in range(240):
+            client = f"192.0.2.{i + 5}"
+            for a in (0, 1, 3) if kind == "no_answer" else (0,):
+                cap.tcp(i * .1 + a, client, 20000 + i, S, 80, SYN, 1000)
+            if kind == "refused":
+                cap.tcp(i * .1 + .01, S, 80, client, 20000 + i, 20, 0, 1001, ttl=60)
+        web(cap, 60, server="203.0.113.9"); f = only(run(cap))
+        assert (f["affected_sessions"], len(f["clients"])) == (240, 240)

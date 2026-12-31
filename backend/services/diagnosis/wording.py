@@ -66,7 +66,7 @@ def _result(title: Msg, cannot_tell: list, next_steps: list) -> dict:
             "next_steps": next_steps}
 
 
-def describe(o: Obs, clients: int, names: list[str]) -> dict:
+def describe(o: Obs, clients: int, names: list[str], codes: list[str] = ()) -> dict:
     t, k, info = o.target, o.kind, o.info
     client, server, port = t.client, t.server, t.dport
     unsure = o.confidence == "inconclusive"
@@ -152,7 +152,9 @@ def describe(o: Obs, clients: int, names: list[str]) -> dict:
     openssl = command("openssl", server, port=port)
     if k == "tls_alert":
         hint = f"step.tls.{info['alert']}"
-        return _result(title(path=path, who=who(info["alert_from"]), alert=info["alert"]),
+        head = title(".many", path=path, alerts=", ".join(codes[:3]), count=len(codes)) if info.get("many") else \
+            title(path=path, who=who(info["alert_from"]), alert=info["alert"])
+        return _result(head,
                        ["cannot.tls_which_side", "cannot.tls_middlebox"],
                        [openssl, _todo(hint if hint in KO else "step.tls.other")])
     if k == "tls_wrong_protocol":
@@ -186,7 +188,8 @@ def describe(o: Obs, clients: int, names: list[str]) -> dict:
     if k == "closed_without_reply":
         return _result(title(path=path), ["cannot.why_server"], [log])
     if k == "http_error":
-        return _result(title(path=path, code=info["code"]), ["cannot.http_error"], [log])
+        head = title(".many", path=path, codes=", ".join(codes[:3]), count=len(codes)) if info.get("many") else title(path=path, code=info["code"])
+        return _result(head, ["cannot.http_error"], [log])
     if k == "slow_response":
         return _slow_response(o, path, title, log, dump, pcap)
     if k == "zero_window":
