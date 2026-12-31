@@ -325,6 +325,8 @@ EN = {
     "why.dns_elsewhere_late": 'Another query was answered, so the name was resolved in the end, but {seconds:.1} s after the first query.',
     "why.icmp": '{from} reported by ICMP that it could not be delivered: {reason}.',
     "why.icmp_too_big": '{from} reported by ICMP that the packet was too big, but the sender did not reduce the size.',
+    "why.udp_stopped": '{n} UDP {port} requests, which should be answered, were sent over {seconds:.0} s without a reply.',
+    "why.udp_answered": 'This server and port answered {n} {n|request|requests} at other times.',
     "why.udp_no_response": 'A UDP {port} request, which should be answered, was sent {n} {n|time|times} without a reply.',
     "why.ping": '{n} of {total} pings got no reply.',
     "why.har_no_status": 'No HTTP status was recorded for the request to {host}. A failed connection, a user cancel and a browser block all look like this.',

@@ -8,7 +8,7 @@ import uuid
 from models.packet import PacketRecord
 from models.session import SessionModel
 from services.parser.capture_file import ETHERNET, read_records
-from services.parser.long_flow import BASE_BYTES, Budget, LongDns, LongFlow
+from services.parser.long_flow import ASK_PORTS, BASE_BYTES, Asks, Budget, LongDns, LongFlow
 from utils.constants import MAX_UPLOAD_BYTES
 
 logger = logging.getLogger(__name__)
@@ -707,13 +707,14 @@ class PcapParser:
         pkts = pkt_map.setdefault(canonical, [])
         if len(pkts) < _MAX_PKTS_PER_FLOW:
             pkts.append(record)
-        elif record.proto == "TCP" or record.proto == "UDP" and 53 in canonical[2:4]:
+        elif record.proto == "TCP" or record.proto == "UDP" and (53 in canonical[2:4] or canonical[3] in ASK_PORTS):
             # 세션 화면에는 앞부분만 둔다. 그 뒤는 연결마다, 질의마다 따로 모아 판정에만 쓴다
             last = pkts[-1]
             if last.flow_tail is None:
                 if not self._budget.take(BASE_BYTES):
                     return              # 못 본 것은 저장된 수와 센 수의 차이로 안다
-                last.flow_tail = LongFlow(pkts, canonical, self._budget) if record.proto == "TCP" else LongDns(pkts, self._budget)
+                last.flow_tail = LongFlow(pkts, canonical, self._budget) if record.proto == "TCP" else \
+                    LongDns(pkts, self._budget) if 53 in canonical[2:4] else Asks(pkts)
             last.flow_tail.add(record)
 
     @staticmethod

@@ -27,7 +27,7 @@ from services.diagnosis.model import (
 from services.diagnosis.search import search
 from services.diagnosis.tcp_rules import HINT, MAYBE_HELD, analyze_tcp
 from services.parser.har_parser import plain_ip
-from services.parser.long_flow import LongDns
+from services.parser.long_flow import ASK_PORTS, ASK_TIMES, ASK_WAIT_S, Asks, LongDns
 from services.parser.reply_time import HELD_SHAPE, Waits, http_path, proven_paths
 from utils.urls import split_url
 
@@ -36,7 +36,6 @@ logger = logging.getLogger(__name__)
 MAX_FINDINGS = 50
 _FOLD_PORTS = 20        # 한 서버의 이만큼 많은 포트에서 실패하면 하나로 묶는다 (PortScanDetector 기준과 같음)
 _FOLD_HOSTS = 5         # 한 클라이언트가 이만큼 많은 서버에서 답을 못 받으면 공통 원인으로 묶는다
-_UDP_REQUEST_PORTS = {123, 161, 500, 1812, 1813}   # 답이 와야 정상인 UDP 서비스
 _CONF_RANK = {"confirmed": 0, "likely": 1, "inconclusive": 2}
 
 # CommFailureDetector 는 뺀다. 같은 연결 실패를 이 엔진이 증거와 함께 더 정확히 말한다.
@@ -91,6 +90,9 @@ def diagnose(capture, query: str | None = None) -> dict:
             if r is not None:
                 flows[s.session_id] = r
                 observations += r.observations
+        stopped, answered = _udp_stopped(with_packets, packet_map, flows, capture_end)
+        observations += stopped
+        ok_counts.update(answered)
         ping_obs, ping_ok = _ping(with_packets, packet_map)
         observations += ping_obs
         lossy, hurt = _loss(flows, observations)
@@ -357,15 +359,72 @@ def _analyze_udp(s, pkts, capture_end, icmp, dns_ok, dns_unknown) -> FlowResult 
         return r
     if s.session_id in dns_ok or s.session_id in dns_unknown:
         return r
-    if t.dport in _UDP_REQUEST_PORTS and not _is_one_way_by_design(s):
+    if t.dport in ASK_PORTS and not _is_one_way_by_design(s):
         if len(pkts) >= 2 and capture_end - pkts[-1].ts >= WAIT_S or pkts[-1].ts - pkts[0].ts >= WAIT_S:
             r.judged = True
             r.observations.append(Obs(
                 "udp_no_response", t, s.session_id, "likely", "unknown", "response",
                 [say("why.udp_no_response", port=t.dport, n=len(pkts))],
-                [(i, say("ev.unanswered")) for i in range(min(3, len(pkts)))], ts=s.start_ts))
+                [(i, say("ev.unanswered")) for i in range(min(3, len(pkts)))], info={"more": s.packet_count - 1, "more_until": s.end_ts},
+                ts=s.start_ts))
         return r
     return None
+
+
+def _udp_stopped(sessions, packet_map, flows, capture_end: float) -> tuple[list[Obs], Counter]:
+    """답이 오던 UDP 통신에서 도중에 답이 끊긴 것. 요청마다 포트가 달라도 같은 두 주소와 포트끼리 이어서 본다. (결론, 답을 받은 수)"""
+    events, answered = defaultdict(list), Counter()
+    for s in sessions:
+        if s.protocol != "UDP" or s.dst_port not in ASK_PORTS or _is_one_way_by_design(s):
+            continue
+        pkts = packet_map[s.session_id]
+        asks = pkts[-1].flow_tail if isinstance(pkts[-1].flow_tail, Asks) else Asks(pkts)
+        if s.packet_count > len(pkts) and asks is not pkts[-1].flow_tail:
+            flows[s.session_id].unseen = flows[s.session_id].unclear = True         # 한도에 걸려 뒷부분을 보지 못했다
+        answered[(s.dst_ip, s.dst_port)] += asks.answered
+        events[(s.src_ip, s.dst_ip, s.dst_port)] += [(*e[1:], e[0], s) for e in asks.finish()]
+    out = []
+    for (_, _, port), all_events in events.items():
+        all_events.sort(key=lambda e: e[:2])
+        run, alive = [], float("-inf")
+
+        def close(until: float, last: bool) -> None:
+            n, sends = sum(e[2] for e in run), sum(e[3] for e in run)
+            # RADIUS 는 사람이 승인할 때까지 같은 요청을 되풀이하는 일이 있어, 서로 다른 요청만 센다
+            if run and until - run[0][0] >= ASK_WAIT_S and (n >= ASK_TIMES or last and sends >= ASK_TIMES and port not in (1812, 1813)):
+                out.extend(_udp_silence(run, packet_map, flows, n if n >= ASK_TIMES else sends, until - run[0][0], answered))
+
+        for e in all_events:
+            first, last, _, _, ok, s = e
+            if ok:
+                if last > (run[0][0] if run else alive):
+                    close(max(first, run[-1][1]) if run else first, False)
+                    run = []
+                alive = max(alive, last)
+            elif first >= alive:            # 그동안 다른 요청은 답을 받았으면 끊긴 것이 아니다
+                run.append(e)
+        close(capture_end, True)
+    return out, answered
+
+
+def _udp_silence(run: list[tuple], packet_map, flows, n: int, seconds: float, answered: Counter) -> list[Obs]:
+    out = []
+    for first, last, _, sends, _, s in run:
+        r, pkts = flows.get(s.session_id), packet_map[s.session_id]
+        if r is None or r.observations:
+            continue                    # 처음부터 답이 없던 통신은 이미 말했다
+        r.judged = True
+        why = [say("why.udp_stopped", port=s.dst_port, n=n, seconds=seconds)]
+        ok = answered[(s.dst_ip, s.dst_port)]
+        if ok:
+            why.append(say("why.udp_answered", n=ok))
+        ev = [(i, say("ev.unanswered")) for i, p in enumerate(pkts) if p.direction == "fwd" and first <= p.ts <= last][:3]
+        if not ev:
+            ev = [(len(pkts) - 1, say("ev.last_stored"))]
+            why.append(say("why.after_stored", seconds=max(first - pkts[-1].ts, 0.1)))
+        out.append(Obs("udp_no_response", Target(s.src_ip, s.src_port, s.dst_ip, s.dst_port, "UDP"), s.session_id, "likely", "unknown",
+                                  "response", why, ev, info={"span": (first, last), "until": last, "more": sends - 1, "conn": first}, ts=first))
+    return out
 
 
 def _ping(sessions, packet_map) -> tuple[list[Obs], int]:

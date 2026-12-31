@@ -20,6 +20,8 @@ BASE_BYTES = 4_000          # 세션마다 드는 기본 값
 _TAIL_BYTES = 18_500        # 재어 본 값 (읽는 중 약 18KB)
 _FORGET_S = 30.0            # DNS 질의의 답을 기다리는 가장 긴 시간
 _SAME_LOOKUP_S = 15.0
+ASK_PORTS = {123, 161, 500, 1812, 1813}         # 답이 와야 정상인 UDP 서비스
+ASK_TIMES, ASK_WAIT_S = 3, 3.0                  # 잘 되던 통신에서 이만큼 이어서 답이 없으면 끊긴 것으로 본다
 _NAME_BYTES = 200           # 이름 하나를 열쇠로 적어 두는 데 드는 값
 _IP_BYTES = 130
 _extractor = DNSExtractor()
@@ -385,6 +387,45 @@ class LongDns:
             self._keep(q)
         self.budget.give(sum(_NAME_BYTES + len(name) for name in self.bad_at))
         self.pending, self.asking, self.answered, self.bad_at, self.late_at = {}, Counter(), {}, {}, {}
+
+
+class Asks:
+    """답이 와야 정상인 UDP 통신 하나에서, 답을 받던 때와 답이 끊긴 때. 쓰는 메모리는 고정이다."""
+
+    __slots__ = ("events", "answered", "asks", "sends", "first", "last", "before", "body")
+    _MAX_EVENTS = 100
+
+    def __init__(self, stored: list = ()):
+        self.events: list[tuple] = []           # (답이 있었는가, 처음, 끝, 서로 다른 요청 수, 보낸 수)
+        self.answered = 0
+        self.asks = self.sends = 0              # 답을 기다리는 요청: 서로 다른 것, 다시 보낸 것까지
+        self.first = self.last = self.before = 0.0      # 처음, 마지막, 마지막 바로 앞의 것을 보낸 시각
+        self.body = None
+        for p in stored:
+            self.add(p)
+
+    def add(self, p) -> None:
+        if p.direction == "fwd":
+            same = p.payload_hex == self.body
+            if self.sends and same and p.ts - self.last < 0.01:
+                return                          # 중복 캡처
+            if not self.sends:
+                self.first = p.ts
+            self.asks += not same or not self.sends
+            self.sends += 1
+            self.before, self.last, self.body = self.last, p.ts, p.payload_hex
+            return
+        if self.asks > ASK_TIMES and self.before - self.first >= 1 and p.ts - self.first >= ASK_WAIT_S and len(self.events) < self._MAX_EVENTS:
+            self.events.append((False, self.first, self.before, self.asks - 1, self.sends - 1))     # 답은 마지막 요청의 것이다
+        self.asks = self.sends = 0
+        self.answered += 1
+        if self.events and self.events[-1][0]:
+            self.events[-1] = (True, self.events[-1][1], p.ts, 0, 0)
+        elif len(self.events) <= self._MAX_EVENTS:
+            self.events.append((True, p.ts, p.ts, 0, 0))
+
+    def finish(self) -> list[tuple]:
+        return self.events + ([(False, self.first, self.last, self.asks, self.sends)] if self.sends else [])
 
 
 def read_dns(p, tcp: bool = False):

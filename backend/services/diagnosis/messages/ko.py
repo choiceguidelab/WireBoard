@@ -325,6 +325,8 @@ KO = {
     "why.dns_elsewhere_late": '다른 질의가 답을 받아 이름은 결국 해석됐지만, 첫 질의부터 {seconds:.1}초 늦어졌습니다.',
     "why.icmp": '{from} 이(가) ICMP 로 전달 불가를 알렸습니다: {reason}.',
     "why.icmp_too_big": '{from} 이(가) 패킷이 너무 크다고 ICMP 로 알렸지만 보내는 쪽이 크기를 줄이지 않았습니다.',
+    "why.udp_stopped": '답이 와야 하는 UDP {port} 요청을 {seconds:.0}초 동안 {n}번 보냈지만 답이 없습니다.',
+    "why.udp_answered": '이 서버와 포트는 다른 때에는 요청 {n}개에 답했습니다.',
     "why.udp_no_response": '답이 와야 하는 UDP {port} 요청을 {n}번 보냈지만 답이 없습니다.',
     "why.ping": '핑 {total}번 중 {n}번 답이 없습니다.',
     "why.har_no_status": '{host} 요청에 HTTP 상태가 기록되지 않았습니다. 접속 실패, 사용자 취소, 브라우저 차단이 모두 이렇게 남습니다.',

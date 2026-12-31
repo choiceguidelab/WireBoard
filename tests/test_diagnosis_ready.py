@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """첫 화면에 연결하기 전에 고친 판정과 문장."""
 import pytest
-from test_diagnosis import ACK, C, D, OK200, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
+from test_diagnosis import ACK, C, D, OK200, S, SYN, T0, Cap, Conn, dns, only, run, web  # noqa: F401
 from test_diagnosis_reuse import BAD, GET, OneId, good
 from test_diagnosis_screen import ask, failed  # noqa: F401
 from test_diagnosis_tries import TestStillFine, query, reply
@@ -292,3 +292,55 @@ class TestSearchByName:
         BAD["server_error"](cap, 1, (1000, 5000), 40000, 80); BAD["refused"](cap, 5, (1000, 5000), 40001, 1433); web(cap, 20, server="203.0.113.9")
         out, = ask(cap, "www.example.com"); s, fs = out["search"], out["findings"]
         assert [fs[i]["kind"] for i in s["findings"]] == ["http_error", "tcp_refused"] and [fs[i]["kind"] for i in s["by_address"]] == ["tcp_refused"]
+
+
+class TestUdpStops:
+    """답이 잘 오던 UDP 통신이 도중에 끊긴다."""
+
+    def cap(self, answers, fixed=True, gap=10.0, port=161, retry=(), rtt=.004, same=False):
+        cap = Cap()
+        for i, ok in enumerate(answers):
+            sp, q = 40000 + (0 if fixed else i), b"ask" + bytes(4 if same else [i >> 8, i & 255, 7, 7])
+            for a in (0, *(retry if not ok else ())):
+                cap.udp(i * gap + a, C, sp, S, port, q)
+            if ok:
+                cap.udp(i * gap + rtt, S, port, C, sp, b"re" + q)
+        web(cap, len(answers) * gap + 5, server="203.0.113.9")
+        return cap
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("port", [123, 161, 1812])
+    @pytest.mark.parametrize("ok,bad", [(30, 30), (200, 100), (1000, 500), (150, 4)])
+    def test_until_the_end(self, run, ok, bad, port, fixed):  # noqa: F811
+        f = only(run(self.cap([True] * ok + [False] * bad, fixed, port=port)))
+        assert (f["kind"], f["affected_sessions"], f["ok_count"]) == ("udp_no_response", bad, ok)
+        assert f["first_seen"] - T0 == pytest.approx(ok * 10, abs=.1) and f"요청 {ok}개에 답했습니다" in str(f["why"])
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    @pytest.mark.parametrize("ok", [20, 200])
+    def test_comes_back(self, run, ok, fixed):  # noqa: F811
+        f = only(run(self.cap([True] * ok + [False] * 12 + [True] * 50, fixed)))
+        assert (f["kind"], f["affected_sessions"], f["ok_count"]) == ("udp_no_response", 12, ok + 50)
+        assert f["last_seen"] - T0 == pytest.approx((ok + 11) * 10, abs=.1)
+
+    @pytest.mark.parametrize("fixed", [True, False])
+    def test_retries_at_the_end(self, run, fixed):  # noqa: F811
+        assert only(run(self.cap([True] * 40 + [False], fixed, retry=(1, 2))))["kind"] == "udp_no_response"
+
+    @pytest.mark.parametrize("n", [40, 400])
+    @pytest.mark.parametrize("fixed,retry", [(True, ()), (False, ()), (True, (1, 2))])
+    def test_now_and_then_is_fine(self, run, n, fixed, retry):  # noqa: F811
+        """요청 하나가 어쩌다 답을 받지 못하거나, 캡처가 요청 직후에 끝난다."""
+        fine(run(self.cap([i % 15 != 7 for i in range(n - 1)] + [True], fixed, retry=retry)))
+        cap = self.cap([True] * n, fixed); cap.pkts = cap.pkts[:-20]; cap.udp(n * 10, C, 40000 if fixed else 50001, S, 161, b"last"); fine(run(cap))
+
+    def test_waiting_for_a_person(self, run):  # noqa: F811
+        """RADIUS 인증이 사람의 승인을 기다리는 동안 같은 요청을 되풀이한다."""
+        cap = self.cap([True] * 20, port=1812)
+        for a in range(0, 15, 3):
+            cap.udp(215 + a, C, 40000, S, 1812, b"wait")
+        web(cap, 240, server="203.0.113.9"); fine(run(cap))
+
+    def test_from_the_start(self, run):  # noqa: F811
+        f = only(run(self.cap([False] * 60)))
+        assert (f["kind"], f["affected_sessions"], f["ok_count"]) == ("udp_no_response", 60, 0)
