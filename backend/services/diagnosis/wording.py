@@ -95,7 +95,8 @@ def describe(o: Obs, clients: int, names: list[str]) -> dict:
 
     if k == "tcp_no_response":
         return _result(title(".once" if info.get("note") else ".unsure" if unsure else "", path=path), ["cannot.where_dropped"],
-                       blocked_on_path + [command("connect", server, port=port)])
+                       ([_todo("step.capture_longer"), command("recapture", client, server, port)] if info.get("stopped_early") else blocked_on_path)
+                       + [command("connect", server, port=port)])
     if k == "tcp_refused":
         if o.side == "network":
             return _result(title(".network", path=path), ["cannot.which_device_refused", "cannot.who_reset"],

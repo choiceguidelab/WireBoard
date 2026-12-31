@@ -1,0 +1,55 @@
+# -*- coding: utf-8 -*-
+"""배포 전에 고친 판정: 짧은 재현 캡처, 기다리는 요청, UDP 의 드문 무응답, 53번 포트 찾기, 결론의 이름과 묶음."""
+import struct
+
+import pytest
+from test_diagnosis import ACK, C, D, OK200, S, SYN, T0, Cap, Conn, dns, only, run, web  # noqa: F401
+from test_diagnosis_ready import attempts, vpn
+from test_diagnosis_reuse import BAD, GET, good, start  # noqa: F401
+from test_diagnosis_screen import ask, failed  # noqa: F401
+from test_diagnosis_tries import TestStillFine, notes, query  # noqa: F401
+
+fine = TestStillFine().fine
+
+
+class TestShortCapture:
+    """접속이 안 되는 것을 보고 바로 캡처를 멈춘다."""
+
+    def cap(self, n=1, asks=(0, 1), end=2.4, before=0, other=20):
+        cap = Cap()
+        for i in range(other):
+            web(cap, i, 50000 + i, server="203.0.113.9")
+        for i in range(before):
+            good(cap, 5 + i, (1000, 5000), 51000 + i)
+        for i in range(n):
+            for a in asks:
+                cap.tcp(20 + i * .01 + a, C, 40000 + i, S, 80, SYN, 1000 + i)
+        web(cap, 20 + end - .1, 60000, server="203.0.113.9")
+        return cap
+
+    @pytest.mark.parametrize("n", [1, 4])
+    @pytest.mark.parametrize("asks,end", [((0, 1), 1.2), ((0, 1), 2.4), ((0, .3, .9), 2.4), ((0, .5), 2.9)])
+    def test_told_as_undecided(self, run, ask, n, asks, end):  # noqa: F811
+        cap = self.cap(n, asks, end); out = run(cap); f = only(out)
+        assert (out["status"], f["kind"], f["confidence"], f["affected_sessions"]) == ("inconclusive", "tcp_no_response", "inconclusive", n)
+        assert "10초 이상" in f["next_steps"][0]["text"] and "하나도 없습니다" in f["why"][0]
+        assert ask(cap, S)[0]["search"]["result"] == "inconclusive"
+
+    @pytest.mark.parametrize("asks,before", [((0, 1), 1), ((0, 1), 5), ((0,), 0), ((0,), 5)])
+    def test_as_before(self, run, asks, before):  # noqa: F811
+        """앞에 성공한 접속이 있거나, 다시 보내기도 전에 끝났다."""
+        fine(run(self.cap(1, asks, before=before)))
+
+    def test_long_enough(self, run):  # noqa: F811
+        assert run(self.cap(1, (0, 1, 3), 5))["status"] == "problem"
+
+
+@pytest.mark.parametrize("rare", [True, False])
+@pytest.mark.parametrize("ports", ["new", "same"])
+@pytest.mark.parametrize("resend", [(), (.5,)])
+def test_time_until_reconnected(run, rare, ports, resend):  # noqa: F811
+    """1초 뒤 다시 연결됐으면 그 시간을 말한다. 캡처의 끝까지 잰 시간이 아니다."""
+    cap = Cap(); attempts(cap, [i != 5 for i in range(60 if rare else 8)] + ([] if rare else [False, True]), 1.0, ports, resend)
+    web(cap, 90, 60000, server="203.0.113.9"); f, = [f for f in run(cap)["findings"] if f["category"] != "security"]
+    assert f["category"] == ("info" if rare else "failure") and (not rare or f["why"][0].endswith("1.00초 뒤에 다시 접속해 연결됐습니다."))
+    assert not any(f"{x}초 동안" in str(f["why"]) for x in range(5, 95))

@@ -620,13 +620,15 @@ def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float) -> lis
     """
     if not waiting.key_of:
         return []
-    starts, total, tries = defaultdict(list), Counter(), defaultdict(list)
+    starts, total, tries, reached = defaultdict(list), Counter(), defaultdict(list), set()
     for sid, r in flows.items():
         if r.target is None:
             continue
         key = r.target.client, r.target.server, r.target.dport
         starts[key] += r.starts
         total[key] += r.connections
+        if r.connected:
+            reached.add(key[1:])
         if sid in waiting.key_of:
             tries[waiting.key_of[sid]] += [(*x, sid) for x in r.silent]
     out = []
@@ -639,16 +641,18 @@ def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float) -> lis
         for run, seconds, back in _silent_runs(asked, sorted(starts[key]), capture_end):
             tried = int(sum(x[3] for x in run))
             begun = tried >= 3 and run[-1][0] - run[0][0] >= 1      # 막 시작된 장애일 수 있다
+            # 연결된 적이 없는 서버에 다시 보내기까지 했으면, 증상을 확인하고 바로 멈춘 캡처일 수 있다
+            short = key[1:] not in reached and any(x[1] > x[0] for x in run)
             for first, last, how, count, sid in run:
                 if back is None and seconds < WAIT_S:
-                    what = "begun" if begun else "edge"
+                    what = "begun" if begun else "short" if short else "edge"
                 elif how == AT_END and (first == run[-1][0] or run[0][2] == AT_END):
                     what = "edge"           # 이미 끊긴 뒤라면 마지막 하나만 끝에 걸린 것이다
                 elif back and how == TWICE:     # 연결된 접속 바로 앞의 것은 같은 요청이 두 번 잡힌 것이다
                     continue
                 else:
                     what = "note" if back and not often else "failed"
-                found[sid][what].append((first, last, tried, seconds, int(count)))
+                found[sid][what].append((first, last, tried, seconds, int(count), back))
         rests: dict[str, Rest] = {}
         told: dict[str, Obs] = {}
         for sid, groups in sorted(found.items(), key=lambda x: x[0] not in waiting.kept):       # 남긴 관찰이 있는 세션부터
@@ -711,10 +715,15 @@ def _silent_obs(kept: list[Obs], group: list[tuple], what: str) -> list[Obs]:
         o.info.pop("more", None)
         cut_off = o.info.get("edge")
         o.info["note"], o.info["edge"] = what == "note", what == "edge"
-        _, _, n, seconds, _ = by_first[o.ts]
-        if what in ("edge", "begun"):
-            o.confidence = "inconclusive"
-            o.why = [say("why.syn_edge") if what == "edge" else say("why.syn_silent_end", n=n)]
+        _, last, n, seconds, _, back = by_first[o.ts]
+        if what in ("edge", "begun", "short"):
+            o.confidence, o.info["stopped_early"] = "inconclusive", what != "edge"
+            o.why = [say("why.syn_edge") if what == "edge" else say("why.syn_silent_end", n=n) if what == "begun" else
+                     say("why.syn_short", n=max(2, len(o.evidence)), seconds=seconds)]
+        elif back is not None and (what == "note" or o.confidence != "confirmed" and n == 1):
+            # 그 요청을 캡처의 끝까지 기다린 것이 아니다. 다시 연결될 때까지의 시간을 말한다
+            o.confidence = o.confidence if o.confidence == "confirmed" else "likely"
+            o.why = [say("why.syn_reconnected", seconds=seconds)]
         elif "gave_up" in o.info or cut_off:
             o.confidence = "likely"
             if cut_off or n >= 2 and seconds >= WAIT_S:
