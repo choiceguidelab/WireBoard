@@ -631,7 +631,8 @@ def _judge_no_synack(c: _Conn, res: FlowResult, add, server_ttls) -> None:
         return
     ev = [(i0, say("ev.syn"))] + [(i, say("ev.syn_no_reply")) for i, _ in resent[:4]]
     waited = c.capture_end - c.syn[-1][1].ts
-    if resent:
+    # 한 번 다시 보내자마자 캡처가 끝났으면 다음 것에 답이 왔을 수 있다. 첫 요청부터 기다린 시간으로 본다
+    if resent and (c.gave_up or c.capture_end - c.syn[0][1].ts >= WAIT_S):
         res.judged = True
         add("tcp_no_response", "tcp", "confirmed",
             why=[say("why.syn_resent", n=len(c.syn)),
