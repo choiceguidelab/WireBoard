@@ -440,7 +440,7 @@ class Asks:
         self.body = None
         # 어쩌다 답을 받지 못한 요청. 여러 개를 한꺼번에 보내기도 하므로 답의 수로 짝을 맞춘다
         self.total = 0                          # 서로 다른 요청의 수
-        self.open: list[list] = []              # 답을 기다리는 요청 [처음, 마지막, 내용, 보낸 수]
+        self.open: dict[str, list] = {}         # 답을 기다리는 요청. 내용 -> [처음, 마지막, 보낸 수]
         self.lost: list[tuple] = []             # 답을 받지 못한 요청 (처음, 마지막, 보낸 수, 요청 수)
         self.reply = None
         for p in stored:
@@ -456,17 +456,20 @@ class Asks:
             self.asks += not same or not self.sends
             self.sends += 1
             self.before, self.last, self.body = self.last, p.ts, p.payload_hex
-            mine = next((x for x in self.open if x[2] == p.payload_hex), None)
+            mine = self.open.get(p.payload_hex)
             if mine:
-                mine[1], mine[3] = p.ts, mine[3] + 1
+                mine[1], mine[2] = p.ts, mine[2] + 1
                 return
-            while self.open and (p.ts - self.open[0][1] >= ASK_WAIT_S or len(self.open) >= 64):
-                self._lose(self.open.pop(0))
-            self.open.append([p.ts, p.ts, p.payload_hex, 1])
+            while self.open:
+                key, oldest = next(iter(self.open.items()))
+                if p.ts - oldest[1] < ASK_WAIT_S and len(self.open) < 64:
+                    break
+                self._lose(*self.open.pop(key))
+            self.open[p.payload_hex] = [p.ts, p.ts, 1]
             self.total += 1
             return
         if self.open:
-            self.open.pop()
+            self.open.popitem()
         elif p.payload_hex == self.reply:
             return                              # 다시 보낸 요청에 답이 또 왔다
         elif self.lost and p.ts - self.lost[-1][1] < _FORGET_S:
@@ -483,8 +486,7 @@ class Asks:
         elif len(self.events) <= self._MAX_EVENTS:
             self.events.append((True, p.ts, p.ts, 0, 0))
 
-    def _lose(self, one: list) -> None:
-        first, last, _, sends = one
+    def _lose(self, first: float, last: float, sends: int) -> None:
         n = 1
         if len(self.lost) >= self._MAX_EVENTS:
             first, _, before, n = self.lost.pop()
@@ -508,22 +510,9 @@ def read_dns(p, tcp: bool = False):
     txid, flags = struct.unpack_from("!HH", data, 0)
     res = _extractor.extract(data)
     name = res.query_name if res else None
-    if name is None and p.payload_len > len(p.payload_hex) // 2:
-        name = _cut_name(data)                  # 이름이 길어 뒤가 저장되지 않았다. 질의와 답이 같은 곳에서 잘리므로 짝은 맞는다
     if not name:
         return None
     return (txid, name.lower(), res and res.query_type or ""), bool(flags & 0x8000), flags & 0x0F, res.response_ips if res else []
-
-
-def _cut_name(data: bytes) -> str:
-    """저장된 데까지의 이름. 형식이 잘못된 이름이면 빈 글자."""
-    labels, at = [], 12
-    while at < len(data):
-        if not 0 < data[at] <= 63:
-            return ""
-        labels.append(data[at + 1:at + 1 + data[at]].decode("ascii", errors="replace"))
-        at += 1 + data[at]
-    return ".".join(labels) + "…"
 
 
 def _is_dns(data: bytes) -> bool:

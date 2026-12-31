@@ -66,14 +66,14 @@ def _result(title: Msg, cannot_tell: list, next_steps: list) -> dict:
             "next_steps": next_steps}
 
 
-def describe(o: Obs, clients: int, names: list[str], codes: list[str] = ()) -> dict:
+def describe(o: Obs, clients: int, names: list[str], codes: list[str] = (), total: int = 0) -> dict:
     t, k, info = o.target, o.kind, o.info
     client, server, port = t.client, t.server, t.dport
     unsure = o.confidence == "inconclusive"
     sender = who(info.get("direction", "c"))
     to = _hp(server, port)
     path = say("path.one", client=client, to=to) if clients <= 1 else say("path.many", client=client, others=clients - 1, to=to)
-    name = say("names.many", name=Captured(names[0]), others=len(names) - 1) if len(names) > 1 else \
+    name = say("names.many", name=Captured(names[0]), others=max(total, len(names)) - 1) if max(total, len(names)) > 1 else \
         say("names.one", name=Captured(names[0])) if names else say("names.unread")
     har = bool(info.get("har"))
     if har:

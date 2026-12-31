@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from bisect import bisect_left
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from dataclasses import replace
 
@@ -92,10 +92,9 @@ def diagnose(capture, query: str | None = None) -> dict:
             if r is not None:
                 flows[s.session_id] = r
                 hand_over(r)
-        stopped, answered = _udp_stopped(with_packets, packet_map, flows, capture_end)
-        ok_counts.update(answered)
+        ok_counts.update(_udp_stopped(with_packets, packet_map, flows, capture_end, gather))
         ping_obs, ping_ok = _ping(with_packets, packet_map)
-        for o in stopped + ping_obs:
+        for o in ping_obs:
             gather.add(o)
         hurt = _loss(flows, gather)
     for r in flows.values():
@@ -366,8 +365,8 @@ def _analyze_udp(s, pkts, capture_end, icmp, dns_ok, dns_unknown) -> FlowResult 
     return None
 
 
-def _udp_stopped(sessions, packet_map, flows, capture_end: float) -> tuple[list[Obs], Counter]:
-    """답이 와야 하는 UDP 통신에서 답이 없는 것. 요청마다 포트가 달라도 같은 두 주소와 포트끼리 이어서 본다. (결론, 답을 받은 수)
+def _udp_stopped(sessions, packet_map, flows, capture_end: float, gather: Gather) -> Counter:
+    """답이 와야 하는 UDP 통신에서 답이 없는 것. 요청마다 포트가 달라도 같은 두 주소와 포트끼리 이어서 본다. 답을 받은 수를 돌려준다.
 
     답이 한 번도 없었거나 이어서 끊겼으면 문제다. 어쩌다 답을 받지 못한 요청은 접속과 같은 비율 기준으로 나눈다.
     """
@@ -381,21 +380,26 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float) -> tuple[list[
             flows[s.session_id].unseen = flows[s.session_id].unclear = True         # 한도에 걸려 뒷부분을 보지 못했다
         answered[(s.dst_ip, s.dst_port)] += asks.answered
         talks[(s.src_ip, s.dst_ip, s.dst_port)].append((s, asks))
-    out = []
+    sent: dict[str, list] = {}              # 지금 보는 통신의 세션 -> 보낸 패킷들의 (시각, 순번)
 
-    def tell(s, first: float, last: float, sends: int, why: list, note: bool = False) -> None:
+    def tell(s, first: float, last: float, sends: int, why: list, note: bool = False, until: float = 0.0) -> None:
+        """until: 같은 세션의 뒤 것까지 한 번에 말할 때, 그 마지막 시각."""
         r, pkts = flows[s.session_id], packet_map[s.session_id]
         if r.flawed:                    # ICMP 로 이유를 이미 말했다
             return
         r.judged = True
-        ev = [(i, say("ev.unanswered")) for i, p in enumerate(pkts) if p.direction == "fwd" and first <= p.ts <= last][:3]
+        if s.session_id not in sent:
+            sent[s.session_id] = sorted((p.ts, i) for i, p in enumerate(pkts) if p.direction == "fwd")
+        mine, k = sent[s.session_id], bisect_left(sent[s.session_id], (first,))
+        ev = [(i, say("ev.unanswered")) for ts, i in mine[k:k + 3] if ts <= last]
         if not ev:
             ev = [(len(pkts) - 1, say("ev.last_stored"))]
             why = why + [say("why.after_stored", seconds=max(first - pkts[-1].ts, 0.1))]
-        out.append(Obs("udp_no_response", Target(s.src_ip, s.src_port, s.dst_ip, s.dst_port, "UDP"), s.session_id, "likely", "unknown",
-                       "response", list(why), ev, info={"span": (first, last), "until": last, "more": sends - 1, "conn": first, "note": note}, ts=first))
+        gather.add(Obs("udp_no_response", Target(s.src_ip, s.src_port, s.dst_ip, s.dst_port, "UDP"), s.session_id, "likely", "unknown",
+                       "response", list(why), ev, info={"span": (first, last), "until": max(last, until), "more": sends - 1, "conn": first, "note": note}, ts=first))
 
     for (_, server, port), mine in talks.items():
+        sent.clear()
         ok = sum(asks.answered for _, asks in mine)
         told: set[str] = set()
         if not ok:
@@ -409,19 +413,44 @@ def _udp_stopped(sessions, packet_map, flows, capture_end: float) -> tuple[list[
             if answered[(server, port)]:
                 why.append(say("why.udp_answered", n=answered[(server, port)]))
             spans.append((run[0][0], run[-1][1]))
+            by_session = defaultdict(list)
             for first, last, _, sends, _, s in run:
                 if s.session_id not in told:
-                    tell(s, first, last, sends, why)
+                    by_session[s.session_id].append((first, last, sends, s))
+            for xs in by_session.values():
+                tell(xs[0][3], *xs[0][:2], sum(x[2] for x in xs), why, until=max(x[1] for x in xs))
         if not ok:
             continue
-        lost = [(*x, s) for s, asks in mine for x in asks.lost]
-        lost += [(x[0], x[1], x[3], 1, s) for s, asks in mine for x in asks.open if capture_end - x[1] >= WAIT_S and port not in _ASKS_A_PERSON]
-        n, total = sum(x[3] for x in lost), sum(asks.total for _, asks in mine)
+        spans = _merge(spans)
+        n, total = sum(x[2] for _, asks in mine for x in _unanswered(asks, port, capture_end)), sum(asks.total for _, asks in mine)
         often = is_lossy(n, total) or n >= 2 and n / total > 0.05
-        for first, last, _, count, s in lost:
-            if not any(a <= first <= b for a, b in spans):
-                tell(s, first, last, count, [say("why.udp_rare", port=port, total=total, n=n)], not often)
-    return out, answered
+        why = [say("why.udp_rare", port=port, total=total, n=n)]
+        for s, asks in mine:
+            # 끊긴 구간의 것은 위에서 말했다
+            xs = [x for x in _unanswered(asks, port, capture_end) if not (k := bisect_right(spans, (x[0], float("inf")))) or x[0] > spans[k - 1][1]]
+            if xs:
+                tell(s, *min(xs)[:2], sum(x[2] for x in xs), why, not often, max(x[1] for x in xs))
+    return answered
+
+
+def _unanswered(asks: Asks, port: int, capture_end: float):
+    """어쩌다 답을 받지 못한 요청마다 (처음, 마지막, 요청 수)."""
+    for first, last, _, count in asks.lost:
+        yield first, last, count
+    for first, last, _ in asks.open.values():
+        if capture_end - last >= WAIT_S and port not in _ASKS_A_PERSON:
+            yield first, last, 1
+
+
+def _merge(spans: list[tuple]) -> list[tuple]:
+    """겹치는 구간을 합쳐 시간순으로 늘어놓는다."""
+    out: list[tuple] = []
+    for a, b in sorted(spans):
+        if out and a <= out[-1][1]:
+            out[-1] = out[-1][0], max(b, out[-1][1])
+        else:
+            out.append((a, b))
+    return out
 
 
 _ASKS_A_PERSON = (1812, 1813)       # RADIUS 는 사람이 승인할 때까지 같은 요청을 되풀이하는 일이 있다
@@ -733,7 +762,7 @@ def _silent_tries(flows, waiting: _Tries, packet_map, capture_end: float, gather
                 unsure = what in ("edge", "begun", "short")
                 place = where, what, any(x[1] > x[0] for x in group)
                 obs = told.get(place, [])
-                if len({o.session_id for o in obs}) >= MAX_EVIDENCE or place not in told and not gather.room(("tcp_no_response", where, what), unsure):
+                if len({o.session_id for o in obs}) >= MAX_EVIDENCE or place not in told and not gather.room(("tcp_no_response", where, what), "note" if what == "note" else unsure):
                     rest = rests.setdefault(place, Rest()) if obs else gather.dropped
                     rest.count(sid, r.target, sum(x[4] for x in group), (group[0][0], max(x[1] for x in group)))
                     continue
@@ -977,7 +1006,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
     names = list(dict.fromkeys(map(wording.clean, raw_names)))
     codes = list(dict.fromkeys(c for o in obs if (c := o.info.get("alert") or o.info.get("code"))))
     codes += sorted(set().union(*(x.codes for x in rests)) - set(codes))
-    text = wording.describe(rep, codes=codes, clients=len(clients), names=names)
+    text = wording.describe(rep, codes=codes, clients=len(clients), names=names, total=len(raw_names))
 
     why = list(rep.why)
     if affected > 1 and rep.kind != "packet_loss":
@@ -1030,7 +1059,7 @@ def _finding(rep: Obs, obs: list[Obs], rests: list[Rest], affected: int, ok_coun
         "affected_sessions": affected,
         "ok_count": ok,
         "names": names[:_MAX_NAMES],
-        "names_total": len(names),
+        "names_total": len(raw_names),
         "clients": _addresses(clients),
         "servers": _addresses(o.target.server for o in obs),
         "first_seen": first,
