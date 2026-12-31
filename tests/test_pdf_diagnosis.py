@@ -7,6 +7,7 @@ from test_diagnosis import ACK, C, D, S, SYN, Cap, dns, web
 from test_diagnosis_reuse import BAD, no_answer
 from test_har_requests import entry, har
 
+from services.diagnosis.commands import in_language
 from services.diagnosis.messages import render
 from services.report.lines import Code, Head, fold, shown, width
 from services.report.pdf_exporter import _ROOM, PdfExporter, _build_pdf
@@ -98,7 +99,7 @@ def test_same_as_the_api(report, case):
             for m in [*f["why_msg"], *f["cannot_tell_msg"], *(s["text_msg"] for s in f["next_steps"])]:
                 assert flat([en(m)]) in text, m
             for s in f["next_steps"]:
-                assert flat([s["command"]]) in text and flat([s["stop_command"]]) in text
+                assert flat([in_language(s["command"], "en")]) in text and flat([s["stop_command"]]) in text
     for m in d["limits"]:
         assert flat([en(m)]) in text
     assert text.count("Which side: ") == text.count("Confidence: ") == text.count("Scope: ") == text.count(" Time: ") == min(len(failures), 10) + min(sum(f["category"] == "info" for f in d["findings"]), 10)
@@ -190,6 +191,28 @@ def test_draft_does_not_judge_connections(tmp_path, ids, shown_):
     for attacks, want in (([{"attack_type": "PortScan", "severity": "high"}], shown_), ([], False)):
         PdfExporter().generate({"sessions": [], "attacks": attacks, "ai_draft": draft}, out)
         assert ("draft text" in flat(drawn(out.read_bytes()))) is want
+
+
+def test_counts_do_not_disagree(report):
+    """앞 200패킷 뒤의 일을 세지 못한 수가 진단 옆에 나오지 않는다."""
+    cap = Cap()
+    for i in range(230):
+        cap.udp(i * .1, C, 40000, D, 53, dns(i, f"h{i}.example.com")); cap.udp(i * .1 + .01, D, 53, C, 40000, dns(i, f"h{i}.example.com", 0 if i < 150 else 2, S if i < 150 else None))
+    text = flat(report(cap)[0])
+    assert "80 lookups failed" in text and "no-response" not in text and " errors" not in text and "TCP Expert" not in text and "capture quality" not in text
+
+
+def test_har_has_no_measurements(report):
+    text = flat(report(har([entry(i) for i in range(5)]), "a.har")[0])
+    assert "MEASUREMENTS" not in text and "zero-window" not in text and "TCP sessions" not in text
+
+
+def test_blanks_in_commands_are_in_english(report):
+    cap = Cap()
+    for i in range(3):
+        cap.udp(i, C, 30000 + i, D, 53, dns(i, "a.example.com")); cap.udp(i + .01, D, 53, C, 30000 + i, dns(i, "a.example.com", 2))
+    text = flat(report(cap)[0])
+    assert f"nslookup '<domain>' {D}" in text and "\\u" not in text
 
 
 def test_command_line_report(tmp_path):

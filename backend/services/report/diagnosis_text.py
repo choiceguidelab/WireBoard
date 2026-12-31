@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 
+from services.diagnosis.commands import in_language
 from services.diagnosis.messages import render
 from services.report.lines import Code, Head
 
@@ -105,7 +106,7 @@ def _steps(steps: list[dict], pad: str) -> list[str]:
         where = UI.get(f"where.{s['where']}")
         out.append(f"{pad}{i}. {_msg(s['text_msg'])}{f' [{where}]' if where else ''}")
         if s["command_status"] == "ok":
-            out += [Code(f"{pad}   {line}") for line in s["command"].split("\n")]
+            out += [Code(f"{pad}   {line}") for line in in_language(s["command"], "en").split("\n")]
             if s["stop_command"]:
                 out += [f"{pad}   To stop:"] + [Code(f"{pad}   {line}") for line in s["stop_command"].split("\n")]
         if s["notices_msg"]:

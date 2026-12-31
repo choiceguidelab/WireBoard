@@ -144,7 +144,8 @@ class TestPdfDiagnostics:
         # 다른 규칙으로 낸 옛 판정은 싣지 않는다 (맨 앞의 진단과 어긋날 수 있다)
         assert b"Server slowdown" not in content and b"62/100" not in content
         assert b"QUIC" in content
-        assert b"DNS" in content
+        # 앞 200패킷만 센 수는 진단과 다를 수 있어 싣지 않는다
+        assert not any(x in content for x in (b"TCP Expert", b"queries", b"capture quality"))
 
     def test_no_diagnostics_still_valid_pdf(self, tmp_path: Path):
         exporter = _load_exporter()

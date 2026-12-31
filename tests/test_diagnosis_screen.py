@@ -49,7 +49,7 @@ class TestCatalog:
                     for a in n.args}
             for n in ast.walk(tree):
                 if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs | logs:
-                    assert not re.search("[가-힣]", n.value.replace("<도메인>", "")), (p.name, n.lineno, n.value)
+                    assert not re.search("[가-힣]", n.value), (p.name, n.lineno, n.value)
 
     @pytest.mark.parametrize("n,want", [(1, "1 packet was"), (3, "3 packets were")])
     def test_plural(self, n, want):

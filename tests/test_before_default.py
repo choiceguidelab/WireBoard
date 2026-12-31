@@ -1,9 +1,12 @@
 # -*- coding: utf-8 -*-
 """기본 화면으로 켜기 전에 고친 것: 판단하지 못한 통신 찾기, HAR 입력 처리, IOC 의 출처, 겪은 PC 의 수."""
 import json
+import random
+import socket
+import struct
 
 import pytest
-from test_diagnosis import C, D, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
+from test_diagnosis import ACK, C, D, S, SYN, Cap, Conn, dns, only, run, web  # noqa: F401
 from test_diagnosis_ready import vpn
 from test_diagnosis_screen import ask  # noqa: F401
 from test_diagnosis_traffic import lookup
@@ -35,6 +38,32 @@ class TestSearchUnjudged:
             assert d["search"]["title_msg"]["key"] == ("search.partly_read" if lookups else "search.unjudged")
 
 
+class TestSearchPing:
+    def ping(self, cap, t, n, client=C, server="203.0.113.7", answered=True):
+        for i in range(n):
+            for a, b, kind in ((client, server, 8), (server, client, 0))[:1 + answered]:
+                cap.raw(t + i + (kind == 0) * .01, a, b, 1, struct.pack(">BBHHH", kind, 0, 0, 7, i) + b"x" * 20)
+
+    @pytest.mark.parametrize("asked", ["203.0.113.7", C])
+    def test_answered(self, ask, asked):  # noqa: F811
+        cap = Cap(); self.ping(cap, 0, 4)
+        d, = ask(cap, asked)
+        assert (d["search"]["result"], d["search"]["judged"], d["traffic"]["normal"]["kinds"]) == ("no_problem", 1, {"ping": 1})
+
+    def test_not_answered(self, ask):  # noqa: F811
+        cap = Cap(); self.ping(cap, 0, 4, answered=False); web(cap, 9)
+        d, = ask(cap, "203.0.113.7")
+        assert d["search"]["result"] == "inconclusive"
+
+    def test_ping_does_not_speak_for_other_traffic(self, ask):  # noqa: F811
+        """핑은 답했지만 TCP 는 판단하지 못했다."""
+        cap = Cap(); self.ping(cap, 0, 4); web(cap, 90)
+        for i in range(6):
+            cap.tcp(20 + i, C, 45000, "203.0.113.7", 443, ACK, 1000 + i * 9, 1, b"x" * 9)
+        d, = ask(cap, "203.0.113.7")
+        assert d["search"]["result"] == "inconclusive"
+
+
 class TestHowManyPcs:
     @pytest.mark.parametrize("quiet", [0, 40])
     def test_every_pc_that_sent_again(self, run, quiet):  # noqa: F811
@@ -49,6 +78,34 @@ class TestHowManyPcs:
         f = only(run(cap))
         assert (f["kind"], f["clients"], f["affected_sessions"], f["ok_count"]) == ("slow_connect", PCS, 9, quiet)
         assert f["why_msg"][0]["params"] == {"n": 9, "connections": 9, "seconds": pytest.approx(1.01, abs=.01)}
+
+    @pytest.mark.parametrize("seed", range(40))
+    def test_same_as_counted_from_the_packets(self, run, seed):  # noqa: F811
+        """패킷에서 따로 센 것과 같다. 다시 보내지 않은 PC 는 하나도 세지 않는다."""
+        r, cap, sp = random.Random(seed), Cap(), 20000
+        for k in range(8):
+            habit = r.choice(("fine", "fine", "twice", "once", "often", "long"))        # twice: 같은 SYN 이 두 번 잡힘
+            for i in range(r.randrange(2, 6)):
+                t, sp = r.random() * 600, sp + 1
+                pc, back = f"192.0.2.{10 + k}", (3 if habit == "long" else 1) if habit in ("often", "long") or habit == "once" and i == 0 else 0
+                if back or habit == "twice":
+                    for x in ((0, 1) if back == 3 else (0,)):
+                        cap.tcp(t + x, pc, sp, S, 80, SYN, 1000)
+                web(cap, t + (back or .00005 * (habit == "twice")), sp, client=pc)
+        asked, late = {}, {}
+        for ts, p in sorted(cap.pkts, key=lambda x: x[0]):
+            src, dst, sport, dport = socket.inet_ntoa(p[26:30]), socket.inet_ntoa(p[30:34]), *struct.unpack(">HH", p[34:38])
+            if p[47] == SYN:
+                asked.setdefault((src, sport), []).append(ts)
+            elif p[47] == SYN | ACK and (syns := asked[(dst, dport)])[-1] - syns[0] > .5:
+                late[(dst, dport)] = ts - syns[0]
+        out = run(cap); found = [f for f in out["findings"] if f["kind"] == "slow_connect"]
+        assert [f["kind"] for f in out["findings"] if f["category"] == "failure"] == ["slow_connect"] * len(found)
+        for f in found:
+            assert f["clients"] == sorted({pc for pc, _ in late}) and f["affected_sessions"] == len(late) and f["ok_count"] == len(asked) - len(late)
+            assert min(late.values()) > .9
+        # 말하지 않은 것도 묶음의 수에는 나온다
+        assert sum(g["resent"] for g in out["traffic"]["normal"]["groups"]) == (0 if found else len(late))
 
     def test_rare_ones_alone_are_not_a_problem(self, run):  # noqa: F811
         cap = Cap()

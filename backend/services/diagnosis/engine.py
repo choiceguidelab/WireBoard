@@ -190,7 +190,7 @@ def answer(capture, j: Judged, query: str | None = None) -> dict:
     findings, limits, flows, dns = j.findings, list(j.limits), j.flows, j.dns
     found = None
     if query is not None:
-        found = search(query, capture, findings, flows, unread=j.unread, unclear=j.unclear, unnamed=bool(dns.broken), strange=dns.other)
+        found = search(query, capture, findings, flows, unread=j.unread, unclear=j.unclear, unnamed=bool(dns.broken), strange=dns.other, pings=j.pings)
     if len(findings) > MAX_FINDINGS:
         limits.append(say("limit.findings_cut", total=len(findings), n=MAX_FINDINGS))
         # 찾은 주소의 결론은 잘린 뒤쪽에 있어도 담는다

@@ -160,6 +160,7 @@ EN = {
     "step.connect": 'Try the same connection again from the client',
     "step.ping_big": 'Check whether large packets get through. If not, lower the size until one does',
     "step.openssl": 'Try the TLS negotiation directly. If the server is configured per domain, add -servername and the domain at the end',
+    "step.nslookup.blank": '<domain>',
     "step.nslookup": "Ask the same DNS server directly. Replace the text between the quotation marks, including the < and > signs, with the domain name to check",
     "step.pathping": 'Find where the delay or loss begins',
     "step.listening": 'Check whether a program is listening on that port',

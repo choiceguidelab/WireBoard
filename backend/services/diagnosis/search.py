@@ -57,11 +57,11 @@ def _is_broken_range(text: str) -> bool:
     return bool(slash) and address(base) is not None and not any(ch.isalpha() for ch in rest) and bool(rest)
 
 
-def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str], unnamed: bool = False, strange: set[str] = frozenset()) -> dict:
-    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션. unnamed: 이름을 읽지 못한 질의가 있다. strange: 53번 포트를 쓰지만 DNS 가 아니어서 판단하지 못한 세션."""
+def search(query: str, capture, findings: list[dict], flows: dict, unread: bool, unclear: set[str], unnamed: bool = False, strange: set[str] = frozenset(), pings: set[str] = frozenset()) -> dict:
+    """unread: 파일에서 읽지 못한 부분이 있다(누구의 통신인지 모른다). unclear: 앞부분만 본 세션. unnamed: 이름을 읽지 못한 질의가 있다. strange: 53번 포트를 쓰지만 DNS 가 아니어서 판단하지 못한 세션. pings: 모두 답을 받은 핑."""
     net = parse_range(query)
     ip, name, port, path = parse_query(query) if net is None else (None, "", 0, "")
-    judged = {sid for sid, r in flows.items() if r.judged and sid not in strange}
+    judged = {sid for sid, r in flows.items() if r.judged and sid not in strange} | set(pings)
     sessions = capture.sessions
     text = query.strip()
     if net is None and (not ip and not _is_name(name) or not text.isprintable() or _is_broken_range(text)):

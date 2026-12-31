@@ -194,30 +194,11 @@ class PdfExporter:
 
         lines += [""] + _build_narrative(target_ip, sessions, annotations, har)
 
-        diag = analysis_result.get("diagnostics") or {}
-        if diag:
-            lines += ["", Head("=== MEASUREMENTS ==="), "Raw counts for reference. They are not a verdict."]
-            ex = diag.get("expert") or {}
-            if ex.get("totals"):
-                lines.append(
-                    f"TCP Expert: retransmit {ex.get('retransmission', 0)}, "
-                    f"dup-ack {ex.get('duplicate_ack', 0)}, zero-window {ex.get('zero_window', 0)}, "
-                    f"out-of-order {ex.get('out_of_order', 0)}, lost {ex.get('lost_segment', 0)}"
-                )
-            dns = diag.get("dns") or {}
-            if dns.get("total"):
-                lines.append(
-                    f"DNS: {dns['total']} queries, {dns.get('unanswered', 0)} no-response, "
-                    f"{dns.get('errors', 0)} errors; response p50 {dns.get('p50_ms', 0)} ms / "
-                    f"p95 {dns.get('p95_ms', 0)} ms"
-                )
-            apps = diag.get("app_protocols") or {}
-            if apps:
-                app_str = ", ".join(f"{k} ({n})" for k, n in
-                                    sorted(apps.items(), key=lambda x: -x[1])[:8])
-                lines.append(f"Application protocols: {app_str}")
-            for w in (diag.get("capture_quality") or {}).get("warnings", [])[:4]:
-                lines.append(f"  ! capture quality: {w}")
+        # 재전송, DNS, 캡처 품질의 집계는 연결마다 앞 200패킷만 세어 진단과 다를 수 있으므로 싣지 않는다. HAR 에는 패킷이 없다
+        apps = {} if har else (analysis_result.get("diagnostics") or {}).get("app_protocols") or {}
+        if apps:
+            app_str = ", ".join(f"{k} ({n})" for k, n in sorted(apps.items(), key=lambda x: -x[1])[:8])
+            lines += ["", Head("=== MEASUREMENTS ==="), f"Application protocols (sessions): {app_str}"]
 
         # 기술 상세 — 세션 TOP 10
         lines += ["", Head("=== TOP 10 SESSIONS (by bytes) ===")]

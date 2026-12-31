@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { getDiagnosis, getFlow, getHar, HttpError, type FlowData, type HarEntry } from '../api'
 import type { Diagnosis, Evidence, Finding, Group, Lang, Limit, Step } from './types'
 import { clean } from './clean'
-import { say } from './say'
+import { commandIn, say } from './say'
 import { translator, type T, type UiKey } from './ui'
 import { drawFinding, drawOne, example, type Flow } from './flow'
 import { DRAWN, windowOf } from './har'
@@ -536,14 +536,15 @@ function Steps({ steps, title, open, t, lang, copy }: { steps: Step[]; title: st
 
 function StepBody({ s, t, lang, copy }: { s: Step; t: T; lang: Lang; copy: (text: string) => void }) {
   const notices = s.notices.map((x, i) => say(lang, s.notices_msg?.[i], x)).join(' ')
+  const command = commandIn(lang, s.command)
   if (s.command_status === 'blocked') return <p className="dx-nocmd">{notices || t('steps.blocked')}</p>
   if (s.command_status !== 'ok') return <p className="dx-t2 dx-s">{notices}</p>
   if (s.stop_command) {
     return (
       <div className="dx-dbg">
-        <pre>{s.command}</pre>
+        <pre>{command}</pre>
         <div>
-          <button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy.start')}</button>
+          <button className="dx-b" onClick={() => copy(command)}>{t('steps.copy.start')}</button>
           <p className="dx-t2 dx-s">{notices}</p>
           <div className="dx-stop"><div><b>{t('steps.stop')}</b><button className="dx-b" onClick={() => copy(s.stop_command)}>{t('steps.copy')}</button></div><pre>{s.stop_command}</pre></div>
         </div>
@@ -553,7 +554,7 @@ function StepBody({ s, t, lang, copy }: { s: Step; t: T; lang: Lang; copy: (text
   return (
     <>
       {notices && <p className="dx-t2 dx-s">{notices}</p>}
-      <div className="dx-cmd"><pre>{s.command.split(' ').map((w, i) => <span key={i}>{i > 0 && ' '}<span className="dx-nw">{w}</span></span>)}</pre><button className="dx-b" onClick={() => copy(s.command)}>{t('steps.copy')}</button></div>
+      <div className="dx-cmd"><pre>{command.split(' ').map((w, i) => <span key={i}>{i > 0 && ' '}<span className="dx-nw">{w}</span></span>)}</pre><button className="dx-b" onClick={() => copy(command)}>{t('steps.copy')}</button></div>
     </>
   )
 }

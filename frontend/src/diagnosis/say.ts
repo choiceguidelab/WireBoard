@@ -49,3 +49,6 @@ export function say(lang: Lang, msg: Msg | undefined, fallback: string, captured
   }
   return fallback
 }
+
+/** 명령에서 사람이 채울 자리의 이름을 그 언어로 바꾼다. 서버의 commands.py 의 in_language 와 같은 규칙이다 */
+export const commandIn = (lang: Lang, command: string) => command.split(catalog.ko['step.nslookup.blank']).join(catalog[lang]['step.nslookup.blank'])

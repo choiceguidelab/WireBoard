@@ -6,7 +6,7 @@ import { partsOf, safeEntry, windowOf } from '../src/diagnosis/har.ts'
 import { portName } from '../src/diagnosis/ports.ts'
 import { took } from '../src/diagnosis/took.ts'
 import { clean } from '../src/diagnosis/clean.ts'
-import { catalog, render } from '../src/diagnosis/say.ts'
+import { catalog, commandIn, render } from '../src/diagnosis/say.ts'
 import { translator, UI } from '../src/diagnosis/ui.ts'
 import type { Diagnosis, Finding, Lang, Msg } from '../src/diagnosis/types.ts'
 
@@ -148,6 +148,11 @@ for (const { name, d } of input) for (const f of d.findings) for (const lang of 
   const texts = made!.flow.steps.flatMap(s => [s.text, s.note ?? '', s.time, s.label ?? ''])
   check(made!.flow.steps.length > 0 && made!.flow.steps.length <= 7 && !JUNK.test(texts.join(' ')), name, f.kind, texts)
   check(example(f, ((k: string) => k) as never).steps.every(s => !s.index && !s.time && !s.open), '예시가 증거처럼 보임')
+}
+
+// 영어 화면의 명령에는 한국어가 없다
+for (const { name, d } of input) for (const s of [...d.next_steps, ...d.findings.flatMap(f => f.next_steps)]) {
+  check(!/[가-힣]/.test(commandIn('en', s.command + s.stop_command)) && commandIn('ko', s.command) === s.command, name, commandIn('en', s.command))
 }
 
 // 다시 보낸 SYN 은 초록색이 아니고, 53번 포트라도 DNS 가 아니면 DNS 라고 하지 않는다

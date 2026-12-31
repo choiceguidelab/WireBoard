@@ -8,7 +8,7 @@ import ipaddress
 import re
 from typing import NamedTuple
 
-from services.diagnosis.messages import Msg, say
+from services.diagnosis.messages import CATALOG, KO, Msg, say
 
 
 class _Template(NamedTuple):
@@ -44,7 +44,7 @@ _TEMPLATES = {
     "ping_big": _Template("windows", "step.ping_big", "ping -f -l 1472 {ip}", connects=True),
     "ping_big6": _Template("windows", "step.ping_big", "ping -6 -l 1452 {ip}", connects=True),
     "openssl": _Template("linux", "step.openssl", "openssl s_client -connect {endpoint}", connects=True),
-    "nslookup": _Template("windows", "step.nslookup", "nslookup '<도메인>' {ip}", connects=True),
+    "nslookup": _Template("windows", "step.nslookup", f"nslookup '{KO['step.nslookup.blank']}' {{ip}}", connects=True),
     "pathping": _Template("windows", "step.pathping", "pathping -n {ip}", connects=True),
     "listening": _Template("linux_server", "step.listening", "ss -ltn 'sport = :{port}'"),
     "syn_sent": _Template("windows", "step.syn_sent", "netstat -ano | findstr SYN_SENT"),
@@ -85,6 +85,11 @@ def step(text: Msg, command: str = "", status: str = "none", where: str = "", st
     """다음에 할 일 하나. status: ok = 명령 있음, none = 원래 명령이 없는 일, blocked = 값을 확인하지 못해 만들지 않음."""
     return {"text": text, "command": command, "command_status": status, "where": where,
             "stop_command": stop, "notices": list(notices)}
+
+
+def in_language(text: str, lang: str) -> str:
+    """명령에서 사람이 채울 자리의 이름을 그 언어로 바꾼다. 화면의 say.ts 에도 같은 규칙이 있다."""
+    return text.replace(KO["step.nslookup.blank"], CATALOG[lang]["step.nslookup.blank"])
 
 
 def command(name: str, ip=None, peer=None, port=None, **words) -> dict:

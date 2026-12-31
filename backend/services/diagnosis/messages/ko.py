@@ -160,6 +160,7 @@ KO = {
     "step.connect": '클라이언트에서 같은 접속을 다시 확인',
     "step.ping_big": '큰 패킷이 지나가는지 확인. 실패하면 크기를 줄여 가며 통과하는 값을 찾기',
     "step.openssl": 'TLS 협상을 직접 해 보기. 도메인마다 설정이 다른 서버면 뒤에 -servername 과 도메인을 붙이기',
+    "step.nslookup.blank": '<도메인>',
     "step.nslookup": '같은 DNS 서버에 직접 물어보기. <도메인> 자리에 확인할 이름을 넣기',
     "step.pathping": '느려지거나 손실이 시작되는 구간 찾기',
     "step.listening": '그 포트를 열고 있는 프로그램이 있는지 확인',
